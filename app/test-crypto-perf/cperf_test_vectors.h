@@ -85,6 +85,60 @@ struct cperf_test_vector {
 		uint32_t msg_len;
 		uint32_t cipher_len;
 	} sm2;
+
+	struct {
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} ek;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} dk;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} message;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} cipher;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} sk;
+	} mlkem;
+
+	struct {
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} privkey;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} pubkey;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} message;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} sign;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} ctx;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} seed;
+		struct {
+			uint8_t *data;
+			uint32_t length;
+		} mu;
+	} mldsa;
 };
 
 struct cperf_modex_test_data {
@@ -111,23 +165,23 @@ struct cperf_mlkem_test_data {
 	const char *name;
 	enum rte_crypto_ml_kem_type type;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} dk;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} ek;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} message;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} cipher;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} sk;
 };
@@ -192,31 +246,31 @@ struct cperf_mldsa_test_data {
 	const char *name;
 	enum rte_crypto_ml_dsa_type type;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} privkey;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} pubkey;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} message;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} sign;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} ctx;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} seed;
 	struct {
-		const uint8_t *data;
+		uint8_t *data;
 		uint32_t length;
 	} mu;
 	enum rte_crypto_auth_algorithm hash;
