@@ -43,20 +43,6 @@ struct rte_ml_dev;
 /**
  * @internal
  *
- * Get the ML device pointer for the device. Assumes a valid device index.
- *
- * @param dev_id
- *	Device ID value to select the device structure.
- *
- * @return
- *	The rte_ml_dev pointer for the given device ID.
- */
-struct rte_ml_dev *
-rte_ml_dev_pmd_get_dev(int16_t dev_id);
-
-/**
- * @internal
- *
  * Get the rte_ml_dev structure device pointer for the named device.
  *
  * @param name

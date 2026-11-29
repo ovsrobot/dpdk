@@ -23,7 +23,7 @@ struct rte_ml_op_pool_private {
 	uint16_t user_size; /* Size of private user data with each operation. */
 };
 
-struct rte_ml_dev *
+static struct rte_ml_dev *
 rte_ml_dev_pmd_get_dev(int16_t dev_id)
 {
 	return &ml_dev_globals.devs[dev_id];
