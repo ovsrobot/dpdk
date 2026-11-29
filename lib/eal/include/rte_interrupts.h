@@ -778,7 +778,6 @@ rte_intr_event_list_update(struct rte_intr_handle *intr_handle, int size);
  *  - On success, Windows handle.
  *  - On failure, NULL.
  */
-__rte_internal
 void *
 rte_intr_instance_windows_handle_get(struct rte_intr_handle *intr_handle);
 
@@ -795,7 +794,6 @@ rte_intr_instance_windows_handle_get(struct rte_intr_handle *intr_handle);
  *  - On success, zero
  *  - On failure, a negative value and rte_errno is set.
  */
-__rte_internal
 int
 rte_intr_instance_windows_handle_set(struct rte_intr_handle *intr_handle,
 				     void *windows_handle);
