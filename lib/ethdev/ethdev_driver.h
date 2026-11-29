@@ -1928,7 +1928,6 @@ rte_eth_tx_pkt_prepare_dummy(void *queue __rte_unused,
  * @param queue
  *  Pointer to Rx/Tx queue
  */
-__rte_internal
 int
 rte_eth_queue_count_dummy(void *queue __rte_unused);
 
@@ -1942,7 +1941,6 @@ rte_eth_queue_count_dummy(void *queue __rte_unused);
  *  The offset of the descriptor starting from tail (0 is the next
  *  packet to be received by the driver).
  */
-__rte_internal
 int
 rte_eth_descriptor_status_dummy(void *queue __rte_unused,
 		uint16_t offset __rte_unused);
@@ -1956,7 +1954,6 @@ rte_eth_descriptor_status_dummy(void *queue __rte_unused,
  * @param recycle_rxq_info
  *  Pointer to recycle Rx queue info
  */
-__rte_internal
 uint16_t
 rte_eth_recycle_tx_mbufs_reuse_dummy(void *queue __rte_unused,
 		struct rte_eth_recycle_rxq_info *recycle_rxq_info __rte_unused);
@@ -1970,7 +1967,6 @@ rte_eth_recycle_tx_mbufs_reuse_dummy(void *queue __rte_unused,
  * @param offset
  *  number of descriptors to refill
  */
-__rte_internal
 void
 rte_eth_recycle_rx_descriptors_refill_dummy(void *queue __rte_unused,
 		uint16_t nb __rte_unused);
