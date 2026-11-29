@@ -232,7 +232,6 @@ void rte_uacce_register(struct rte_uacce_driver *driver);
  *   A pointer to a rte_uacce_driver structure describing the driver to be
  *   unregistered.
  */
-__rte_internal
 void rte_uacce_unregister(struct rte_uacce_driver *driver);
 
 /**

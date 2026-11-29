@@ -522,7 +522,6 @@ rte_uacce_register(struct rte_uacce_driver *driver)
 	rte_bus_add_driver(&uacce_bus, &driver->driver);
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(rte_uacce_unregister)
 void
 rte_uacce_unregister(struct rte_uacce_driver *driver)
 {

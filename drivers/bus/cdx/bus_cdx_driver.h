@@ -192,7 +192,6 @@ int rte_cdx_vfio_bm_disable(struct rte_cdx_device *dev);
  *   A pointer to a rte_cdx_driver structure describing the driver
  *   to be unregistered.
  */
-__rte_internal
 void rte_cdx_unregister(struct rte_cdx_driver *driver);
 
 #ifdef __cplusplus

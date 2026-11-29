@@ -39,7 +39,6 @@ rte_platform_register(struct rte_platform_driver *pdrv)
 	rte_bus_add_driver(&platform_bus, &pdrv->driver);
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(rte_platform_unregister)
 void
 rte_platform_unregister(struct rte_platform_driver *pdrv)
 {

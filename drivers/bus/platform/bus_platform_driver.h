@@ -145,7 +145,6 @@ void rte_platform_register(struct rte_platform_driver *pdrv);
  * @param pdrv
  *   A pointer to a rte_platform_driver structure describing driver to be unregistered.
  */
-__rte_internal
 void rte_platform_unregister(struct rte_platform_driver *pdrv);
 
 #ifdef __cplusplus

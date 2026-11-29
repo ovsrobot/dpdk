@@ -452,7 +452,6 @@ RTE_INIT_PRIO(businitfn_ ##nm, BUS) \
  *   A pointer to a rte_bus structure describing the bus
  *   to be unregistered.
  */
-__rte_internal
 void rte_bus_unregister(struct rte_bus *bus);
 
 /**
