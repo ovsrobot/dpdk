@@ -242,31 +242,6 @@ dev_vfio_get_group_num(const char *sysfs_base, const char *dev_addr, int *iommu_
 
 /**
  * @internal
- * Parse VFIO cdev device number for a device.
- *
- * @param sysfs_base
- *   Sysfs path prefix.
- * @param dev_addr
- *   Device identifier.
- * @param vfio_device_num
- *   Pointer to where VFIO cdev device number will be stored.
- *
- * @return
- *   0 on success.
- *   <0 on failure, rte_errno is set.
- *
- * Possible rte_errno values include:
- * - ENODEV  - Device not managed by VFIO.
- * - EINVAL  - Invalid parameters.
- * - ENXIO   - VFIO support not initialized.
- * - ENOTSUP - Unsupported VFIO mode.
- */
-__rte_internal
-int
-dev_vfio_get_device_num(const char *sysfs_base, const char *dev_addr, int *vfio_device_num);
-
-/**
- * @internal
  * Get device information.
  *
  * This function retrieves VFIO device information from an already opened

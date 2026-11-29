@@ -1481,40 +1481,6 @@ dev_vfio_get_group_num(const char *sysfs_base, const char *dev_addr, int *iommu_
 	return 0;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(dev_vfio_get_device_num)
-int
-dev_vfio_get_device_num(const char *sysfs_base, const char *dev_addr, int *device_num)
-{
-	int ret;
-
-	if (sysfs_base == NULL || dev_addr == NULL || device_num == NULL) {
-		rte_errno = EINVAL;
-		return -1;
-	}
-
-	if (vfio_global_cfg.mode == DEV_VFIO_MODE_NONE) {
-		EAL_LOG(ERR, "VFIO support not initialized");
-		rte_errno = ENXIO;
-		return -1;
-	}
-
-	if (vfio_global_cfg.mode != DEV_VFIO_MODE_CDEV) {
-		EAL_LOG(ERR, "VFIO not initialized in cdev mode");
-		rte_errno = ENOTSUP;
-		return -1;
-	}
-
-	ret = vfio_cdev_get_device_num(sysfs_base, dev_addr, device_num);
-	if (ret < 0) {
-		rte_errno = EINVAL;
-		return -1;
-	} else if (ret == 0) {
-		rte_errno = ENODEV;
-		return -1;
-	}
-	return 0;
-}
-
 static int
 vfio_dma_mem_map(struct vfio_container *cfg, uint64_t vaddr, uint64_t iova, uint64_t len,
 		int do_map)
