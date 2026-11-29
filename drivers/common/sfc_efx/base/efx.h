@@ -81,7 +81,6 @@ typedef struct efx_bar_region_s {
 } efx_bar_region_t;
 
 /* The function is deprecated. It is used only if Riverhead is not supported. */
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_family(
 	__in		uint16_t venid,
@@ -133,7 +132,6 @@ typedef struct efx_pci_ops_s {
  * A user of the API must be aware of memory bars indexes (not available
  * on Windows).
  */
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_family_probe_bar(
 	__in		uint16_t venid,
@@ -217,7 +215,6 @@ enum {
 };
 
 /* Calculate the IEEE 802.3 CRC32 of a MAC addr */
-LIBEFX_API
 extern	__checkReturn		uint32_t
 efx_crc32_calculate(
 	__in			uint32_t crc_init,
@@ -271,12 +268,10 @@ extern	__checkReturn	efx_rc_t
 efx_nic_reset(
 	__in		efx_nic_t *enp);
 
-LIBEFX_API
 extern	__checkReturn	boolean_t
 efx_nic_hw_unavailable(
 	__in		efx_nic_t *enp);
 
-LIBEFX_API
 extern			void
 efx_nic_set_hw_unavailable(
 	__in		efx_nic_t *enp);
@@ -316,14 +311,12 @@ typedef enum efx_pcie_link_performance_e {
 	EFX_PCIE_LINK_PERFORMANCE_OPTIMAL
 } efx_pcie_link_performance_t;
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_nic_calculate_pcie_link_bandwidth(
 	__in		uint32_t pcie_link_width,
 	__in		uint32_t pcie_link_gen,
 	__out		uint32_t *bandwidth_mbpsp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_nic_check_pcie_link_speed(
 	__in		efx_nic_t *enp,
@@ -379,13 +372,11 @@ typedef struct efx_mcdi_transport_s {
 #endif /* EFSYS_OPT_MCDI_PROXY_AUTH_SERVER */
 } efx_mcdi_transport_t;
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_mcdi_init(
 	__in		efx_nic_t *enp,
 	__in		const efx_mcdi_transport_t *mtp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_mcdi_reboot(
 	__in		efx_nic_t *enp);
@@ -395,26 +386,22 @@ extern			void
 efx_mcdi_new_epoch(
 	__in		efx_nic_t *enp);
 
-LIBEFX_API
 extern			void
 efx_mcdi_get_timeout(
 	__in		efx_nic_t *enp,
 	__in		efx_mcdi_req_t *emrp,
 	__out		uint32_t *usec_timeoutp);
 
-LIBEFX_API
 extern			void
 efx_mcdi_request_start(
 	__in		efx_nic_t *enp,
 	__in		efx_mcdi_req_t *emrp,
 	__in		boolean_t ev_cpl);
 
-LIBEFX_API
 extern	__checkReturn	boolean_t
 efx_mcdi_request_poll(
 	__in		efx_nic_t *enp);
 
-LIBEFX_API
 extern	__checkReturn	boolean_t
 efx_mcdi_request_abort(
 	__in		efx_nic_t *enp);
@@ -434,7 +421,6 @@ efx_mcdi_get_own_client_handle(
 	__in		efx_nic_t *enp,
 	__out		uint32_t *handle);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_mcdi_client_mac_addr_get(
 	__in		efx_nic_t *enp,
@@ -449,7 +435,6 @@ efx_mcdi_client_mac_addr_set(
 	__in		uint32_t client_handle,
 	__in		const uint8_t addr_bytes[EFX_MAC_ADDR_LEN]);
 
-LIBEFX_API
 extern			void
 efx_mcdi_fini(
 	__in		efx_nic_t *enp);
@@ -486,14 +471,12 @@ extern			void
 efx_intr_disable(
 	__in		efx_nic_t *enp);
 
-LIBEFX_API
 extern			void
 efx_intr_disable_unlocked(
 	__in		efx_nic_t *enp);
 
 #define	EFX_INTR_NEVQS	32
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_intr_trigger(
 	__in		efx_nic_t *enp,
@@ -708,7 +691,6 @@ efx_mac_pdu_from_sdu(
 	__in		efx_nic_t *enp,
 	__in		size_t sdu);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_mac_pdu_get(
 	__in		efx_nic_t *enp,
@@ -767,7 +749,6 @@ efx_mac_drain(
 	__in		efx_nic_t *enp,
 	__in		boolean_t enabled);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_mac_up(
 	__in		efx_nic_t *enp,
@@ -888,14 +869,12 @@ typedef enum efx_mon_type_e {
 
 #if EFSYS_OPT_NAMES
 
-LIBEFX_API
 extern		const char *
 efx_mon_name(
 	__in	efx_nic_t *enp);
 
 #endif	/* EFSYS_OPT_NAMES */
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_mon_init(
 	__in		efx_nic_t *enp);
@@ -1083,14 +1062,12 @@ efx_mon_limits_update(
 
 #endif	/* EFSYS_OPT_MON_STATS */
 
-LIBEFX_API
 extern		void
 efx_mon_fini(
 	__in	efx_nic_t *enp);
 
 /* PHY */
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_phy_verify(
 	__in		efx_nic_t *enp);
@@ -1170,7 +1147,6 @@ typedef enum efx_loopback_kind_e {
 	EFX_LOOPBACK_NKINDS
 } efx_loopback_kind_t;
 
-LIBEFX_API
 extern			void
 efx_loopback_mask(
 	__in	efx_loopback_kind_t loopback_kind,
@@ -1185,7 +1161,6 @@ efx_port_loopback_set(
 
 #if EFSYS_OPT_NAMES
 
-LIBEFX_API
 extern	__checkReturn	const char *
 efx_loopback_type_name(
 	__in		efx_nic_t *enp,
@@ -1262,7 +1237,6 @@ efx_phy_adv_cap_set(
 	__in		efx_nic_t *enp,
 	__in		uint32_t mask);
 
-LIBEFX_API
 extern			void
 efx_phy_lp_cap_get(
 	__in		efx_nic_t *enp,
@@ -1290,7 +1264,6 @@ efx_phy_lane_count_set(
 	__in		efx_nic_t *enp,
 	__in		efx_phy_lane_count_t lane_count);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_phy_oui_get(
 	__in		efx_nic_t *enp,
@@ -1314,7 +1287,6 @@ typedef enum efx_phy_media_type_e {
  * the module, then this will be the media type of the module.
  * Otherwise it will be the media type of the port.
  */
-LIBEFX_API
 extern			void
 efx_phy_media_type_get(
 	__in		efx_nic_t *enp,
@@ -1347,7 +1319,6 @@ efx_phy_media_type_get(
 #define	EFX_PHY_MEDIA_INFO_MAX_OFFSET		0x100
 
 
-LIBEFX_API
 extern	__checkReturn		efx_rc_t
 efx_phy_module_get_info(
 	__in			efx_nic_t *enp,
@@ -1881,7 +1852,6 @@ efx_nic_set_drv_limits(
  * should be advertised. It is valid to set the version string
  * only before efx_nic_probe() is called.
  */
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_nic_set_drv_version(
 	__inout			efx_nic_t *enp,
@@ -1893,7 +1863,6 @@ typedef enum efx_nic_region_e {
 	EFX_REGION_PIO_WRITE_VI,	/* Memory BAR WC mapping */
 } efx_nic_region_t;
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_nic_get_bar_region(
 	__in		efx_nic_t *enp,
@@ -2391,7 +2360,6 @@ efx_sram_test(
 
 #endif	/* EFSYS_OPT_DIAG */
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_sram_buf_tbl_set(
 	__in		efx_nic_t *enp,
@@ -2399,7 +2367,6 @@ efx_sram_buf_tbl_set(
 	__in		efsys_mem_t *esmp,
 	__in		size_t n);
 
-LIBEFX_API
 extern		void
 efx_sram_buf_tbl_clear(
 	__in	efx_nic_t *enp,
@@ -2480,7 +2447,6 @@ efx_evq_size(
 	__in	unsigned int ndescs,
 	__in	uint32_t flags);
 
-LIBEFX_API
 extern	__checkReturn	unsigned int
 efx_evq_nbufs(
 	__in	const efx_nic_t *enp,
@@ -2510,7 +2476,6 @@ efx_evq_nbufs(
 #define	EFX_EVQ_FLAGS_EXTENDED_WIDTH	(0x20)
 
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_ev_qcreate(
 	__in		efx_nic_t *enp,
@@ -2535,7 +2500,6 @@ efx_ev_qcreate_irq(
 	__in		uint32_t irq,
 	__deref_out	efx_evq_t **eepp);
 
-LIBEFX_API
 extern		void
 efx_ev_qpost(
 	__in		efx_evq_t *eep,
@@ -2769,7 +2733,6 @@ typedef struct efx_ev_callbacks_s {
 
 } efx_ev_callbacks_t;
 
-LIBEFX_API
 extern	__checkReturn	boolean_t
 efx_ev_qpending(
 	__in		efx_evq_t *eep,
@@ -2800,14 +2763,12 @@ efx_ev_qpoll(
 	__in		const efx_ev_callbacks_t *eecp,
 	__in_opt	void *arg);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_ev_usecs_to_ticks(
 	__in		efx_nic_t *enp,
 	__in		unsigned int usecs,
 	__out		unsigned int *ticksp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_ev_qmoderate(
 	__in		efx_evq_t *eep,
@@ -3020,7 +2981,6 @@ efx_rx_scale_default_support_get(
 	__in		efx_nic_t *enp,
 	__out		efx_rx_scale_context_type_t *typep);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_rx_scale_context_alloc(
 	__in		efx_nic_t *enp,
@@ -3090,7 +3050,6 @@ efx_rxq_size(
 	__in	const efx_nic_t *enp,
 	__in	unsigned int ndescs);
 
-LIBEFX_API
 extern	__checkReturn	unsigned int
 efx_rxq_nbufs(
 	__in	const efx_nic_t *enp,
@@ -3371,7 +3330,6 @@ efx_txq_size(
 	__in	const efx_nic_t *enp,
 	__in	unsigned int ndescs);
 
-LIBEFX_API
 extern	__checkReturn	unsigned int
 efx_txq_nbufs(
 	__in	const efx_nic_t *enp,
@@ -3399,7 +3357,6 @@ efx_tx_qcreate(
 	__deref_out	efx_txq_t **etpp,
 	__out		unsigned int *addedp);
 
-LIBEFX_API
 extern	__checkReturn		efx_rc_t
 efx_tx_qpost(
 	__in			efx_txq_t *etp,
@@ -3408,7 +3365,6 @@ efx_tx_qpost(
 	__in			unsigned int completed,
 	__inout			unsigned int *addedp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_tx_qpace(
 	__in		efx_txq_t *etp,
@@ -3431,17 +3387,14 @@ extern			void
 efx_tx_qenable(
 	__in		efx_txq_t *etp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_tx_qpio_enable(
 	__in		efx_txq_t *etp);
 
-LIBEFX_API
 extern			void
 efx_tx_qpio_disable(
 	__in		efx_txq_t *etp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_tx_qpio_write(
 	__in			efx_txq_t *etp,
@@ -3449,7 +3402,6 @@ efx_tx_qpio_write(
 	__in			size_t buf_length,
 	__in			size_t pio_buf_offset);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_tx_qpio_post(
 	__in			efx_txq_t *etp,
@@ -3475,7 +3427,6 @@ efx_tx_qdesc_dma_create(
 	__in	boolean_t eop,
 	__out	efx_desc_t *edp);
 
-LIBEFX_API
 extern	void
 efx_tx_qdesc_tso_create(
 	__in	efx_txq_t *etp,
@@ -3508,7 +3459,6 @@ efx_tx_qdesc_vlantci_create(
 	__in	uint16_t tci,
 	__out	efx_desc_t *edp);
 
-LIBEFX_API
 extern	void
 efx_tx_qdesc_checksum_create(
 	__in	efx_txq_t *etp,
@@ -3692,7 +3642,6 @@ efx_filter_remove(
 	__in		efx_nic_t *enp,
 	__inout		efx_filter_spec_t *spec);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_restore(
 	__in		efx_nic_t *enp);
@@ -3705,7 +3654,6 @@ efx_filter_supported_filters(
 	__in				size_t buffer_length,
 	__out				size_t *list_lengthp);
 
-LIBEFX_API
 extern			void
 efx_filter_spec_init_rx(
 	__out		efx_filter_spec_t *spec,
@@ -3713,13 +3661,11 @@ efx_filter_spec_init_rx(
 	__in		efx_filter_flags_t flags,
 	__in		efx_rxq_t *erp);
 
-LIBEFX_API
 extern			void
 efx_filter_spec_init_tx(
 	__out		efx_filter_spec_t *spec,
 	__in		efx_txq_t *etp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_ipv4_local(
 	__inout		efx_filter_spec_t *spec,
@@ -3727,7 +3673,6 @@ efx_filter_spec_set_ipv4_local(
 	__in		uint32_t host,
 	__in		uint16_t port);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_ipv4_full(
 	__inout		efx_filter_spec_t *spec,
@@ -3744,13 +3689,11 @@ efx_filter_spec_set_eth_local(
 	__in		uint16_t vid,
 	__in		const uint8_t *addr);
 
-LIBEFX_API
 extern			void
 efx_filter_spec_set_ether_type(
 	__inout		efx_filter_spec_t *spec,
 	__in		uint16_t ether_type);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_uc_def(
 	__inout		efx_filter_spec_t *spec);
@@ -3766,14 +3709,12 @@ typedef enum efx_filter_inner_frame_match_e {
 	EFX_FILTER_INNER_FRAME_MATCH_UNKNOWN_UCAST_DST
 } efx_filter_inner_frame_match_t;
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_encap_type(
 	__inout		efx_filter_spec_t *spec,
 	__in		efx_tunnel_protocol_t encap_type,
 	__in		efx_filter_inner_frame_match_t inner_frame_match);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_vxlan(
 	__inout		efx_filter_spec_t *spec,
@@ -3781,7 +3722,6 @@ efx_filter_spec_set_vxlan(
 	__in		const uint8_t *inner_addr,
 	__in		const uint8_t *outer_addr);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_geneve(
 	__inout		efx_filter_spec_t *spec,
@@ -3789,7 +3729,6 @@ efx_filter_spec_set_geneve(
 	__in		const uint8_t *inner_addr,
 	__in		const uint8_t *outer_addr);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_nvgre(
 	__inout		efx_filter_spec_t *spec,
@@ -3798,7 +3737,6 @@ efx_filter_spec_set_nvgre(
 	__in		const uint8_t *outer_addr);
 
 #if EFSYS_OPT_RX_SCALE
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_spec_set_rss_context(
 	__inout		efx_filter_spec_t *spec,
@@ -3808,14 +3746,12 @@ efx_filter_spec_set_rss_context(
 
 /* HASH */
 
-LIBEFX_API
 extern	__checkReturn		uint32_t
 efx_hash_dwords(
 	__in_ecount(count)	uint32_t const *input,
 	__in			size_t count,
 	__in			uint32_t init);
 
-LIBEFX_API
 extern	__checkReturn		uint32_t
 efx_hash_bytes(
 	__in_ecount(length)	uint8_t const *input,
@@ -4183,7 +4119,6 @@ efx_evb_vswitch_destroy(
 	__in				efx_nic_t *enp,
 	__in				efx_vswitch_t *evp);
 
-LIBEFX_API
 extern	__checkReturn			efx_rc_t
 efx_evb_vport_mac_set(
 	__in				efx_nic_t *enp,
@@ -4191,7 +4126,6 @@ efx_evb_vport_mac_set(
 	__in				efx_vport_id_t vport_id,
 	__in_bcount(EFX_MAC_ADDR_LEN)	uint8_t *addrp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_evb_vport_vlan_set(
 	__in		efx_nic_t *enp,
@@ -4199,7 +4133,6 @@ efx_evb_vport_vlan_set(
 	__in		efx_vport_id_t vport_id,
 	__in		uint16_t vid);
 
-LIBEFX_API
 extern	__checkReturn			efx_rc_t
 efx_evb_vport_reset(
 	__in				efx_nic_t *enp,
@@ -4209,7 +4142,6 @@ efx_evb_vport_reset(
 	__in				uint16_t vid,
 	__out				boolean_t *is_fn_resetp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_evb_vport_stats(
 	__in		efx_nic_t *enp,
@@ -4940,7 +4872,6 @@ typedef struct efx_counter_s {
 	uint32_t id;
 } efx_counter_t;
 
-LIBEFX_API
 extern	__checkReturn			unsigned int
 efx_mae_action_set_get_nb_count(
 	__in				const efx_mae_actions_t *spec);
@@ -4995,7 +4926,6 @@ efx_mae_action_set_alloc(
  * deallocation or counter stream stop should provide the parameter in
  * functions that free the counters and stop the counter stream.
  */
-LIBEFX_API
 extern	__checkReturn			efx_rc_t
 efx_mae_counters_alloc(
 	__in				efx_nic_t *enp,
@@ -5267,7 +5197,6 @@ efx_virtio_get_features(
 	__in		efx_virtio_device_type_t type,
 	__out		uint64_t *featuresp);
 
-LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_virtio_verify_features(
 	__in		efx_nic_t *enp,
