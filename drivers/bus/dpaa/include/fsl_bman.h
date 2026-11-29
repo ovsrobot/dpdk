@@ -238,9 +238,6 @@ struct bman_pool_params {
 #define BMAN_POOL_FLAG_DYNAMIC_BPID  0x00000008 /* (de)allocate bpid */
 #define BMAN_POOL_FLAG_THRESH        0x00000010 /* set depletion thresholds */
 
-/* Flags to bman_release() */
-#define BMAN_RELEASE_FLAG_NOW        0x00000008 /* issue immediate release */
-
 
 /**
  * bman_get_portal_index - get portal configuration index
@@ -338,15 +335,11 @@ __rte_internal
 const struct bman_pool_params *bman_get_params(const struct bman_pool *pool);
 
 /**
- * bman_release - Release buffer(s) to the buffer pool
+ * bman_release_fast - Release buffer(s) to the buffer pool
  * @pool: the buffer pool object to release to
  * @bufs: an array of buffers to release
  * @num: the number of buffers in @bufs (1-8)
- * @flags: bit-mask of BMAN_RELEASE_FLAG_*** options
- *
  */
-int bman_release(struct bman_pool *pool, const struct bm_buffer *bufs, u8 num,
-		 u32 flags);
 __rte_internal
 int bman_release_fast(struct bman_pool *pool, const uint64_t *bufs,
 	uint8_t num);

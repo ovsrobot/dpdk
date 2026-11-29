@@ -60,11 +60,6 @@ int qman_alloc_cgrid_range(u32 *result, u32 count, u32 align, int partial)
 	return process_alloc(dpaa_id_cgrid, result, count, align, partial);
 }
 
-void qman_release_cgrid_range(u32 cgrid, u32 count)
-{
-	process_release(dpaa_id_cgrid, cgrid, count);
-}
-
 int qman_reserve_cgrid_range(u32 cgrid, u32 count)
 {
 	return process_reserve(dpaa_id_cgrid, cgrid, count);

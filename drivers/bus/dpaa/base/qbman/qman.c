@@ -1298,14 +1298,6 @@ qman_portal_poll_rx(uint32_t poll_limit, void **bufs,
 	return rx_number;
 }
 
-void qman_clear_irq(void)
-{
-	struct qman_portal *p = get_affine_portal();
-	u32 clear = QM_DQAVAIL_MASK | (p->irq_sources &
-		~(QM_PIRQ_CSCI | QM_PIRQ_CCSCI));
-	qm_isr_status_clear(&p->p, clear);
-}
-
 u32 qman_portal_dequeue(struct rte_event ev[], unsigned int poll_limit,
 			void **bufs)
 {
@@ -1614,14 +1606,6 @@ void qman_destroy_fq(struct qman_fq *fq, u32 flags __maybe_unused)
 u32 qman_fq_fqid(struct qman_fq *fq)
 {
 	return fq->fqid;
-}
-
-void qman_fq_state(struct qman_fq *fq, enum qman_fq_state *state, u32 *flags)
-{
-	if (state)
-		*state = fq->state;
-	if (flags)
-		*flags = fq->flags;
 }
 
 int qman_init_fq(struct qman_fq *fq, u32 flags, struct qm_mcc_initfq *opts)
@@ -1986,48 +1970,6 @@ int qman_query_fq_has_pkts(struct qman_fq *fq)
 	return ret;
 }
 
-int qman_query_fq_np(struct qman_fq *fq, struct qm_mcr_queryfq_np *np)
-{
-	struct qm_mc_command *mcc;
-	struct qm_mc_result *mcr;
-	struct qman_portal *p = get_affine_portal();
-
-	u8 res;
-
-	mcc = qm_mc_start(&p->p);
-	mcc->queryfq.fqid = cpu_to_be32(fq->fqid);
-	qm_mc_commit(&p->p, QM_MCC_VERB_QUERYFQ_NP);
-	while (!(mcr = qm_mc_result(&p->p)))
-		cpu_relax();
-	DPAA_ASSERT((mcr->verb & QM_MCR_VERB_MASK) == QM_MCR_VERB_QUERYFQ_NP);
-	res = mcr->result;
-	if (res == QM_MCR_RESULT_OK) {
-		*np = mcr->queryfq_np;
-		np->fqd_link = be24_to_cpu(np->fqd_link);
-		np->odp_seq = be16_to_cpu(np->odp_seq);
-		np->orp_nesn = be16_to_cpu(np->orp_nesn);
-		np->orp_ea_hseq  = be16_to_cpu(np->orp_ea_hseq);
-		np->orp_ea_tseq  = be16_to_cpu(np->orp_ea_tseq);
-		np->orp_ea_hptr = be24_to_cpu(np->orp_ea_hptr);
-		np->orp_ea_tptr = be24_to_cpu(np->orp_ea_tptr);
-		np->pfdr_hptr = be24_to_cpu(np->pfdr_hptr);
-		np->pfdr_tptr = be24_to_cpu(np->pfdr_tptr);
-		np->ics_surp = be16_to_cpu(np->ics_surp);
-		np->byte_cnt = be32_to_cpu(np->byte_cnt);
-		np->frm_cnt = be24_to_cpu(np->frm_cnt);
-		np->ra1_sfdr = be16_to_cpu(np->ra1_sfdr);
-		np->ra2_sfdr = be16_to_cpu(np->ra2_sfdr);
-		np->od1_sfdr = be16_to_cpu(np->od1_sfdr);
-		np->od2_sfdr = be16_to_cpu(np->od2_sfdr);
-		np->od3_sfdr = be16_to_cpu(np->od3_sfdr);
-	}
-	if (res == QM_MCR_RESULT_ERR_FQID)
-		return -ERANGE;
-	else if (res != QM_MCR_RESULT_OK)
-		return -EIO;
-	return 0;
-}
-
 int qman_query_fq_frm_cnt(struct qman_fq *fq, u32 *frm_cnt)
 {
 	struct qm_mc_command *mcc;
@@ -2209,43 +2151,6 @@ out:
 	return ret;
 }
 
-int qman_volatile_dequeue(struct qman_fq *fq, u32 flags __maybe_unused,
-			  u32 vdqcr)
-{
-	struct qman_portal *p;
-	int ret = -EBUSY;
-
-	if ((fq->state != qman_fq_state_parked) &&
-	    (fq->state != qman_fq_state_retired))
-		return -EINVAL;
-	if (vdqcr & QM_VDQCR_FQID_MASK)
-		return -EINVAL;
-	if (fq_isset(fq, QMAN_FQ_STATE_VDQCR))
-		return -EBUSY;
-	vdqcr = (vdqcr & ~QM_VDQCR_FQID_MASK) | fq->fqid;
-
-	p = get_affine_portal();
-
-	if (!p->vdqcr_owned) {
-		FQLOCK(fq);
-		if (fq_isset(fq, QMAN_FQ_STATE_VDQCR)) {
-			FQUNLOCK(fq);
-			goto escape;
-		}
-		fq_set(fq, QMAN_FQ_STATE_VDQCR);
-		FQUNLOCK(fq);
-		p->vdqcr_owned = fq;
-		ret = 0;
-	}
-escape:
-	if (ret)
-		return ret;
-
-	/* VDQCR is set */
-	qm_dqrr_vdqcr_set(&p->p, vdqcr);
-	return 0;
-}
-
 static noinline void update_eqcr_ci(struct qman_portal *p, u8 avail)
 {
 	if (avail)
@@ -2316,21 +2221,6 @@ static inline struct qm_eqcr_entry *try_p_eq_start(struct qman_portal *p,
 	eq->fd = *fd;
 	cpu_to_hw_fd(&eq->fd);
 	return eq;
-}
-
-int qman_enqueue(struct qman_fq *fq, const struct qm_fd *fd, u32 flags)
-{
-	struct qman_portal *p = get_affine_portal();
-	struct qm_eqcr_entry *eq;
-
-	eq = try_p_eq_start(p, fq, fd, flags);
-	if (!eq)
-		return -EBUSY;
-	/* Note: QM_EQCR_VERB_INTERRUPT == QMAN_ENQUEUE_FLAG_WAIT_SYNC */
-	qm_eqcr_pvb_commit(&p->p, QM_EQCR_VERB_CMD_ENQUEUE |
-		(flags & (QM_EQCR_VERB_COLOUR_MASK | QM_EQCR_VERB_INTERRUPT)));
-	/* Factor the below out, it's used from qman_enqueue_orp() too */
-	return 0;
 }
 
 int qman_enqueue_multi(struct qman_fq *fq,

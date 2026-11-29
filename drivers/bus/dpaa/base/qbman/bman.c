@@ -299,46 +299,6 @@ bman_release_fast(struct bman_pool *pool, const uint64_t *bufs,
 	return 0;
 }
 
-int bman_release(struct bman_pool *pool, const struct bm_buffer *bufs, u8 num,
-		 u32 flags __maybe_unused)
-{
-	struct bman_portal *p;
-	struct bm_rcr_entry *r;
-	u32 i;
-	u8 avail;
-
-#ifdef RTE_LIBRTE_DPAA_HWDEBUG
-	if (!num || (num > FSL_BM_BURST_MAX))
-		return -EINVAL;
-	if (pool->params.flags & BMAN_POOL_FLAG_NO_RELEASE)
-		return -EINVAL;
-#endif
-
-	p = get_affine_portal();
-	avail = bm_rcr_get_avail(&p->p);
-	if (avail < 2)
-		update_rcr_ci(p, avail);
-	r = bm_rcr_start(&p->p);
-	if (unlikely(!r))
-		return -EBUSY;
-
-	/*
-	 * we can copy all but the first entry, as this can trigger badness
-	 * with the valid-bit
-	 */
-	r->bufs[0].opaque =
-		cpu_to_be64(((u64)pool->params.bpid << 48) |
-			    (bufs[0].opaque & MAX_U48));
-	for (i = 1; i < num; i++)
-		r->bufs[i].opaque =
-			cpu_to_be64(bufs[i].opaque & MAX_U48);
-
-	bm_rcr_pvb_commit(&p->p, BM_RCR_VERB_CMD_BPID_SINGLE |
-			  (num & BM_RCR_VERB_BUFCOUNT_MASK));
-
-	return 0;
-}
-
 static inline uint64_t
 __rte_unused bman_extract_addr(struct bm_buffer *buf)
 {
