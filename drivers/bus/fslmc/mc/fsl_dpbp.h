@@ -44,7 +44,6 @@ struct dpbp_notification_cfg {
 	uint32_t options;
 };
 
-__rte_internal
 int dpbp_open(struct fsl_mc_io *mc_io,
 	      uint32_t cmd_flags,
 	      int dpbp_id,
@@ -53,12 +52,10 @@ int dpbp_open(struct fsl_mc_io *mc_io,
 int dpbp_close(struct fsl_mc_io *mc_io,
 	       uint32_t cmd_flags,
 	       uint16_t token);
-__rte_internal
 int dpbp_set_notifications(struct fsl_mc_io *mc_io,
 		uint32_t cmd_flags,
 		uint16_t token,
 		struct dpbp_notification_cfg *cfg);
-__rte_internal
 int dpbp_get_notifications(struct fsl_mc_io *mc_io,
 		uint32_t cmd_flags,
 		uint16_t token,
@@ -99,7 +96,6 @@ int dpbp_is_enabled(struct fsl_mc_io *mc_io,
 		    uint16_t token,
 		    int *en);
 
-__rte_internal
 int dpbp_reset(struct fsl_mc_io *mc_io,
 	       uint32_t cmd_flags,
 	       uint16_t token);
