@@ -27,7 +27,6 @@ int idpf_vc_cmd_execute(struct idpf_adapter *adapter,
 __rte_internal
 int idpf_vc_queue_switch(struct idpf_vport *vport, uint16_t qid,
 			 bool rx, bool on, uint32_t type);
-int idpf_vc_queues_ena_dis(struct idpf_vport *vport, bool enable);
 __rte_internal
 int idpf_vc_vport_ena_dis(struct idpf_vport *vport, bool enable);
 __rte_internal
