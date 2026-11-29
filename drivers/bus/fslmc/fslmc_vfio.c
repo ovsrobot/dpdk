@@ -1060,36 +1060,6 @@ rte_fslmc_mem_iova_to_vaddr(uint64_t iova)
 	return rte_fslmc_cold_mem_iova_to_vaddr(iova, 0);
 }
 
-uint64_t
-rte_fslmc_io_vaddr_to_iova(void *vaddr)
-{
-	struct fslmc_dmaseg *dmaseg = NULL;
-	uint64_t va = (uint64_t)vaddr;
-
-	TAILQ_FOREACH(dmaseg, &fslmc_iosegs, next) {
-		if ((va >= dmaseg->vaddr) &&
-			va < dmaseg->vaddr + dmaseg->size)
-			return dmaseg->iova + va - dmaseg->vaddr;
-	}
-
-	return RTE_BAD_IOVA;
-}
-
-void *
-rte_fslmc_io_iova_to_vaddr(uint64_t iova)
-{
-	struct fslmc_dmaseg *dmaseg = NULL;
-
-	TAILQ_FOREACH(dmaseg, &fslmc_iosegs, next) {
-		if ((iova >= dmaseg->iova) &&
-			iova < dmaseg->iova + dmaseg->size)
-			return (void *)((uintptr_t)dmaseg->vaddr
-				+ (uintptr_t)(iova - dmaseg->iova));
-	}
-
-	return NULL;
-}
-
 static void
 fslmc_memevent_cb(enum rte_mem_event type, const void *addr,
 	size_t len, void *arg __rte_unused)
@@ -1191,12 +1161,6 @@ int
 rte_fslmc_vfio_mem_dmamap(uint64_t vaddr, uint64_t iova, uint64_t size)
 {
 	return fslmc_map_dma(vaddr, iova, size);
-}
-
-int
-rte_fslmc_vfio_mem_dmaunmap(uint64_t iova, uint64_t size)
-{
-	return fslmc_unmap_dma(0, iova, size);
 }
 
 int
