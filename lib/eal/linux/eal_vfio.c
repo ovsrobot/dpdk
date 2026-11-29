@@ -1362,7 +1362,6 @@ dev_vfio_module_is_loaded(enum dev_vfio_module module)
 	return vfio_check_module(module) > 0;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(dev_vfio_init_mem)
 int
 dev_vfio_init_mem(void)
 {
@@ -1435,7 +1434,6 @@ dev_vfio_get_device_info(int vfio_dev_fd, struct vfio_device_info *device_info)
 	return 0;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(dev_vfio_get_container_fd)
 int
 dev_vfio_get_container_fd(void)
 {
@@ -1887,7 +1885,6 @@ dev_vfio_get_iova_mode(void)
 	return vfio_global_cfg.iova_mode;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(dev_vfio_cleanup)
 void
 dev_vfio_cleanup(void)
 {

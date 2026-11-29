@@ -156,7 +156,6 @@ int dev_vfio_enable(void);
  * @internal
  * Cleanup VFIO resources.
  */
-__rte_internal
 void dev_vfio_cleanup(void);
 
 /**
@@ -168,7 +167,6 @@ void dev_vfio_cleanup(void);
  *   0 on success.
  *   <0 on failure.
  */
-__rte_internal
 int dev_vfio_init_mem(void);
 
 /**
@@ -305,7 +303,6 @@ dev_vfio_get_device_info(int vfio_dev_fd, struct vfio_device_info *device_info);
  * - ENXIO   - VFIO support not initialized.
  * - ENOTSUP - Unsupported VFIO mode.
  */
-__rte_internal
 int
 dev_vfio_get_container_fd(void);
 
