@@ -20,19 +20,6 @@ static const char * const __efx_mon_name[] = {
 	"sfx92x0"
 };
 
-		const char *
-efx_mon_name(
-	__in	efx_nic_t *enp)
-{
-	efx_nic_cfg_t *encp = &(enp->en_nic_cfg);
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-
-	EFSYS_ASSERT(encp->enc_mon_type != EFX_MON_INVALID);
-	EFSYS_ASSERT3U(encp->enc_mon_type, <, EFX_MON_NTYPES);
-	return (__efx_mon_name[encp->enc_mon_type]);
-}
-
 #endif	/* EFSYS_OPT_NAMES */
 
 #if EFSYS_OPT_MON_MCDI
@@ -44,57 +31,6 @@ static const efx_mon_ops_t	__efx_mon_mcdi_ops = {
 };
 #endif
 
-
-	__checkReturn	efx_rc_t
-efx_mon_init(
-	__in		efx_nic_t *enp)
-{
-	efx_nic_cfg_t *encp = &(enp->en_nic_cfg);
-	efx_mon_t *emp = &(enp->en_mon);
-	const efx_mon_ops_t *emop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PROBE);
-
-	if (enp->en_mod_flags & EFX_MOD_MON) {
-		rc = EINVAL;
-		goto fail1;
-	}
-
-	enp->en_mod_flags |= EFX_MOD_MON;
-
-	emp->em_type = encp->enc_mon_type;
-
-	EFSYS_ASSERT(encp->enc_mon_type != EFX_MON_INVALID);
-	switch (emp->em_type) {
-#if EFSYS_OPT_MON_MCDI
-	case EFX_MON_SFC90X0:
-	case EFX_MON_SFC91X0:
-	case EFX_MON_SFC92X0:
-		emop = &__efx_mon_mcdi_ops;
-		break;
-#endif
-	default:
-		rc = ENOTSUP;
-		goto fail2;
-	}
-
-	emp->em_emop = emop;
-	return (0);
-
-fail2:
-	EFSYS_PROBE(fail2);
-
-	emp->em_type = EFX_MON_INVALID;
-
-	enp->en_mod_flags &= ~EFX_MOD_MON;
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
 
 #if EFSYS_OPT_MON_STATS
 
@@ -831,20 +767,3 @@ efx_mon_limits_update(
 }
 
 #endif	/* EFSYS_OPT_MON_STATS */
-
-		void
-efx_mon_fini(
-	__in	efx_nic_t *enp)
-{
-	efx_mon_t *emp = &(enp->en_mon);
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PROBE);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_MON);
-
-	emp->em_emop = NULL;
-
-	emp->em_type = EFX_MON_INVALID;
-
-	enp->en_mod_flags &= ~EFX_MOD_MON;
-}

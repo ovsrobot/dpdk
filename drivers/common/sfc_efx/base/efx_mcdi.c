@@ -835,17 +835,6 @@ fail1:
 	return (rc);
 }
 
-			void
-efx_mcdi_get_timeout(
-	__in		efx_nic_t *enp,
-	__in		efx_mcdi_req_t *emrp,
-	__out		uint32_t *timeoutp)
-{
-	const efx_mcdi_ops_t *emcop = enp->en_mcdi.em_emcop;
-
-	emcop->emco_get_timeout(enp, emrp, timeoutp);
-}
-
 	__checkReturn	efx_rc_t
 efx_mcdi_request_errcode(
 	__in		unsigned int err)
@@ -1483,13 +1472,6 @@ fail1:
 }
 
 	__checkReturn	efx_rc_t
-efx_mcdi_reboot(
-	__in		efx_nic_t *enp)
-{
-	return (efx_mcdi_do_reboot(enp, B_FALSE));
-}
-
-	__checkReturn	efx_rc_t
 efx_mcdi_exit_assertion_handler(
 	__in		efx_nic_t *enp)
 {
@@ -1906,56 +1888,6 @@ fail1:
 }
 
 	__checkReturn		efx_rc_t
-efx_mcdi_firmware_update_supported(
-	__in			efx_nic_t *enp,
-	__out			boolean_t *supportedp)
-{
-	const efx_mcdi_ops_t *emcop = enp->en_mcdi.em_emcop;
-	efx_rc_t rc;
-
-	if (emcop != NULL) {
-		if ((rc = emcop->emco_feature_supported(enp,
-			    EFX_MCDI_FEATURE_FW_UPDATE, supportedp)) != 0)
-			goto fail1;
-	} else {
-		/* Earlier devices always supported updates */
-		*supportedp = B_TRUE;
-	}
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
-	__checkReturn		efx_rc_t
-efx_mcdi_macaddr_change_supported(
-	__in			efx_nic_t *enp,
-	__out			boolean_t *supportedp)
-{
-	const efx_mcdi_ops_t *emcop = enp->en_mcdi.em_emcop;
-	efx_rc_t rc;
-
-	if (emcop != NULL) {
-		if ((rc = emcop->emco_feature_supported(enp,
-			    EFX_MCDI_FEATURE_MACADDR_CHANGE, supportedp)) != 0)
-			goto fail1;
-	} else {
-		/* Earlier devices always supported MAC changes */
-		*supportedp = B_TRUE;
-	}
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
-	__checkReturn		efx_rc_t
 efx_mcdi_link_control_supported(
 	__in			efx_nic_t *enp,
 	__out			boolean_t *supportedp)
@@ -1969,31 +1901,6 @@ efx_mcdi_link_control_supported(
 			goto fail1;
 	} else {
 		/* Earlier devices always supported link control */
-		*supportedp = B_TRUE;
-	}
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
-	__checkReturn		efx_rc_t
-efx_mcdi_mac_spoofing_supported(
-	__in			efx_nic_t *enp,
-	__out			boolean_t *supportedp)
-{
-	const efx_mcdi_ops_t *emcop = enp->en_mcdi.em_emcop;
-	efx_rc_t rc;
-
-	if (emcop != NULL) {
-		if ((rc = emcop->emco_feature_supported(enp,
-			    EFX_MCDI_FEATURE_MAC_SPOOFING, supportedp)) != 0)
-			goto fail1;
-	} else {
-		/* Earlier devices always supported MAC spoofing */
 		*supportedp = B_TRUE;
 	}
 
@@ -2611,220 +2518,6 @@ fail1:
 #define	EFX_SFF_TRANSCEIVER_ID_QSFP		0x0c /* QSFP */
 #define	EFX_SFF_TRANSCEIVER_ID_QSFP_PLUS	0x0d /* QSFP+ or later */
 #define	EFX_SFF_TRANSCEIVER_ID_QSFP28		0x11 /* QSFP28 or later */
-
-static	__checkReturn		efx_rc_t
-efx_mcdi_get_phy_media_info(
-	__in			efx_nic_t *enp,
-	__in			uint32_t mcdi_page,
-	__in			uint8_t offset,
-	__in			uint8_t len,
-	__out_bcount(len)	uint8_t *data)
-{
-	efx_mcdi_req_t req;
-	EFX_MCDI_DECLARE_BUF(payload, MC_CMD_GET_PHY_MEDIA_INFO_IN_LEN,
-		MC_CMD_GET_PHY_MEDIA_INFO_OUT_LEN(
-			EFX_PHY_MEDIA_INFO_PAGE_SIZE));
-	efx_rc_t rc;
-
-	EFSYS_ASSERT((uint32_t)offset + len <= EFX_PHY_MEDIA_INFO_PAGE_SIZE);
-
-	req.emr_cmd = MC_CMD_GET_PHY_MEDIA_INFO;
-	req.emr_in_buf = payload;
-	req.emr_in_length = MC_CMD_GET_PHY_MEDIA_INFO_IN_LEN;
-	req.emr_out_buf = payload;
-	req.emr_out_length =
-	    MC_CMD_GET_PHY_MEDIA_INFO_OUT_LEN(EFX_PHY_MEDIA_INFO_PAGE_SIZE);
-
-	MCDI_IN_SET_DWORD(req, GET_PHY_MEDIA_INFO_IN_PAGE, mcdi_page);
-
-	efx_mcdi_execute(enp, &req);
-
-	if (req.emr_rc != 0) {
-		rc = req.emr_rc;
-		goto fail1;
-	}
-
-	if (req.emr_out_length_used !=
-	    MC_CMD_GET_PHY_MEDIA_INFO_OUT_LEN(EFX_PHY_MEDIA_INFO_PAGE_SIZE)) {
-		rc = EMSGSIZE;
-		goto fail2;
-	}
-
-	if (MCDI_OUT_DWORD(req, GET_PHY_MEDIA_INFO_OUT_DATALEN) !=
-	    EFX_PHY_MEDIA_INFO_PAGE_SIZE) {
-		rc = EIO;
-		goto fail3;
-	}
-
-	memcpy(data,
-	    MCDI_OUT2(req, uint8_t, GET_PHY_MEDIA_INFO_OUT_DATA) + offset,
-	    len);
-
-	return (0);
-
-fail3:
-	EFSYS_PROBE(fail3);
-fail2:
-	EFSYS_PROBE(fail2);
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
-	__checkReturn		efx_rc_t
-efx_mcdi_phy_module_get_info(
-	__in			efx_nic_t *enp,
-	__in			uint8_t dev_addr,
-	__in			size_t offset,
-	__in			size_t len,
-	__out_bcount(len)	uint8_t *data)
-{
-	efx_port_t *epp = &(enp->en_port);
-	efx_rc_t rc;
-	uint32_t mcdi_lower_page;
-	uint32_t mcdi_upper_page;
-	uint8_t id;
-
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PROBE);
-
-	/*
-	 * Map device address to MC_CMD_GET_PHY_MEDIA_INFO pages.
-	 * Offset plus length interface allows accessing page 0 only.
-	 * I.e. non-zero upper pages are not accessible.
-	 * See SFF-8472 section 4 Memory Organization and SFF-8436 section 7.6
-	 * QSFP+ Memory Map for details on how information is structured
-	 * and accessible.
-	 */
-	switch (epp->ep_fixed_port_type) {
-	case EFX_PHY_MEDIA_SFP_PLUS:
-	case EFX_PHY_MEDIA_QSFP_PLUS:
-		/* Port type supports modules */
-		break;
-	default:
-		rc = ENOTSUP;
-		goto fail1;
-	}
-
-	/*
-	 * For all supported port types, MCDI page 0 offset 0 holds the
-	 * transceiver identifier. Probe to determine the data layout.
-	 * Definitions from SFF-8024 Table 4-1.
-	 */
-	rc = efx_mcdi_get_phy_media_info(enp,
-		    0, 0, sizeof(id), &id);
-	if (rc != 0)
-		goto fail2;
-
-	switch (id) {
-	case EFX_SFF_TRANSCEIVER_ID_SFP:
-		/*
-		 * In accordance with SFF-8472 Diagnostic Monitoring
-		 * Interface for Optical Transceivers section 4 Memory
-		 * Organization two 2-wire addresses are defined.
-		 */
-		switch (dev_addr) {
-		/* Base information */
-		case EFX_PHY_MEDIA_INFO_DEV_ADDR_SFP_BASE:
-			/*
-			 * MCDI page 0 should be used to access lower
-			 * page 0 (0x00 - 0x7f) at the device address 0xA0.
-			 */
-			mcdi_lower_page = 0;
-			/*
-			 * MCDI page 1 should be used to access  upper
-			 * page 0 (0x80 - 0xff) at the device address 0xA0.
-			 */
-			mcdi_upper_page = 1;
-			break;
-		/* Diagnostics */
-		case EFX_PHY_MEDIA_INFO_DEV_ADDR_SFP_DDM:
-			/*
-			 * MCDI page 2 should be used to access lower
-			 * page 0 (0x00 - 0x7f) at the device address 0xA2.
-			 */
-			mcdi_lower_page = 2;
-			/*
-			 * MCDI page 3 should be used to access upper
-			 * page 0 (0x80 - 0xff) at the device address 0xA2.
-			 */
-			mcdi_upper_page = 3;
-			break;
-		default:
-			rc = ENOTSUP;
-			goto fail3;
-		}
-		break;
-	case EFX_SFF_TRANSCEIVER_ID_QSFP:
-	case EFX_SFF_TRANSCEIVER_ID_QSFP_PLUS:
-	case EFX_SFF_TRANSCEIVER_ID_QSFP28:
-		switch (dev_addr) {
-		case EFX_PHY_MEDIA_INFO_DEV_ADDR_QSFP:
-			/*
-			 * MCDI page -1 should be used to access lower page 0
-			 * (0x00 - 0x7f).
-			 */
-			mcdi_lower_page = (uint32_t)-1;
-			/*
-			 * MCDI page 0 should be used to access upper page 0
-			 * (0x80h - 0xff).
-			 */
-			mcdi_upper_page = 0;
-			break;
-		default:
-			rc = ENOTSUP;
-			goto fail3;
-		}
-		break;
-	default:
-		rc = ENOTSUP;
-		goto fail3;
-	}
-
-	EFX_STATIC_ASSERT(EFX_PHY_MEDIA_INFO_PAGE_SIZE <= 0xFF);
-
-	if (offset < EFX_PHY_MEDIA_INFO_PAGE_SIZE) {
-		size_t read_len =
-		    MIN(len, EFX_PHY_MEDIA_INFO_PAGE_SIZE - offset);
-
-		rc = efx_mcdi_get_phy_media_info(enp,
-		    mcdi_lower_page, (uint8_t)offset, (uint8_t)read_len, data);
-		if (rc != 0)
-			goto fail4;
-
-		data += read_len;
-		len -= read_len;
-
-		offset = 0;
-	} else {
-		offset -= EFX_PHY_MEDIA_INFO_PAGE_SIZE;
-	}
-
-	if (len > 0) {
-		EFSYS_ASSERT3U(len, <=, EFX_PHY_MEDIA_INFO_PAGE_SIZE);
-		EFSYS_ASSERT3U(offset, <, EFX_PHY_MEDIA_INFO_PAGE_SIZE);
-
-		rc = efx_mcdi_get_phy_media_info(enp,
-		    mcdi_upper_page, (uint8_t)offset, (uint8_t)len, data);
-		if (rc != 0)
-			goto fail5;
-	}
-
-	return (0);
-
-fail5:
-	EFSYS_PROBE(fail5);
-fail4:
-	EFSYS_PROBE(fail4);
-fail3:
-	EFSYS_PROBE(fail3);
-fail2:
-	EFSYS_PROBE(fail2);
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
 
 #if EFSYS_OPT_RIVERHEAD || EFX_OPTS_EF10()
 

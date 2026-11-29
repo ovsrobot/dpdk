@@ -469,30 +469,6 @@ efx_tx_qdestroy(
 	EFSYS_KMEM_FREE(enp->en_esip, sizeof (efx_txq_t), etp);
 }
 
-	__checkReturn		efx_rc_t
-efx_tx_qpost(
-	__in			efx_txq_t *etp,
-	__in_ecount(ndescs)	efx_buffer_t *eb,
-	__in			unsigned int ndescs,
-	__in			unsigned int completed,
-	__inout			unsigned int *addedp)
-{
-	efx_nic_t *enp = etp->et_enp;
-	const efx_tx_ops_t *etxop = enp->en_etxop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(etp->et_magic, ==, EFX_TXQ_MAGIC);
-
-	if ((rc = etxop->etxo_qpost(etp, eb, ndescs, completed, addedp)) != 0)
-		goto fail1;
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-	return (rc);
-}
-
 			void
 efx_tx_qpush(
 	__in	efx_txq_t *etp,
@@ -560,105 +536,6 @@ efx_tx_qenable(
 	etxop->etxo_qenable(etp);
 }
 
-	__checkReturn	efx_rc_t
-efx_tx_qpio_enable(
-	__in	efx_txq_t *etp)
-{
-	efx_nic_t *enp = etp->et_enp;
-	const efx_tx_ops_t *etxop = enp->en_etxop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(etp->et_magic, ==, EFX_TXQ_MAGIC);
-
-	if (~enp->en_features & EFX_FEATURE_PIO_BUFFERS) {
-		rc = ENOTSUP;
-		goto fail1;
-	}
-	if (etxop->etxo_qpio_enable == NULL) {
-		rc = ENOTSUP;
-		goto fail2;
-	}
-	if ((rc = etxop->etxo_qpio_enable(etp)) != 0)
-		goto fail3;
-
-	return (0);
-
-fail3:
-	EFSYS_PROBE(fail3);
-fail2:
-	EFSYS_PROBE(fail2);
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-	return (rc);
-}
-
-		void
-efx_tx_qpio_disable(
-	__in	efx_txq_t *etp)
-{
-	efx_nic_t *enp = etp->et_enp;
-	const efx_tx_ops_t *etxop = enp->en_etxop;
-
-	EFSYS_ASSERT3U(etp->et_magic, ==, EFX_TXQ_MAGIC);
-
-	if (etxop->etxo_qpio_disable != NULL)
-		etxop->etxo_qpio_disable(etp);
-}
-
-	__checkReturn	efx_rc_t
-efx_tx_qpio_write(
-	__in			efx_txq_t *etp,
-	__in_ecount(buf_length)	uint8_t *buffer,
-	__in			size_t buf_length,
-	__in			size_t pio_buf_offset)
-{
-	efx_nic_t *enp = etp->et_enp;
-	const efx_tx_ops_t *etxop = enp->en_etxop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(etp->et_magic, ==, EFX_TXQ_MAGIC);
-
-	if (etxop->etxo_qpio_write != NULL) {
-		if ((rc = etxop->etxo_qpio_write(etp, buffer, buf_length,
-						pio_buf_offset)) != 0)
-			goto fail1;
-		return (0);
-	}
-
-	return (ENOTSUP);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-	return (rc);
-}
-
-	__checkReturn	efx_rc_t
-efx_tx_qpio_post(
-	__in			efx_txq_t *etp,
-	__in			size_t pkt_length,
-	__in			unsigned int completed,
-	__inout			unsigned int *addedp)
-{
-	efx_nic_t *enp = etp->et_enp;
-	const efx_tx_ops_t *etxop = enp->en_etxop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(etp->et_magic, ==, EFX_TXQ_MAGIC);
-
-	if (etxop->etxo_qpio_post != NULL) {
-		if ((rc = etxop->etxo_qpio_post(etp, pkt_length, completed,
-						addedp)) != 0)
-			goto fail1;
-		return (0);
-	}
-
-	return (ENOTSUP);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-	return (rc);
-}
-
 	__checkReturn		efx_rc_t
 efx_tx_qdesc_post(
 	__in			efx_txq_t *etp,
@@ -690,23 +567,6 @@ efx_tx_qdesc_dma_create(
 	EFSYS_ASSERT(etxop->etxo_qdesc_dma_create != NULL);
 
 	etxop->etxo_qdesc_dma_create(etp, addr, size, eop, edp);
-}
-
-	void
-efx_tx_qdesc_tso_create(
-	__in	efx_txq_t *etp,
-	__in	uint16_t ipv4_id,
-	__in	uint32_t tcp_seq,
-	__in	uint8_t  tcp_flags,
-	__out	efx_desc_t *edp)
-{
-	efx_nic_t *enp = etp->et_enp;
-	const efx_tx_ops_t *etxop = enp->en_etxop;
-
-	EFSYS_ASSERT3U(etp->et_magic, ==, EFX_TXQ_MAGIC);
-	EFSYS_ASSERT(etxop->etxo_qdesc_tso_create != NULL);
-
-	etxop->etxo_qdesc_tso_create(etp, ipv4_id, tcp_seq, tcp_flags, edp);
 }
 
 	void
@@ -742,21 +602,6 @@ efx_tx_qdesc_vlantci_create(
 	EFSYS_ASSERT(etxop->etxo_qdesc_vlantci_create != NULL);
 
 	etxop->etxo_qdesc_vlantci_create(etp, tci, edp);
-}
-
-	void
-efx_tx_qdesc_checksum_create(
-	__in	efx_txq_t *etp,
-	__in	uint16_t flags,
-	__out	efx_desc_t *edp)
-{
-	efx_nic_t *enp = etp->et_enp;
-	const efx_tx_ops_t *etxop = enp->en_etxop;
-
-	EFSYS_ASSERT3U(etp->et_magic, ==, EFX_TXQ_MAGIC);
-	EFSYS_ASSERT(etxop->etxo_qdesc_checksum_create != NULL);
-
-	etxop->etxo_qdesc_checksum_create(etp, flags, edp);
 }
 
 

@@ -229,33 +229,6 @@ efx_intr_disable(
 	eiop->eio_disable(enp);
 }
 
-			void
-efx_intr_disable_unlocked(
-	__in		efx_nic_t *enp)
-{
-	efx_intr_t *eip = &(enp->en_intr);
-	const efx_intr_ops_t *eiop = eip->ei_eiop;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_INTR);
-
-	eiop->eio_disable_unlocked(enp);
-}
-
-
-	__checkReturn	efx_rc_t
-efx_intr_trigger(
-	__in		efx_nic_t *enp,
-	__in		unsigned int level)
-{
-	efx_intr_t *eip = &(enp->en_intr);
-	const efx_intr_ops_t *eiop = eip->ei_eiop;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_INTR);
-
-	return (eiop->eio_trigger(enp, level));
-}
 
 			void
 efx_intr_status_line(

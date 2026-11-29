@@ -300,41 +300,4 @@ fail1:
 	return (rc);
 }
 
-	__checkReturn	efx_rc_t
-efx_virtio_verify_features(
-	__in		efx_nic_t *enp,
-	__in		efx_virtio_device_type_t type,
-	__in		uint64_t features)
-{
-	const efx_virtio_ops_t *evop = enp->en_evop;
-	efx_rc_t rc;
-
-	if (type >= EFX_VIRTIO_DEVICE_NTYPES) {
-		rc = EINVAL;
-		goto fail1;
-	}
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_VIRTIO);
-
-	if (evop == NULL) {
-		rc = ENOTSUP;
-		goto fail2;
-	}
-
-	if ((rc = evop->evo_verify_features(enp, type, features)) != 0)
-		goto fail3;
-
-	return (0);
-
-fail3:
-	EFSYS_PROBE(fail3);
-fail2:
-	EFSYS_PROBE(fail2);
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
 #endif /* EFSYS_OPT_VIRTIO */

@@ -541,74 +541,6 @@ fail1:
 	return (rc);
 }
 
-	__checkReturn	efx_rc_t
-efx_nic_set_drv_version(
-	__inout			efx_nic_t *enp,
-	__in_ecount(length)	char const *verp,
-	__in			size_t length)
-{
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT(!(enp->en_mod_flags & EFX_MOD_PROBE));
-
-	/*
-	 * length is the string content length in bytes.
-	 * Accept any content which fits into the version
-	 * buffer, excluding the last byte. This is reserved
-	 * for an appended NUL terminator.
-	 */
-	if (length >= sizeof (enp->en_drv_version)) {
-		rc = E2BIG;
-		goto fail1;
-	}
-
-	(void) memset(enp->en_drv_version, 0,
-	    sizeof (enp->en_drv_version));
-	memcpy(enp->en_drv_version, verp, length);
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
-
-	__checkReturn	efx_rc_t
-efx_nic_get_bar_region(
-	__in		efx_nic_t *enp,
-	__in		efx_nic_region_t region,
-	__out		uint32_t *offsetp,
-	__out		size_t *sizep)
-{
-	const efx_nic_ops_t *enop = enp->en_enop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PROBE);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_NIC);
-
-	if (enop->eno_get_bar_region == NULL) {
-		rc = ENOTSUP;
-		goto fail1;
-	}
-	if ((rc = (enop->eno_get_bar_region)(enp,
-		    region, offsetp, sizep)) != 0) {
-		goto fail2;
-	}
-
-	return (0);
-
-fail2:
-	EFSYS_PROBE(fail2);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
 
 
 	__checkReturn	efx_rc_t
@@ -925,18 +857,6 @@ efx_nic_hw_unavailable(
 
 unavail:
 	return (B_TRUE);
-}
-
-			void
-efx_nic_set_hw_unavailable(
-	__in		efx_nic_t *enp)
-{
-	const efx_nic_ops_t *enop = enp->en_enop;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-
-	if (enop->eno_set_hw_unavailable != NULL)
-		enop->eno_set_hw_unavailable(enp);
 }
 
 
@@ -1310,56 +1230,6 @@ fail1:
 }
 
 #endif	/* EFSYS_OPT_FW_SUBVARIANT_AWARE */
-
-	__checkReturn	efx_rc_t
-efx_nic_check_pcie_link_speed(
-	__in		efx_nic_t *enp,
-	__in		uint32_t pcie_link_width,
-	__in		uint32_t pcie_link_gen,
-	__out		efx_pcie_link_performance_t *resultp)
-{
-	efx_nic_cfg_t *encp = &(enp->en_nic_cfg);
-	uint32_t bandwidth;
-	efx_pcie_link_performance_t result;
-	efx_rc_t rc;
-
-	if ((encp->enc_required_pcie_bandwidth_mbps == 0) ||
-	    (pcie_link_width == 0) || (pcie_link_width == 32) ||
-	    (pcie_link_gen == 0)) {
-		/*
-		 * No usable info on what is required and/or in use. In virtual
-		 * machines, sometimes the PCIe link width is reported as 0 or
-		 * 32, or the speed as 0.
-		 */
-		result = EFX_PCIE_LINK_PERFORMANCE_UNKNOWN_BANDWIDTH;
-		goto out;
-	}
-
-	/* Calculate the available bandwidth in megabits per second */
-	rc = efx_nic_calculate_pcie_link_bandwidth(pcie_link_width,
-					    pcie_link_gen, &bandwidth);
-	if (rc != 0)
-		goto fail1;
-
-	if (bandwidth < encp->enc_required_pcie_bandwidth_mbps) {
-		result = EFX_PCIE_LINK_PERFORMANCE_SUBOPTIMAL_BANDWIDTH;
-	} else if (pcie_link_gen < encp->enc_max_pcie_link_gen) {
-		/* The link provides enough bandwidth but not optimal latency */
-		result = EFX_PCIE_LINK_PERFORMANCE_SUBOPTIMAL_LATENCY;
-	} else {
-		result = EFX_PCIE_LINK_PERFORMANCE_OPTIMAL;
-	}
-
-out:
-	*resultp = result;
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
 
 /* Required en_eslp lock held */
 static __checkReturn	efx_rc_t

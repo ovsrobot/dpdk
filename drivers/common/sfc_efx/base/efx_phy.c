@@ -161,19 +161,6 @@ fail1:
 	return (rc);
 }
 
-	__checkReturn	efx_rc_t
-efx_phy_verify(
-	__in		efx_nic_t *enp)
-{
-	efx_port_t *epp = &(enp->en_port);
-	const efx_phy_ops_t *epop = epp->ep_epop;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PORT);
-
-	return (epop->epo_verify(enp));
-}
-
 #if EFSYS_OPT_PHY_LED_CONTROL
 
 	__checkReturn	efx_rc_t
@@ -309,19 +296,6 @@ fail1:
 	return (rc);
 }
 
-	void
-efx_phy_lp_cap_get(
-	__in		efx_nic_t *enp,
-	__out		uint32_t *maskp)
-{
-	efx_port_t *epp = &(enp->en_port);
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PORT);
-
-	*maskp = epp->ep_lp_cap_mask;
-}
-
 	__checkReturn	efx_rc_t
 efx_phy_lane_count_set(
 	__in		efx_nic_t *enp,
@@ -366,69 +340,6 @@ fail2:
 
 fail1:
 	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-	return (rc);
-}
-
-	__checkReturn	efx_rc_t
-efx_phy_oui_get(
-	__in		efx_nic_t *enp,
-	__out		uint32_t *ouip)
-{
-	efx_port_t *epp = &(enp->en_port);
-	const efx_phy_ops_t *epop = epp->ep_epop;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PORT);
-
-	return (epop->epo_oui_get(enp, ouip));
-}
-
-			void
-efx_phy_media_type_get(
-	__in		efx_nic_t *enp,
-	__out		efx_phy_media_type_t *typep)
-{
-	efx_port_t *epp = &(enp->en_port);
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PORT);
-
-	if (epp->ep_module_type != EFX_PHY_MEDIA_INVALID)
-		*typep = epp->ep_module_type;
-	else
-		*typep = epp->ep_fixed_port_type;
-}
-
-	__checkReturn		efx_rc_t
-efx_phy_module_get_info(
-	__in			efx_nic_t *enp,
-	__in			uint8_t dev_addr,
-	__in			size_t offset,
-	__in			size_t len,
-	__out_bcount(len)	uint8_t *data)
-{
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT(data != NULL);
-
-	if ((offset > EFX_PHY_MEDIA_INFO_MAX_OFFSET) ||
-	    ((offset + len) > EFX_PHY_MEDIA_INFO_MAX_OFFSET)) {
-		rc = EINVAL;
-		goto fail1;
-	}
-
-	if ((rc = efx_mcdi_phy_module_get_info(enp, dev_addr,
-	    offset, len, data)) != 0)
-		goto fail2;
-
-	return (0);
-
-fail2:
-	EFSYS_PROBE(fail2);
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
 	return (rc);
 }
 

@@ -385,23 +385,6 @@ fail1:
 	return (rc);
 }
 
-	__checkReturn	efx_rc_t
-efx_ev_qcreate(
-	__in		efx_nic_t *enp,
-	__in		unsigned int index,
-	__in		efsys_mem_t *esmp,
-	__in		size_t ndescs,
-	__in		uint32_t id,
-	__in		uint32_t us,
-	__in		uint32_t flags,
-	__deref_out	efx_evq_t **eepp)
-{
-	uint32_t irq = index;
-
-	return (efx_ev_qcreate_irq(enp, index, esmp, ndescs, id, us, flags,
-	    irq, eepp));
-}
-
 		void
 efx_ev_qdestroy(
 	__in	efx_evq_t *eep)
@@ -446,22 +429,6 @@ fail2:
 fail1:
 	EFSYS_PROBE1(fail1, efx_rc_t, rc);
 	return (rc);
-}
-
-	__checkReturn	boolean_t
-efx_ev_qpending(
-	__in		efx_evq_t *eep,
-	__in		unsigned int count)
-{
-	size_t offset;
-	efx_qword_t qword;
-
-	EFSYS_ASSERT3U(eep->ee_magic, ==, EFX_EVQ_MAGIC);
-
-	offset = (count & eep->ee_mask) * sizeof (efx_qword_t);
-	EFSYS_MEM_READQ(eep->ee_esmp, offset, &qword);
-
-	return (EFX_EV_PRESENT(qword));
 }
 
 #if EFSYS_OPT_EV_PREFETCH
@@ -529,22 +496,6 @@ efx_ev_qpoll(
 	eevop->eevo_qpoll(eep, countp, eecp, arg);
 }
 
-			void
-efx_ev_qpost(
-	__in	efx_evq_t *eep,
-	__in	uint16_t data)
-{
-	efx_nic_t *enp = eep->ee_enp;
-	const efx_ev_ops_t *eevop = enp->en_eevop;
-
-	EFSYS_ASSERT3U(eep->ee_magic, ==, EFX_EVQ_MAGIC);
-
-	EFSYS_ASSERT(eevop != NULL &&
-	    eevop->eevo_qpost != NULL);
-
-	eevop->eevo_qpost(eep, data);
-}
-
 	__checkReturn	efx_rc_t
 efx_ev_usecs_to_ticks(
 	__in		efx_nic_t *enp,
@@ -571,35 +522,6 @@ efx_ev_usecs_to_ticks(
 	*ticksp = ticks;
 	return (0);
 
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-	return (rc);
-}
-
-	__checkReturn	efx_rc_t
-efx_ev_qmoderate(
-	__in		efx_evq_t *eep,
-	__in		unsigned int us)
-{
-	efx_nic_t *enp = eep->ee_enp;
-	const efx_ev_ops_t *eevop = enp->en_eevop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(eep->ee_magic, ==, EFX_EVQ_MAGIC);
-
-	if ((eep->ee_flags & EFX_EVQ_FLAGS_NOTIFY_MASK) ==
-	    EFX_EVQ_FLAGS_NOTIFY_DISABLED) {
-		rc = EINVAL;
-		goto fail1;
-	}
-
-	if ((rc = eevop->eevo_qmoderate(eep, us)) != 0)
-		goto fail2;
-
-	return (0);
-
-fail2:
-	EFSYS_PROBE(fail2);
 fail1:
 	EFSYS_PROBE1(fail1, efx_rc_t, rc);
 	return (rc);

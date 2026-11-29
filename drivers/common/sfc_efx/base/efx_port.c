@@ -187,21 +187,6 @@ static const char * const __efx_loopback_type_name[] = {
 	"FORCE_EXT_LINK",
 };
 
-	__checkReturn	const char *
-efx_loopback_type_name(
-	__in		efx_nic_t *enp,
-	__in		efx_loopback_type_t type)
-{
-	EFX_STATIC_ASSERT(EFX_ARRAY_SIZE(__efx_loopback_type_name) ==
-	    EFX_LOOPBACK_NTYPES);
-
-	_NOTE(ARGUNUSED(enp))
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(type, <, EFX_LOOPBACK_NTYPES);
-
-	return (__efx_loopback_type_name[type]);
-}
-
 #endif	/* EFSYS_OPT_NAMES */
 
 #endif	/* EFSYS_OPT_LOOPBACK */

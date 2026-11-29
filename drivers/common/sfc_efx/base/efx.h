@@ -272,10 +272,6 @@ extern	__checkReturn	boolean_t
 efx_nic_hw_unavailable(
 	__in		efx_nic_t *enp);
 
-extern			void
-efx_nic_set_hw_unavailable(
-	__in		efx_nic_t *enp);
-
 #if EFSYS_OPT_DIAG
 
 LIBEFX_API
@@ -316,13 +312,6 @@ efx_nic_calculate_pcie_link_bandwidth(
 	__in		uint32_t pcie_link_width,
 	__in		uint32_t pcie_link_gen,
 	__out		uint32_t *bandwidth_mbpsp);
-
-extern	__checkReturn	efx_rc_t
-efx_nic_check_pcie_link_speed(
-	__in		efx_nic_t *enp,
-	__in		uint32_t pcie_link_width,
-	__in		uint32_t pcie_link_gen,
-	__out		efx_pcie_link_performance_t *resultp);
 
 typedef enum efx_port_usage_e {
 	EFX_PORT_USAGE_UNKNOWN = 0,
@@ -377,20 +366,10 @@ efx_mcdi_init(
 	__in		efx_nic_t *enp,
 	__in		const efx_mcdi_transport_t *mtp);
 
-extern	__checkReturn	efx_rc_t
-efx_mcdi_reboot(
-	__in		efx_nic_t *enp);
-
 LIBEFX_API
 extern			void
 efx_mcdi_new_epoch(
 	__in		efx_nic_t *enp);
-
-extern			void
-efx_mcdi_get_timeout(
-	__in		efx_nic_t *enp,
-	__in		efx_mcdi_req_t *emrp,
-	__out		uint32_t *usec_timeoutp);
 
 extern			void
 efx_mcdi_request_start(
@@ -471,16 +450,7 @@ extern			void
 efx_intr_disable(
 	__in		efx_nic_t *enp);
 
-extern			void
-efx_intr_disable_unlocked(
-	__in		efx_nic_t *enp);
-
 #define	EFX_INTR_NEVQS	32
-
-extern	__checkReturn	efx_rc_t
-efx_intr_trigger(
-	__in		efx_nic_t *enp,
-	__in		unsigned int level);
 
 LIBEFX_API
 extern			void
@@ -691,11 +661,6 @@ efx_mac_pdu_from_sdu(
 	__in		efx_nic_t *enp,
 	__in		size_t sdu);
 
-extern	__checkReturn	efx_rc_t
-efx_mac_pdu_get(
-	__in		efx_nic_t *enp,
-	__out		size_t *pdu);
-
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_mac_pdu_set(
@@ -748,11 +713,6 @@ extern	__checkReturn	efx_rc_t
 efx_mac_drain(
 	__in		efx_nic_t *enp,
 	__in		boolean_t enabled);
-
-extern	__checkReturn	efx_rc_t
-efx_mac_up(
-	__in		efx_nic_t *enp,
-	__out		boolean_t *mac_upp);
 
 #define	EFX_FCNTL_RESPOND	0x00000001
 #define	EFX_FCNTL_GENERATE	0x00000002
@@ -869,15 +829,7 @@ typedef enum efx_mon_type_e {
 
 #if EFSYS_OPT_NAMES
 
-extern		const char *
-efx_mon_name(
-	__in	efx_nic_t *enp);
-
 #endif	/* EFSYS_OPT_NAMES */
-
-extern	__checkReturn	efx_rc_t
-efx_mon_init(
-	__in		efx_nic_t *enp);
 
 #if EFSYS_OPT_MON_STATS
 
@@ -1062,15 +1014,7 @@ efx_mon_limits_update(
 
 #endif	/* EFSYS_OPT_MON_STATS */
 
-extern		void
-efx_mon_fini(
-	__in	efx_nic_t *enp);
-
 /* PHY */
-
-extern	__checkReturn	efx_rc_t
-efx_phy_verify(
-	__in		efx_nic_t *enp);
 
 typedef enum efx_phy_led_mode_e {
 	EFX_PHY_LED_DEFAULT = 0,
@@ -1161,11 +1105,6 @@ efx_port_loopback_set(
 
 #if EFSYS_OPT_NAMES
 
-extern	__checkReturn	const char *
-efx_loopback_type_name(
-	__in		efx_nic_t *enp,
-	__in		efx_loopback_type_t type);
-
 #endif	/* EFSYS_OPT_NAMES */
 
 #endif	/* EFSYS_OPT_LOOPBACK */
@@ -1237,11 +1176,6 @@ efx_phy_adv_cap_set(
 	__in		efx_nic_t *enp,
 	__in		uint32_t mask);
 
-extern			void
-efx_phy_lp_cap_get(
-	__in		efx_nic_t *enp,
-	__out		uint32_t *maskp);
-
 typedef enum efx_phy_lane_count_e {
 	EFX_PHY_LANE_COUNT_DEFAULT = 0,
 	EFX_PHY_LANE_COUNT_1 = 1,
@@ -1264,11 +1198,6 @@ efx_phy_lane_count_set(
 	__in		efx_nic_t *enp,
 	__in		efx_phy_lane_count_t lane_count);
 
-extern	__checkReturn	efx_rc_t
-efx_phy_oui_get(
-	__in		efx_nic_t *enp,
-	__out		uint32_t *ouip);
-
 typedef enum efx_phy_media_type_e {
 	EFX_PHY_MEDIA_INVALID = 0,
 	EFX_PHY_MEDIA_XAUI,
@@ -1280,17 +1209,6 @@ typedef enum efx_phy_media_type_e {
 	EFX_PHY_MEDIA_QSFP_PLUS,
 	EFX_PHY_MEDIA_NTYPES
 } efx_phy_media_type_t;
-
-/*
- * Get the type of medium currently used.  If the board has ports for
- * modules, a module is present, and we recognise the media type of
- * the module, then this will be the media type of the module.
- * Otherwise it will be the media type of the port.
- */
-extern			void
-efx_phy_media_type_get(
-	__in		efx_nic_t *enp,
-	__out		efx_phy_media_type_t *typep);
 
 /*
  * 2-wire device address of the base information in accordance with SFF-8472
@@ -1318,14 +1236,6 @@ efx_phy_media_type_get(
  */
 #define	EFX_PHY_MEDIA_INFO_MAX_OFFSET		0x100
 
-
-extern	__checkReturn		efx_rc_t
-efx_phy_module_get_info(
-	__in			efx_nic_t *enp,
-	__in			uint8_t dev_addr,
-	__in			size_t offset,
-	__in			size_t len,
-	__out_bcount(len)	uint8_t *data);
 
 #if EFSYS_OPT_PHY_STATS
 
@@ -1845,30 +1755,10 @@ efx_nic_set_drv_limits(
 	__inout		efx_nic_t *enp,
 	__in		efx_drv_limits_t *edlp);
 
-/*
- * Register the OS driver version string for management agents
- * (e.g. via NC-SI). The content length is provided (i.e. no
- * NUL terminator). Use length 0 to indicate no version string
- * should be advertised. It is valid to set the version string
- * only before efx_nic_probe() is called.
- */
-extern	__checkReturn	efx_rc_t
-efx_nic_set_drv_version(
-	__inout			efx_nic_t *enp,
-	__in_ecount(length)	char const *verp,
-	__in			size_t length);
-
 typedef enum efx_nic_region_e {
 	EFX_REGION_VI,			/* Memory BAR UC mapping */
 	EFX_REGION_PIO_WRITE_VI,	/* Memory BAR WC mapping */
 } efx_nic_region_t;
-
-extern	__checkReturn	efx_rc_t
-efx_nic_get_bar_region(
-	__in		efx_nic_t *enp,
-	__in		efx_nic_region_t region,
-	__out		uint32_t *offsetp,
-	__out		size_t *sizep);
 
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
@@ -2360,19 +2250,6 @@ efx_sram_test(
 
 #endif	/* EFSYS_OPT_DIAG */
 
-extern	__checkReturn	efx_rc_t
-efx_sram_buf_tbl_set(
-	__in		efx_nic_t *enp,
-	__in		uint32_t id,
-	__in		efsys_mem_t *esmp,
-	__in		size_t n);
-
-extern		void
-efx_sram_buf_tbl_clear(
-	__in	efx_nic_t *enp,
-	__in	uint32_t id,
-	__in	size_t n);
-
 #define	EFX_BUF_TBL_SIZE	0x20000
 
 #define	EFX_BUF_SIZE		4096
@@ -2476,17 +2353,6 @@ efx_evq_nbufs(
 #define	EFX_EVQ_FLAGS_EXTENDED_WIDTH	(0x20)
 
 
-extern	__checkReturn	efx_rc_t
-efx_ev_qcreate(
-	__in		efx_nic_t *enp,
-	__in		unsigned int index,
-	__in		efsys_mem_t *esmp,
-	__in		size_t ndescs,
-	__in		uint32_t id,
-	__in		uint32_t us,
-	__in		uint32_t flags,
-	__deref_out	efx_evq_t **eepp);
-
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_ev_qcreate_irq(
@@ -2499,11 +2365,6 @@ efx_ev_qcreate_irq(
 	__in		uint32_t flags,
 	__in		uint32_t irq,
 	__deref_out	efx_evq_t **eepp);
-
-extern		void
-efx_ev_qpost(
-	__in		efx_evq_t *eep,
-	__in		uint16_t data);
 
 typedef __checkReturn	boolean_t
 (*efx_initialized_ev_t)(
@@ -2733,11 +2594,6 @@ typedef struct efx_ev_callbacks_s {
 
 } efx_ev_callbacks_t;
 
-extern	__checkReturn	boolean_t
-efx_ev_qpending(
-	__in		efx_evq_t *eep,
-	__in		unsigned int count);
-
 #if EFSYS_OPT_EV_PREFETCH
 
 LIBEFX_API
@@ -2768,11 +2624,6 @@ efx_ev_usecs_to_ticks(
 	__in		efx_nic_t *enp,
 	__in		unsigned int usecs,
 	__out		unsigned int *ticksp);
-
-extern	__checkReturn	efx_rc_t
-efx_ev_qmoderate(
-	__in		efx_evq_t *eep,
-	__in		unsigned int us);
 
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
@@ -2980,13 +2831,6 @@ extern	__checkReturn	efx_rc_t
 efx_rx_scale_default_support_get(
 	__in		efx_nic_t *enp,
 	__out		efx_rx_scale_context_type_t *typep);
-
-extern	__checkReturn	efx_rc_t
-efx_rx_scale_context_alloc(
-	__in		efx_nic_t *enp,
-	__in		efx_rx_scale_context_type_t type,
-	__in		uint32_t num_queues,
-	__out		uint32_t *rss_contextp);
 
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
@@ -3357,14 +3201,6 @@ efx_tx_qcreate(
 	__deref_out	efx_txq_t **etpp,
 	__out		unsigned int *addedp);
 
-extern	__checkReturn		efx_rc_t
-efx_tx_qpost(
-	__in			efx_txq_t *etp,
-	__in_ecount(ndescs)	efx_buffer_t *eb,
-	__in			unsigned int ndescs,
-	__in			unsigned int completed,
-	__inout			unsigned int *addedp);
-
 extern	__checkReturn	efx_rc_t
 efx_tx_qpace(
 	__in		efx_txq_t *etp,
@@ -3387,28 +3223,6 @@ extern			void
 efx_tx_qenable(
 	__in		efx_txq_t *etp);
 
-extern	__checkReturn	efx_rc_t
-efx_tx_qpio_enable(
-	__in		efx_txq_t *etp);
-
-extern			void
-efx_tx_qpio_disable(
-	__in		efx_txq_t *etp);
-
-extern	__checkReturn	efx_rc_t
-efx_tx_qpio_write(
-	__in			efx_txq_t *etp,
-	__in_ecount(buf_length)	uint8_t *buffer,
-	__in			size_t buf_length,
-	__in			size_t pio_buf_offset);
-
-extern	__checkReturn	efx_rc_t
-efx_tx_qpio_post(
-	__in			efx_txq_t *etp,
-	__in			size_t pkt_length,
-	__in			unsigned int completed,
-	__inout			unsigned int *addedp);
-
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_tx_qdesc_post(
@@ -3425,14 +3239,6 @@ efx_tx_qdesc_dma_create(
 	__in	efsys_dma_addr_t addr,
 	__in	size_t size,
 	__in	boolean_t eop,
-	__out	efx_desc_t *edp);
-
-extern	void
-efx_tx_qdesc_tso_create(
-	__in	efx_txq_t *etp,
-	__in	uint16_t ipv4_id,
-	__in	uint32_t tcp_seq,
-	__in	uint8_t  tcp_flags,
 	__out	efx_desc_t *edp);
 
 /* Number of FATSOv2 option descriptors */
@@ -3457,12 +3263,6 @@ extern	void
 efx_tx_qdesc_vlantci_create(
 	__in	efx_txq_t *etp,
 	__in	uint16_t tci,
-	__out	efx_desc_t *edp);
-
-extern	void
-efx_tx_qdesc_checksum_create(
-	__in	efx_txq_t *etp,
-	__in	uint16_t flags,
 	__out	efx_desc_t *edp);
 
 #if EFSYS_OPT_QSTATS
@@ -3642,10 +3442,6 @@ efx_filter_remove(
 	__in		efx_nic_t *enp,
 	__inout		efx_filter_spec_t *spec);
 
-extern	__checkReturn	efx_rc_t
-efx_filter_restore(
-	__in		efx_nic_t *enp);
-
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
 efx_filter_supported_filters(
@@ -3660,27 +3456,6 @@ efx_filter_spec_init_rx(
 	__in		efx_filter_priority_t priority,
 	__in		efx_filter_flags_t flags,
 	__in		efx_rxq_t *erp);
-
-extern			void
-efx_filter_spec_init_tx(
-	__out		efx_filter_spec_t *spec,
-	__in		efx_txq_t *etp);
-
-extern	__checkReturn	efx_rc_t
-efx_filter_spec_set_ipv4_local(
-	__inout		efx_filter_spec_t *spec,
-	__in		uint8_t proto,
-	__in		uint32_t host,
-	__in		uint16_t port);
-
-extern	__checkReturn	efx_rc_t
-efx_filter_spec_set_ipv4_full(
-	__inout		efx_filter_spec_t *spec,
-	__in		uint8_t proto,
-	__in		uint32_t lhost,
-	__in		uint16_t lport,
-	__in		uint32_t rhost,
-	__in		uint16_t rport);
 
 LIBEFX_API
 extern	__checkReturn	efx_rc_t
@@ -3715,32 +3490,7 @@ efx_filter_spec_set_encap_type(
 	__in		efx_tunnel_protocol_t encap_type,
 	__in		efx_filter_inner_frame_match_t inner_frame_match);
 
-extern	__checkReturn	efx_rc_t
-efx_filter_spec_set_vxlan(
-	__inout		efx_filter_spec_t *spec,
-	__in		const uint8_t *vni,
-	__in		const uint8_t *inner_addr,
-	__in		const uint8_t *outer_addr);
-
-extern	__checkReturn	efx_rc_t
-efx_filter_spec_set_geneve(
-	__inout		efx_filter_spec_t *spec,
-	__in		const uint8_t *vni,
-	__in		const uint8_t *inner_addr,
-	__in		const uint8_t *outer_addr);
-
-extern	__checkReturn	efx_rc_t
-efx_filter_spec_set_nvgre(
-	__inout		efx_filter_spec_t *spec,
-	__in		const uint8_t *vsid,
-	__in		const uint8_t *inner_addr,
-	__in		const uint8_t *outer_addr);
-
 #if EFSYS_OPT_RX_SCALE
-extern	__checkReturn	efx_rc_t
-efx_filter_spec_set_rss_context(
-	__inout		efx_filter_spec_t *spec,
-	__in		uint32_t rss_context);
 #endif
 #endif	/* EFSYS_OPT_FILTER */
 
@@ -3750,12 +3500,6 @@ extern	__checkReturn		uint32_t
 efx_hash_dwords(
 	__in_ecount(count)	uint32_t const *input,
 	__in			size_t count,
-	__in			uint32_t init);
-
-extern	__checkReturn		uint32_t
-efx_hash_bytes(
-	__in_ecount(length)	uint8_t const *input,
-	__in			size_t length,
 	__in			uint32_t init);
 
 #if EFSYS_OPT_LICENSING
@@ -4118,36 +3862,6 @@ extern	__checkReturn	efx_rc_t
 efx_evb_vswitch_destroy(
 	__in				efx_nic_t *enp,
 	__in				efx_vswitch_t *evp);
-
-extern	__checkReturn			efx_rc_t
-efx_evb_vport_mac_set(
-	__in				efx_nic_t *enp,
-	__in				efx_vswitch_t *evp,
-	__in				efx_vport_id_t vport_id,
-	__in_bcount(EFX_MAC_ADDR_LEN)	uint8_t *addrp);
-
-extern	__checkReturn	efx_rc_t
-efx_evb_vport_vlan_set(
-	__in		efx_nic_t *enp,
-	__in		efx_vswitch_t *evp,
-	__in		efx_vport_id_t vport_id,
-	__in		uint16_t vid);
-
-extern	__checkReturn			efx_rc_t
-efx_evb_vport_reset(
-	__in				efx_nic_t *enp,
-	__in				efx_vswitch_t *evp,
-	__in				efx_vport_id_t vport_id,
-	__in_bcount(EFX_MAC_ADDR_LEN)	uint8_t *addrp,
-	__in				uint16_t vid,
-	__out				boolean_t *is_fn_resetp);
-
-extern	__checkReturn	efx_rc_t
-efx_evb_vport_stats(
-	__in		efx_nic_t *enp,
-	__in		efx_vswitch_t *evp,
-	__in		efx_vport_id_t vport_id,
-	__out		efsys_mem_t *stats_bufferp);
 
 #endif /* EFSYS_OPT_EVB */
 
@@ -4872,10 +4586,6 @@ typedef struct efx_counter_s {
 	uint32_t id;
 } efx_counter_t;
 
-extern	__checkReturn			unsigned int
-efx_mae_action_set_get_nb_count(
-	__in				const efx_mae_actions_t *spec);
-
 /* See description before efx_mae_action_set_populate_count(). */
 LIBEFX_API
 extern	__checkReturn			efx_rc_t
@@ -4908,31 +4618,6 @@ efx_mae_action_set_alloc(
 	__in				efx_nic_t *enp,
 	__in				const efx_mae_actions_t *spec,
 	__out				efx_mae_aset_id_t *aset_idp);
-
-/*
- * Allocates MAE counter(s) of type EFX_COUNTER_TYPE_ACTION.
- *
- * Generation count has two purposes:
- *
- * 1) Distinguish between counter packets that belong to freed counter
- *    and the packets that belong to reallocated counter (with the same ID);
- * 2) Make sure that all packets are received for a counter that was freed;
- *
- * API users should provide generation count out parameter in allocation
- * function if counters can be reallocated and consistent counter values are
- * required.
- *
- * API users that need consistent final counter values after counter
- * deallocation or counter stream stop should provide the parameter in
- * functions that free the counters and stop the counter stream.
- */
-extern	__checkReturn			efx_rc_t
-efx_mae_counters_alloc(
-	__in				efx_nic_t *enp,
-	__in				uint32_t n_counters,
-	__out				uint32_t *n_allocatedp,
-	__out_ecount(n_counters)	efx_counter_t *countersp,
-	__out_opt			uint32_t *gen_countp);
 
 /*
  * Allocates MAE counter(s) of the specified type. Other
@@ -5196,12 +4881,6 @@ efx_virtio_get_features(
 	__in		efx_nic_t *enp,
 	__in		efx_virtio_device_type_t type,
 	__out		uint64_t *featuresp);
-
-extern	__checkReturn	efx_rc_t
-efx_virtio_verify_features(
-	__in		efx_nic_t *enp,
-	__in		efx_virtio_device_type_t type,
-	__in		uint64_t features);
 
 #endif /* EFSYS_OPT_VIRTIO */
 

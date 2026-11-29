@@ -173,26 +173,6 @@ fail1:
 	return (rc);
 }
 
-	__checkReturn	efx_rc_t
-efx_mac_pdu_get(
-	__in		efx_nic_t *enp,
-	__out		size_t *pdu)
-{
-	efx_port_t *epp = &(enp->en_port);
-	const efx_mac_ops_t *emop = epp->ep_emop;
-	efx_rc_t rc;
-
-	if ((rc = emop->emo_pdu_get(enp, pdu)) != 0)
-		goto fail1;
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
 	__checkReturn			efx_rc_t
 efx_mac_addr_set(
 	__in				efx_nic_t *enp,
@@ -322,29 +302,6 @@ efx_mac_drain(
 	epp->ep_mac_drain = enabled;
 
 	if ((rc = emop->emo_reconfigure(enp)) != 0)
-		goto fail1;
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
-	__checkReturn	efx_rc_t
-efx_mac_up(
-	__in		efx_nic_t *enp,
-	__out		boolean_t *mac_upp)
-{
-	efx_port_t *epp = &(enp->en_port);
-	const efx_mac_ops_t *emop = epp->ep_emop;
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(enp->en_magic, ==, EFX_NIC_MAGIC);
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_PORT);
-
-	if ((rc = emop->emo_up(enp, mac_upp)) != 0)
 		goto fail1;
 
 	return (0);

@@ -202,25 +202,7 @@ efx_mcdi_get_phy_cfg(
 
 LIBEFX_INTERNAL
 extern	__checkReturn		efx_rc_t
-efx_mcdi_firmware_update_supported(
-	__in			efx_nic_t *enp,
-	__out			boolean_t *supportedp);
-
-LIBEFX_INTERNAL
-extern	__checkReturn		efx_rc_t
-efx_mcdi_macaddr_change_supported(
-	__in			efx_nic_t *enp,
-	__out			boolean_t *supportedp);
-
-LIBEFX_INTERNAL
-extern	__checkReturn		efx_rc_t
 efx_mcdi_link_control_supported(
-	__in			efx_nic_t *enp,
-	__out			boolean_t *supportedp);
-
-LIBEFX_INTERNAL
-extern	__checkReturn		efx_rc_t
-efx_mcdi_mac_spoofing_supported(
 	__in			efx_nic_t *enp,
 	__out			boolean_t *supportedp);
 
@@ -278,15 +260,6 @@ extern	__checkReturn	efx_rc_t
 efx_mcdi_get_loopback_modes(
 	__in		efx_nic_t *enp);
 #endif /* EFSYS_OPT_LOOPBACK */
-
-LIBEFX_INTERNAL
-extern	__checkReturn	efx_rc_t
-efx_mcdi_phy_module_get_info(
-	__in			efx_nic_t *enp,
-	__in			uint8_t dev_addr,
-	__in			size_t offset,
-	__in			size_t len,
-	__out_bcount(len)	uint8_t *data);
 
 LIBEFX_INTERNAL
 extern	__checkReturn	efx_rc_t

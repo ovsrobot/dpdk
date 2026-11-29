@@ -3285,13 +3285,6 @@ fail1:
 	return (rc);
 }
 
-	__checkReturn			unsigned int
-efx_mae_action_set_get_nb_count(
-	__in				const efx_mae_actions_t *spec)
-{
-	return (spec->ema_n_count_actions);
-}
-
 	__checkReturn			efx_rc_t
 efx_mae_action_set_fill_in_counter_id(
 	__in				efx_mae_actions_t *spec,
@@ -3449,29 +3442,6 @@ fail2:
 fail1:
 	EFSYS_PROBE1(fail1, efx_rc_t, rc);
 
-	return (rc);
-}
-
-	__checkReturn			efx_rc_t
-efx_mae_counters_alloc(
-	__in				efx_nic_t *enp,
-	__in				uint32_t n_counters,
-	__out				uint32_t *n_allocatedp,
-	__out_ecount(n_counters)	efx_counter_t *countersp,
-	__out_opt			uint32_t *gen_countp)
-{
-	efx_rc_t rc;
-
-	rc = efx_mae_counters_alloc_type(enp, EFX_COUNTER_TYPE_ACTION,
-					 n_counters, n_allocatedp,
-					 countersp, gen_countp);
-	if (rc != 0)
-		goto fail1;
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
 	return (rc);
 }
 

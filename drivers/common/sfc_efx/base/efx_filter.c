@@ -141,25 +141,6 @@ efx_filter_remove(
 }
 
 	__checkReturn	efx_rc_t
-efx_filter_restore(
-	__in		efx_nic_t *enp)
-{
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3U(enp->en_mod_flags, &, EFX_MOD_FILTER);
-
-	if ((rc = enp->en_efop->efo_restore(enp)) != 0)
-		goto fail1;
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
-	__checkReturn	efx_rc_t
 efx_filter_init(
 	__in		efx_nic_t *enp)
 {
@@ -369,70 +350,13 @@ efx_filter_spec_init_rx(
 	spec->efs_dmaq_id = (uint16_t)erp->er_index;
 }
 
-		void
-efx_filter_spec_init_tx(
-	__out		efx_filter_spec_t *spec,
-	__in		efx_txq_t *etp)
-{
-	EFSYS_ASSERT3P(spec, !=, NULL);
-	EFSYS_ASSERT3P(etp, !=, NULL);
-
-	memset(spec, 0, sizeof (*spec));
-	spec->efs_priority = EFX_FILTER_PRI_MANUAL;
-	spec->efs_flags = EFX_FILTER_FLAG_TX;
-	spec->efs_dmaq_id = (uint16_t)etp->et_index;
-}
-
 
 /*
  *  Specify IPv4 host, transport protocol and port in a filter specification
  */
-__checkReturn		efx_rc_t
-efx_filter_spec_set_ipv4_local(
-	__inout		efx_filter_spec_t *spec,
-	__in		uint8_t proto,
-	__in		uint32_t host,
-	__in		uint16_t port)
-{
-	EFSYS_ASSERT3P(spec, !=, NULL);
-
-	spec->efs_match_flags |=
-		EFX_FILTER_MATCH_ETHER_TYPE | EFX_FILTER_MATCH_IP_PROTO |
-		EFX_FILTER_MATCH_LOC_HOST | EFX_FILTER_MATCH_LOC_PORT;
-	spec->efs_ether_type = EFX_ETHER_TYPE_IPV4;
-	spec->efs_ip_proto = proto;
-	spec->efs_loc_host.eo_u32[0] = host;
-	spec->efs_loc_port = port;
-	return (0);
-}
-
 /*
  * Specify IPv4 hosts, transport protocol and ports in a filter specification
  */
-__checkReturn		efx_rc_t
-efx_filter_spec_set_ipv4_full(
-	__inout		efx_filter_spec_t *spec,
-	__in		uint8_t proto,
-	__in		uint32_t lhost,
-	__in		uint16_t lport,
-	__in		uint32_t rhost,
-	__in		uint16_t rport)
-{
-	EFSYS_ASSERT3P(spec, !=, NULL);
-
-	spec->efs_match_flags |=
-		EFX_FILTER_MATCH_ETHER_TYPE | EFX_FILTER_MATCH_IP_PROTO |
-		EFX_FILTER_MATCH_LOC_HOST | EFX_FILTER_MATCH_LOC_PORT |
-		EFX_FILTER_MATCH_REM_HOST | EFX_FILTER_MATCH_REM_PORT;
-	spec->efs_ether_type = EFX_ETHER_TYPE_IPV4;
-	spec->efs_ip_proto = proto;
-	spec->efs_loc_host.eo_u32[0] = lhost;
-	spec->efs_loc_port = lport;
-	spec->efs_rem_host.eo_u32[0] = rhost;
-	spec->efs_rem_port = rport;
-	return (0);
-}
-
 /*
  * Specify local Ethernet address and/or VID in filter specification
  */
@@ -557,132 +481,19 @@ fail1:
  * Specify inner and outer Ethernet address and VNI or VSID in tunnel filter
  * specification.
  */
-static	__checkReturn	efx_rc_t
-efx_filter_spec_set_tunnel(
-	__inout	efx_filter_spec_t *spec,
-	__in		efx_tunnel_protocol_t encap_type,
-	__in		const uint8_t *vni_or_vsid,
-	__in		const uint8_t *inner_addr,
-	__in		const uint8_t *outer_addr)
-{
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3P(spec, !=, NULL);
-	EFSYS_ASSERT3P(vni_or_vsid, !=, NULL);
-	EFSYS_ASSERT3P(inner_addr, !=, NULL);
-	EFSYS_ASSERT3P(outer_addr, !=, NULL);
-
-	switch (encap_type) {
-	case EFX_TUNNEL_PROTOCOL_VXLAN:
-	case EFX_TUNNEL_PROTOCOL_GENEVE:
-	case EFX_TUNNEL_PROTOCOL_NVGRE:
-		break;
-	default:
-		rc = EINVAL;
-		goto fail1;
-	}
-
-	if ((inner_addr == NULL) && (outer_addr == NULL)) {
-		rc = EINVAL;
-		goto fail2;
-	}
-
-	if (vni_or_vsid != NULL) {
-		spec->efs_match_flags |= EFX_FILTER_MATCH_VNI_OR_VSID;
-		memcpy(spec->efs_vni_or_vsid, vni_or_vsid, EFX_VNI_OR_VSID_LEN);
-	}
-	if (outer_addr != NULL) {
-		spec->efs_match_flags |= EFX_FILTER_MATCH_LOC_MAC;
-		memcpy(spec->efs_loc_mac, outer_addr, EFX_MAC_ADDR_LEN);
-	}
-	if (inner_addr != NULL) {
-		spec->efs_match_flags |= EFX_FILTER_MATCH_IFRM_LOC_MAC;
-		memcpy(spec->efs_ifrm_loc_mac, inner_addr, EFX_MAC_ADDR_LEN);
-	}
-
-	spec->efs_match_flags |= EFX_FILTER_MATCH_ENCAP_TYPE;
-	spec->efs_encap_type = encap_type;
-
-	return (0);
-
-fail2:
-	EFSYS_PROBE(fail2);
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
-
 /*
  * Specify inner and outer Ethernet address and VNI in VXLAN filter
  * specification.
  */
-__checkReturn		efx_rc_t
-efx_filter_spec_set_vxlan(
-	__inout		efx_filter_spec_t *spec,
-	__in		const uint8_t *vni,
-	__in		const uint8_t *inner_addr,
-	__in		const uint8_t *outer_addr)
-{
-	return efx_filter_spec_set_tunnel(spec, EFX_TUNNEL_PROTOCOL_VXLAN,
-	    vni, inner_addr, outer_addr);
-}
-
 /*
  * Specify inner and outer Ethernet address and VNI in Geneve filter
  * specification.
  */
-__checkReturn		efx_rc_t
-efx_filter_spec_set_geneve(
-	__inout		efx_filter_spec_t *spec,
-	__in		const uint8_t *vni,
-	__in		const uint8_t *inner_addr,
-	__in		const uint8_t *outer_addr)
-{
-	return efx_filter_spec_set_tunnel(spec, EFX_TUNNEL_PROTOCOL_GENEVE,
-	    vni, inner_addr, outer_addr);
-}
-
 /*
  * Specify inner and outer Ethernet address and vsid in NVGRE filter
  * specification.
  */
-__checkReturn		efx_rc_t
-efx_filter_spec_set_nvgre(
-	__inout		efx_filter_spec_t *spec,
-	__in		const uint8_t *vsid,
-	__in		const uint8_t *inner_addr,
-	__in		const uint8_t *outer_addr)
-{
-	return efx_filter_spec_set_tunnel(spec, EFX_TUNNEL_PROTOCOL_NVGRE,
-	    vsid, inner_addr, outer_addr);
-}
-
 #if EFSYS_OPT_RX_SCALE
-	__checkReturn	efx_rc_t
-efx_filter_spec_set_rss_context(
-	__inout		efx_filter_spec_t *spec,
-	__in		uint32_t rss_context)
-{
-	efx_rc_t rc;
-
-	EFSYS_ASSERT3P(spec, !=, NULL);
-
-	/* The filter must have been created with EFX_FILTER_FLAG_RX_RSS. */
-	if ((spec->efs_flags & EFX_FILTER_FLAG_RX_RSS) == 0) {
-		rc = EINVAL;
-		goto fail1;
-	}
-
-	spec->efs_rss_context = rss_context;
-
-	return (0);
-
-fail1:
-	EFSYS_PROBE1(fail1, efx_rc_t, rc);
-
-	return (rc);
-}
 #endif
 
 #if EFSYS_OPT_SIENA
