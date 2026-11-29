@@ -36,8 +36,6 @@ int idpf_vc_vectors_dealloc(struct idpf_vport *vport);
 int idpf_vc_ptype_info_query(struct idpf_adapter *adapter,
 			     struct virtchnl2_get_ptype_info *req_ptype_info,
 			     struct virtchnl2_get_ptype_info *recv_ptype_info);
-int idpf_vc_one_msg_read(struct idpf_adapter *adapter, uint32_t ops,
-			 uint16_t buf_len, uint8_t *buf);
 __rte_internal
 int idpf_vc_rxq_config(struct idpf_vport *vport, struct idpf_rx_queue *rxq);
 __rte_internal
