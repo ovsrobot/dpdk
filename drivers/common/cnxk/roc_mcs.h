@@ -574,8 +574,6 @@ __roc_api int roc_mcs_event_cb_unregister(struct roc_mcs *mcs, enum roc_mcs_even
 __roc_api int roc_mcs_intr_configure(struct roc_mcs *mcs, struct roc_mcs_intr_cfg *config);
 
 /* Port recovery from fatal errors */
-int roc_mcs_port_recovery(struct roc_mcs *mcs, union roc_mcs_event_data *mdata,
-				    uint8_t port_id);
 
 /* FIPS reset */
 __roc_api int roc_mcs_fips_reset(struct roc_mcs *mcs, struct roc_mcs_fips_req *req);
