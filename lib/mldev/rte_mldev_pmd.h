@@ -51,7 +51,6 @@ struct rte_ml_dev;
  * @return
  *	The rte_ml_dev pointer for the given device ID.
  */
-__rte_internal
 struct rte_ml_dev *
 rte_ml_dev_pmd_get_dev(int16_t dev_id);
 
@@ -84,7 +83,6 @@ rte_ml_dev_pmd_get_named_dev(const char *name);
  * @return
  *	Slot in the rte_ml_dev_devices array for a new device.
  */
-__rte_internal
 struct rte_ml_dev *
 rte_ml_dev_pmd_allocate(const char *name, uint8_t socket_id);
 
@@ -99,7 +97,6 @@ rte_ml_dev_pmd_allocate(const char *name, uint8_t socket_id);
  *	- 0 on success.
  *	- < 0, error code on failure.
  */
-__rte_internal
 int
 rte_ml_dev_pmd_release(struct rte_ml_dev *dev);
 
