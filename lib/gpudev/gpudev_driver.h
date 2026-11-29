@@ -95,7 +95,6 @@ __rte_internal
 struct rte_gpu *rte_gpu_allocate(const char *name);
 
 /* First step of initialization in secondary process. */
-__rte_internal
 struct rte_gpu *rte_gpu_attach(const char *name);
 
 /* Last step of initialization. */
@@ -107,7 +106,6 @@ __rte_internal
 int rte_gpu_release(struct rte_gpu *dev);
 
 /* Call registered callbacks. No multi-process event. */
-__rte_internal
 void rte_gpu_notify(struct rte_gpu *dev, enum rte_gpu_event);
 
 #ifdef __cplusplus
