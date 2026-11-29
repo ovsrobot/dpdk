@@ -133,7 +133,6 @@ int fman_if_set_ic_params(struct fman_if *fm_if,
 			  const struct fman_if_ic_params *icp);
 
 /* Get interface fd->offset value */
-int fman_if_get_fdoff(struct fman_if *fm_if);
 
 /* Set interface fd->offset value */
 __rte_internal
@@ -159,7 +158,6 @@ void fman_if_set_maxfrm(struct fman_if *fm_if, uint16_t max_frm);
 void fman_if_set_dnia(struct fman_if *fm_if, uint32_t nia);
 
 /* discard error packets on rx */
-void fman_if_discard_rx_errors(struct fman_if *fm_if);
 
 __rte_internal
 void fman_if_receive_rx_errors(struct fman_if *fm_if,
