@@ -33,7 +33,6 @@ static inline int nfb_mdio_if_write_pma(struct mdio_if_info *if_info, uint16_t a
 	return if_info->mdio_write(if_info->dev, if_info->prtad, NFB_MDIO_DEV_PMA, addr, val);
 }
 
-__rte_internal
 void nfb_mdio_cl45_pma_get_speed_capa(struct mdio_if_info *if_info, uint32_t *capa);
 
 #endif /* _NFB_MDIO_H_ */

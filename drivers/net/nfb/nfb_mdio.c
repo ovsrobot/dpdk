@@ -7,7 +7,6 @@
 
 #include "nfb_mdio.h"
 
-RTE_EXPORT_INTERNAL_SYMBOL(nfb_mdio_cl45_pma_get_speed_capa)
 void
 nfb_mdio_cl45_pma_get_speed_capa(struct mdio_if_info *info, uint32_t *capa)
 {
