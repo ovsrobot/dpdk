@@ -8,7 +8,7 @@
 #include "efx_impl.h"
 
 
-	__checkReturn	efx_rc_t
+static	__checkReturn	efx_rc_t
 efx_family(
 	__in		uint16_t venid,
 	__in		uint16_t devid,

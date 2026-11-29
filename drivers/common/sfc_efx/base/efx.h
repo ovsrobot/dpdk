@@ -80,14 +80,6 @@ typedef struct efx_bar_region_s {
 	efsys_dma_addr_t	ebr_length;
 } efx_bar_region_t;
 
-/* The function is deprecated. It is used only if Riverhead is not supported. */
-extern	__checkReturn	efx_rc_t
-efx_family(
-	__in		uint16_t venid,
-	__in		uint16_t devid,
-	__out		efx_family_t *efp,
-	__out		unsigned int *membarp);
-
 #if EFSYS_OPT_PCI
 
 /* PCIe interface numbers for multi-host configurations. */
