@@ -246,7 +246,7 @@ l_end:
 	return ret;
 }
 
-void
+static void
 sxe2_common_mem_event_cb(enum rte_mem_event type,
 		const void *addr, size_t size, void *arg __rte_unused)
 {
