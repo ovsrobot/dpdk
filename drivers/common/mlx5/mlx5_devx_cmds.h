@@ -843,9 +843,6 @@ __rte_internal
 int mlx5_devx_cmd_register_read(void *ctx, uint16_t reg_id,
 				uint32_t arg, uint32_t *data, uint32_t dw_cnt);
 
-int mlx5_devx_cmd_register_write(void *ctx, uint16_t reg_id,
-				 uint32_t arg, uint32_t *data, uint32_t dw_cnt);
-
 __rte_internal
 struct mlx5_devx_obj *
 mlx5_devx_cmd_create_geneve_tlv_option(void *ctx,
@@ -920,14 +917,6 @@ struct mlx5_devx_obj *mlx5_devx_cmd_create_flow_meter_aso_obj(void *ctx,
 __rte_internal
 struct mlx5_devx_obj *
 mlx5_devx_cmd_create_dek_obj(void *ctx, struct mlx5_devx_dek_attr *attr);
-
-struct mlx5_devx_obj *
-mlx5_devx_cmd_create_import_kek_obj(void *ctx,
-				    struct mlx5_devx_import_kek_attr *attr);
-
-struct mlx5_devx_obj *
-mlx5_devx_cmd_create_credential_obj(void *ctx,
-				    struct mlx5_devx_credential_attr *attr);
 
 __rte_internal
 struct mlx5_devx_obj *

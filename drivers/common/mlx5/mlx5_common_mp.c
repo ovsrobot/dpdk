@@ -211,16 +211,6 @@ mlx5_mp_init_primary(const char *name, const rte_mp_t primary_action)
 }
 
 /**
- * Un-initialize by primary process.
- */
-void
-mlx5_mp_uninit_primary(const char *name)
-{
-	MLX5_ASSERT(rte_eal_process_type() == RTE_PROC_PRIMARY);
-	rte_mp_action_unregister(name);
-}
-
-/**
  * Initialize by secondary process.
  */
 RTE_EXPORT_INTERNAL_SYMBOL(mlx5_mp_init_secondary)
@@ -229,14 +219,4 @@ mlx5_mp_init_secondary(const char *name, const rte_mp_t secondary_action)
 {
 	MLX5_ASSERT(rte_eal_process_type() == RTE_PROC_SECONDARY);
 	return rte_mp_action_register(name, secondary_action);
-}
-
-/**
- * Un-initialize by secondary process.
- */
-void
-mlx5_mp_uninit_secondary(const char *name)
-{
-	MLX5_ASSERT(rte_eal_process_type() == RTE_PROC_SECONDARY);
-	rte_mp_action_unregister(name);
 }

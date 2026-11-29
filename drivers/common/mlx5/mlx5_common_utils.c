@@ -122,12 +122,6 @@ _mlx5_list_lookup(struct mlx5_list_inconst *l_inconst,
 	return entry;
 }
 
-struct mlx5_list_entry *
-mlx5_list_lookup(struct mlx5_list *list, void *ctx)
-{
-	return _mlx5_list_lookup(&list->l_inconst, &list->l_const, ctx);
-}
-
 
 static struct mlx5_list_entry *
 mlx5_list_cache_insert(struct mlx5_list_inconst *l_inconst,
