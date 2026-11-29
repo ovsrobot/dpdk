@@ -47,7 +47,6 @@ void mlx5_malloc_mem_select(uint32_t sys_mem_en);
 /**
  * Dump the PMD memory usage statistic.
  */
-__rte_internal
 void mlx5_memory_stat_dump(void);
 
 /**

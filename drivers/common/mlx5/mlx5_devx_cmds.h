@@ -748,7 +748,6 @@ int mlx5_devx_cmd_flow_counter_query(struct mlx5_devx_obj *dcs,
 				     uint32_t mkey, void *addr,
 				     void *cmd_comp,
 				     uint64_t async_id);
-__rte_internal
 int mlx5_devx_cmd_query_hca_attr(void *ctx,
 				 struct mlx5_hca_attr *attr);
 __rte_internal
@@ -771,7 +770,6 @@ struct mlx5_devx_obj *mlx5_devx_cmd_create_rq(void *ctx,
 __rte_internal
 int mlx5_devx_cmd_modify_rq(struct mlx5_devx_obj *rq,
 			    struct mlx5_devx_modify_rq_attr *rq_attr);
-__rte_internal
 struct mlx5_devx_obj *mlx5_devx_cmd_create_rmp(void *ctx,
 			struct mlx5_devx_create_rmp_attr *rq_attr, int socket);
 __rte_internal
@@ -805,7 +803,6 @@ int mlx5_devx_cmd_flow_dump(void *fdb_domain, void *rx_domain, void *tx_domain,
 			    FILE *file);
 __rte_internal
 int mlx5_devx_cmd_flow_single_dump(void *rule, FILE *file);
-__rte_internal
 struct mlx5_devx_obj *mlx5_devx_cmd_create_cq(void *ctx,
 					      struct mlx5_devx_cq_attr *attr);
 __rte_internal
@@ -846,7 +843,6 @@ __rte_internal
 int mlx5_devx_cmd_register_read(void *ctx, uint16_t reg_id,
 				uint32_t arg, uint32_t *data, uint32_t dw_cnt);
 
-__rte_internal
 int mlx5_devx_cmd_register_write(void *ctx, uint16_t reg_id,
 				 uint32_t arg, uint32_t *data, uint32_t dw_cnt);
 
@@ -890,7 +886,6 @@ int mlx5_devx_cmd_query_virtio_q_counters(struct mlx5_devx_obj *couners_obj,
 __rte_internal
 struct mlx5_devx_obj *mlx5_devx_cmd_create_flow_hit_aso_obj(void *ctx,
 							    uint32_t pd);
-__rte_internal
 struct mlx5_devx_obj *mlx5_devx_cmd_alloc_pd(void *ctx);
 
 __rte_internal
@@ -926,12 +921,10 @@ __rte_internal
 struct mlx5_devx_obj *
 mlx5_devx_cmd_create_dek_obj(void *ctx, struct mlx5_devx_dek_attr *attr);
 
-__rte_internal
 struct mlx5_devx_obj *
 mlx5_devx_cmd_create_import_kek_obj(void *ctx,
 				    struct mlx5_devx_import_kek_attr *attr);
 
-__rte_internal
 struct mlx5_devx_obj *
 mlx5_devx_cmd_create_credential_obj(void *ctx,
 				    struct mlx5_devx_credential_attr *attr);

@@ -289,7 +289,6 @@ mlx5_free(void *addr)
 	}
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(mlx5_memory_stat_dump)
 void
 mlx5_memory_stat_dump(void)
 {

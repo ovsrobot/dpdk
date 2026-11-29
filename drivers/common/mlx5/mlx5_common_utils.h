@@ -184,7 +184,6 @@ struct mlx5_list *mlx5_list_create(const char *name, void *ctx,
  * @return
  *   Pointer of the list entry if found, NULL otherwise.
  */
-__rte_internal
 struct mlx5_list_entry *mlx5_list_lookup(struct mlx5_list *list,
 					   void *ctx);
 

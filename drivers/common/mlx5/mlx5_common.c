@@ -21,7 +21,6 @@
 #include "mlx5_common_defs.h"
 #include "mlx5_common_private.h"
 
-RTE_EXPORT_INTERNAL_SYMBOL(mlx5_haswell_broadwell_cpu)
 uint8_t mlx5_haswell_broadwell_cpu;
 
 /* Driver type key for new device global syntax. */
