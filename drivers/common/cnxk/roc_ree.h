@@ -111,10 +111,6 @@ int __roc_api roc_ree_dev_fini(struct roc_ree_vf *vf);
 int __roc_api roc_ree_queues_attach(struct roc_ree_vf *vf, uint8_t nb_queues);
 int __roc_api roc_ree_queues_detach(struct roc_ree_vf *vf);
 int __roc_api roc_ree_msix_offsets_get(struct roc_ree_vf *vf);
-int roc_ree_config_lf(struct roc_ree_vf *vf, uint8_t lf, uint8_t pri,
-		      uint32_t size);
-int roc_ree_af_reg_read(struct roc_ree_vf *vf, uint64_t reg,
-			uint64_t *val);
 int __roc_api roc_ree_rule_db_get(struct roc_ree_vf *vf, char *rule_db,
 				  uint32_t rule_db_len, char *rule_dbi,
 				  uint32_t rule_dbi_len);

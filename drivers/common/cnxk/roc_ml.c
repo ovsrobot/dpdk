@@ -5,6 +5,11 @@
 #include "roc_api.h"
 #include "roc_priv.h"
 
+static void roc_ml_clk_force_on(struct roc_ml *roc_ml);
+static void roc_ml_clk_force_off(struct roc_ml *roc_ml);
+static void roc_ml_dma_stall_on(struct roc_ml *roc_ml);
+static void roc_ml_dma_stall_off(struct roc_ml *roc_ml);
+
 #define TIME_SEC_IN_MS 1000
 
 static int
@@ -94,7 +99,7 @@ roc_ml_addr_mlip2ap(struct roc_ml *roc_ml, void *addr)
 	return PLT_PTR_ADD(addr, ml_mlr_base - ML_AXI_START_ADDR);
 }
 
-bool
+static bool
 roc_ml_scratch_is_valid_bit_set(struct roc_ml *roc_ml)
 {
 	union ml_scratch_fw_ctrl_s reg_fw_ctrl;
@@ -225,7 +230,7 @@ roc_ml_jcmdq_enqueue_sl(struct roc_ml *roc_ml, struct ml_job_cmd_s *job_cmd)
 	return ret;
 }
 
-void
+static void
 roc_ml_clk_force_on(struct roc_ml *roc_ml)
 {
 	uint64_t reg_val = 0;
@@ -235,7 +240,7 @@ roc_ml_clk_force_on(struct roc_ml *roc_ml)
 	roc_ml_reg_write64(roc_ml, reg_val, ML_CFG);
 }
 
-void
+static void
 roc_ml_clk_force_off(struct roc_ml *roc_ml)
 {
 	uint64_t reg_val = 0;
@@ -247,7 +252,7 @@ roc_ml_clk_force_off(struct roc_ml *roc_ml)
 	roc_ml_reg_write64(roc_ml, reg_val, ML_CFG);
 }
 
-void
+static void
 roc_ml_dma_stall_on(struct roc_ml *roc_ml)
 {
 	uint64_t reg_val = 0;
@@ -257,7 +262,7 @@ roc_ml_dma_stall_on(struct roc_ml *roc_ml)
 	roc_ml_reg_write64(roc_ml, reg_val, ML_JOB_MGR_CTRL);
 }
 
-void
+static void
 roc_ml_dma_stall_off(struct roc_ml *roc_ml)
 {
 	uint64_t reg_val = 0;

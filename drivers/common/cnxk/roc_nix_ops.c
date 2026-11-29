@@ -161,7 +161,7 @@ nix_lso_tun_tcp(struct nix_lso_format_cfg *req, bool outer_v4, bool inner_v4)
 	field++;
 }
 
-int
+static int
 roc_nix_lso_alt_flags_profile_setup(struct roc_nix *roc_nix, nix_lso_alt_flg_format_t *fmt)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);

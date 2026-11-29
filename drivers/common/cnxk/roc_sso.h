@@ -110,7 +110,6 @@ void __roc_api roc_sso_hws_gwc_invalidate(struct roc_sso *roc_sso, uint8_t *hws,
 int __roc_api roc_sso_hwgrp_agq_alloc(struct roc_sso *roc_sso, uint16_t hwgrp,
 				      struct roc_sso_agq_data *data, uint32_t *agq_id);
 void __roc_api roc_sso_hwgrp_agq_free(struct roc_sso *roc_sso, uint16_t hwgrp, uint32_t agq_id);
-void roc_sso_hwgrp_agq_release(struct roc_sso *roc_sso, uint16_t hwgrp);
 
 /* Utility function */
 uint16_t __roc_api roc_sso_pf_func_get(void);

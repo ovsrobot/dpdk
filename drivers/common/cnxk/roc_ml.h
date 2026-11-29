@@ -121,7 +121,6 @@ void *__roc_api roc_ml_addr_ap2mlip(struct roc_ml *roc_ml, void *addr);
 void *__roc_api roc_ml_addr_mlip2ap(struct roc_ml *roc_ml, void *addr);
 
 /* Scratch and JCMDQ functions */
-bool roc_ml_scratch_is_valid_bit_set(struct roc_ml *roc_ml);
 bool __roc_api roc_ml_scratch_is_done_bit_set(struct roc_ml *roc_ml);
 bool __roc_api roc_ml_scratch_enqueue(struct roc_ml *roc_ml, void *work_ptr);
 bool __roc_api roc_ml_scratch_dequeue(struct roc_ml *roc_ml, void *work_ptr);
@@ -130,10 +129,6 @@ bool __roc_api roc_ml_jcmdq_enqueue_lf(struct roc_ml *roc_ml, struct ml_job_cmd_
 bool __roc_api roc_ml_jcmdq_enqueue_sl(struct roc_ml *roc_ml, struct ml_job_cmd_s *job_cmd);
 
 /* Device management functions */
-void roc_ml_clk_force_on(struct roc_ml *roc_ml);
-void roc_ml_clk_force_off(struct roc_ml *roc_ml);
-void roc_ml_dma_stall_on(struct roc_ml *roc_ml);
-void roc_ml_dma_stall_off(struct roc_ml *roc_ml);
 bool __roc_api roc_ml_mlip_is_enabled(struct roc_ml *roc_ml);
 int __roc_api roc_ml_mlip_reset(struct roc_ml *roc_ml, bool force);
 

@@ -900,7 +900,4 @@ int roc_npa_ctx_dump(void);
 int roc_npa_aura_drop_set(uint64_t aura_handle, uint64_t limit,
 			  bool ena);
 
-void roc_npa_dev_lock(void);
-void roc_npa_dev_unlock(void);
-
 #endif /* _ROC_NPA_H_ */

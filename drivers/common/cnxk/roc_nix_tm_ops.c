@@ -434,7 +434,7 @@ cleanup:
 	return rc;
 }
 
-int
+static int
 roc_nix_tm_hierarchy_xmit_enable(struct roc_nix *roc_nix, enum roc_nix_tm_tree tree)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);

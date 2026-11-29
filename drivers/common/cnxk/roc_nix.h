@@ -853,7 +853,6 @@ int __roc_api roc_nix_tm_hierarchy_disable(struct roc_nix *roc_nix);
 int __roc_api roc_nix_tm_hierarchy_enable(struct roc_nix *roc_nix,
 					  enum roc_nix_tm_tree tree,
 					  bool xmit_enable);
-int roc_nix_tm_hierarchy_xmit_enable(struct roc_nix *roc_nix, enum roc_nix_tm_tree tree);
 
 
 /*
@@ -963,8 +962,6 @@ int __roc_api roc_nix_switch_hdr_set(struct roc_nix *roc_nix, uint64_t switch_he
 int __roc_api roc_nix_lso_fmt_setup(struct roc_nix *roc_nix);
 int __roc_api roc_nix_lso_fmt_get(struct roc_nix *roc_nix, uint8_t udp_tun[ROC_NIX_LSO_TUN_MAX],
 				  uint8_t tun[ROC_NIX_LSO_TUN_MAX]);
-int roc_nix_lso_alt_flags_profile_setup(struct roc_nix *roc_nix,
-					nix_lso_alt_flg_format_t *fmt);
 
 int __roc_api roc_nix_eeprom_info_get(struct roc_nix *roc_nix,
 				      struct roc_nix_eeprom_info *info);
@@ -987,12 +984,6 @@ void roc_nix_fc_npa_bp_cfg(struct roc_nix *roc_nix, uint64_t pool_id, uint8_t en
 			   uint8_t force, uint8_t tc, uint64_t drop_percent);
 int roc_nix_bpids_alloc(struct roc_nix *roc_nix, uint8_t type,
 			uint8_t bp_cnt, uint16_t *bpids);
-int roc_nix_rx_chan_cfg_get(struct roc_nix *roc_nix, uint16_t chan,
-			    bool is_cpt, uint64_t *cfg);
-int roc_nix_rx_chan_cfg_set(struct roc_nix *roc_nix, uint16_t chan,
-			    bool is_cpt, uint64_t val);
-int roc_nix_chan_bpid_set(struct roc_nix *roc_nix, uint16_t chan,
-			  uint64_t bpid, int ena, bool cpt_chan);
 
 /* NPC */
 int __roc_api roc_nix_npc_promisc_ena_dis(struct roc_nix *roc_nix, int enable);
@@ -1006,11 +997,7 @@ int __roc_api roc_nix_npc_rx_ena_dis(struct roc_nix *roc_nix, bool enable);
 int __roc_api roc_nix_npc_mcast_config(struct roc_nix *roc_nix,
 				       bool mcast_enable, bool prom_enable);
 
-int roc_nix_af_rx_flow_vec_ctrl_set(struct roc_nix *roc_nix);
-
 /* RSS */
-void roc_nix_rss_key_default_fill(struct roc_nix *roc_nix,
-				  uint8_t key[ROC_NIX_RSS_KEY_LEN]);
 void __roc_api roc_nix_rss_key_set(struct roc_nix *roc_nix,
 				   const uint8_t key[ROC_NIX_RSS_KEY_LEN]);
 void __roc_api roc_nix_rss_key_get(struct roc_nix *roc_nix,

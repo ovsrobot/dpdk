@@ -1197,7 +1197,7 @@ exit:
 	return mask;
 }
 
-uint32_t
+static uint32_t
 roc_nix_inl_inb_sa_sz(struct roc_nix *roc_nix, bool inl_dev_sa)
 {
 	struct idev_cfg *idev = idev_get_cfg();

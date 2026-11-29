@@ -6,6 +6,8 @@
 #include "roc_nix_flow_vec.h"
 #include "roc_priv.h"
 
+static int roc_nix_af_rx_flow_vec_ctrl_set(struct roc_nix *roc_nix);
+
 bool
 roc_nix_is_lbk(struct roc_nix *roc_nix)
 {
@@ -619,7 +621,7 @@ exit:
 	return rc;
 }
 
-int
+static int
 roc_nix_af_rx_flow_vec_ctrl_set(struct roc_nix *roc_nix)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);

@@ -5,7 +5,7 @@
 #include "roc_api.h"
 #include "roc_priv.h"
 
-void
+static void
 roc_nix_rss_key_default_fill(struct roc_nix *roc_nix,
 			     uint8_t key[ROC_NIX_RSS_KEY_LEN])
 {

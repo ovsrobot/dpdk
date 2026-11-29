@@ -638,7 +638,7 @@ roc_sso_hwgrp_agq_free(struct roc_sso *roc_sso, uint16_t hwgrp, uint32_t agq_id)
 	sso_agq_op_wait(roc_sso, hwgrp);
 }
 
-void
+static void
 roc_sso_hwgrp_agq_release(struct roc_sso *roc_sso, uint16_t hwgrp)
 {
 	struct sso *sso = roc_sso_to_sso_priv(roc_sso);

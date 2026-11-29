@@ -5,6 +5,8 @@
 #include "roc_api.h"
 #include "roc_priv.h"
 
+static int roc_ree_af_reg_read(struct roc_ree_vf *vf, uint64_t reg, uint64_t *val);
+
 #define REE0_PF 19
 #define REE1_PF 20
 
@@ -135,7 +137,7 @@ ree_send_mbox_msg(struct roc_ree_vf *vf)
 	return 0;
 }
 
-int
+static int
 roc_ree_config_lf(struct roc_ree_vf *vf, uint8_t lf, uint8_t pri, uint32_t size)
 {
 	struct ree_lf_req_msg *req;
@@ -162,7 +164,7 @@ roc_ree_config_lf(struct roc_ree_vf *vf, uint8_t lf, uint8_t pri, uint32_t size)
 	return 0;
 }
 
-int
+static int
 roc_ree_af_reg_read(struct roc_ree_vf *vf, uint64_t reg, uint64_t *val)
 {
 	struct ree_rd_wr_reg_msg *msg;

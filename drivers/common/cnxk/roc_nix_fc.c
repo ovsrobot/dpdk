@@ -5,6 +5,9 @@
 #include "roc_api.h"
 #include "roc_priv.h"
 
+static int roc_nix_chan_bpid_set(struct roc_nix *roc_nix, uint16_t chan, uint64_t bpid,
+				 int ena, bool cpt_chan);
+
 static int
 nix_fc_rxchan_bpid_set(struct roc_nix *roc_nix, bool enable)
 {
@@ -617,7 +620,7 @@ roc_nix_bpids_alloc(struct roc_nix *roc_nix, uint8_t type, uint8_t bp_cnt, uint1
 	return nix_bpids_alloc(&nix->dev, type, bp_cnt, bpids);
 }
 
-int
+static int
 roc_nix_rx_chan_cfg_get(struct roc_nix *roc_nix, uint16_t chan, bool is_cpt, uint64_t *cfg)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
@@ -643,7 +646,7 @@ exit:
 	return rc;
 }
 
-int
+static int
 roc_nix_rx_chan_cfg_set(struct roc_nix *roc_nix, uint16_t chan, bool is_cpt, uint64_t val)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
@@ -674,10 +677,10 @@ exit:
 #define NIX_BPID2_OFF 32
 #define NIX_BPID3_OFF 44
 
-int
+static int
 roc_nix_chan_bpid_set(struct roc_nix *roc_nix, uint16_t chan, uint64_t bpid, int ena, bool cpt_chan)
 {
-	uint64_t cfg;
+	uint64_t cfg = 0;
 	int rc;
 
 	if (!roc_feature_nix_has_rxchan_multi_bpid())

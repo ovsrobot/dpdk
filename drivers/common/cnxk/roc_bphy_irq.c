@@ -274,7 +274,7 @@ roc_bphy_irq_handler_set(struct roc_bphy_irq_chip *chip, int cpu, int irq_num,
 	return retval;
 }
 
-bool
+static bool
 roc_bphy_intr_available(struct roc_bphy_irq_chip *irq_chip, int irq_num)
 {
 	if (irq_num < 0 || (uint64_t)irq_num >= irq_chip->max_irq)

@@ -5,6 +5,10 @@
 #include "roc_api.h"
 #include "roc_priv.h"
 
+static void roc_npa_dev_unlock(void);
+
+static void roc_npa_dev_lock(void);
+
 static roc_npa_lf_init_cb_t lf_init_cb;
 
 int
@@ -1733,7 +1737,7 @@ roc_npa_dev_fini(struct roc_npa *roc_npa)
 	return dev_fini(&npa->dev, npa->pci_dev);
 }
 
-void
+static void
 roc_npa_dev_lock(void)
 {
 	struct idev_cfg *idev = idev_get_cfg();
@@ -1742,7 +1746,7 @@ roc_npa_dev_lock(void)
 		plt_spinlock_lock(&idev->npa_dev_lock);
 }
 
-void
+static void
 roc_npa_dev_unlock(void)
 {
 	struct idev_cfg *idev = idev_get_cfg();
