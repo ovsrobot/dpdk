@@ -13,14 +13,6 @@ roc_npc_get_key_type(struct roc_npc *roc_npc, struct roc_npc_flow *flow)
 	return npc_get_key_type(npc, flow);
 }
 
-uint8_t
-roc_npc_kex_key_type_config_get(struct roc_npc *roc_npc)
-{
-	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
-
-	return npc_kex_key_type_config_get(npc);
-}
-
 int
 roc_npc_mark_actions_get(struct roc_npc *roc_npc)
 {
@@ -159,21 +151,6 @@ roc_npc_mcam_free(struct roc_npc *roc_npc, struct roc_npc_flow *mcam)
 }
 
 int
-roc_npc_mcam_init(struct roc_npc *roc_npc, struct roc_npc_flow *flow,
-		  int mcam_id)
-{
-	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
-	int rc;
-
-	rc = npc_mcam_init(npc, flow, mcam_id);
-	if (rc != 0) {
-		plt_err("npc: mcam initialisation write failed");
-		return rc;
-	}
-	return 0;
-}
-
-int
 roc_npc_mcam_move(struct roc_npc *roc_npc, uint16_t old_ent, uint16_t new_ent)
 {
 	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
@@ -213,27 +190,6 @@ roc_npc_mcam_enable_all_entries(struct roc_npc *roc_npc, bool enable)
 	return npc_flow_enable_all_entries(npc, enable);
 }
 
-void
-roc_npc_defrag_mcam_banks(struct roc_npc *roc_npc)
-{
-	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
-	struct mbox *mbox = mbox_get(npc->mbox);
-	struct npc_mcam_defrag_req *req;
-	struct npc_mcam_defrag_rsp *rsp;
-	int rc = 0;
-
-	req = (struct npc_mcam_defrag_req *)mbox_alloc_msg_npc_defrag(mbox);
-	if (req == NULL)
-		goto exit;
-
-	rc = mbox_process_msg(mbox, (void *)&rsp);
-	if (rc)
-		plt_err("Error when defragmenting MCAM banks.");
-
-exit:
-	mbox_put(mbox);
-}
-
 int
 roc_npc_mcam_alloc_entry(struct roc_npc *roc_npc, struct roc_npc_flow *mcam,
 			 struct roc_npc_flow *ref_mcam, int prio, int *resp_count)
@@ -244,35 +200,11 @@ roc_npc_mcam_alloc_entry(struct roc_npc *roc_npc, struct roc_npc_flow *mcam,
 }
 
 int
-roc_npc_mcam_ena_dis_entry(struct roc_npc *roc_npc, struct roc_npc_flow *mcam,
-			   bool enable)
-{
-	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
-
-	return npc_mcam_ena_dis_entry(npc, mcam, enable);
-}
-
-int
 roc_npc_mcam_write_entry(struct roc_npc *roc_npc, struct roc_npc_flow *mcam)
 {
 	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
 
 	return npc_mcam_write_entry(npc->mbox, mcam);
-}
-
-int
-roc_npc_get_low_priority_mcam(struct roc_npc *roc_npc)
-{
-	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
-
-	if (roc_model_is_cn20k())
-		return (npc->mcam_entries - NPC_MCAME_RESVD_10XX - 1);
-	else if (roc_model_is_cn10k())
-		return (npc->mcam_entries - NPC_MCAME_RESVD_10XX - 1);
-	else if (roc_model_is_cn98xx())
-		return (npc->mcam_entries - NPC_MCAME_RESVD_98XX - 1);
-	else
-		return (npc->mcam_entries - NPC_MCAME_RESVD_9XXX - 1);
 }
 
 static int
@@ -295,30 +227,6 @@ roc_npc_profile_name_get(struct roc_npc *roc_npc)
 	struct npc *npc = roc_npc_to_npc_priv(roc_npc);
 
 	return (char *)npc->profile_name;
-}
-
-int
-roc_npc_kex_capa_get(struct roc_nix *roc_nix, uint64_t *kex_capability)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct npc npc;
-	int rc = 0;
-
-	memset(&npc, 0, sizeof(npc));
-
-	npc.mbox = (&nix->dev)->mbox;
-
-	rc = npc_mcam_fetch_kex_cfg(&npc);
-	if (rc)
-		return rc;
-
-	rc = npc_mcam_fetch_hw_cap(&npc, &npc.hash_extract_cap);
-	if (rc)
-		return rc;
-
-	*kex_capability = npc_get_kex_capability(&npc);
-
-	return 0;
 }
 
 int
@@ -507,31 +415,6 @@ roc_npc_skip_size_pkind_get(struct roc_npc *roc_npc)
 	}
 
 	return -1;
-}
-
-int
-roc_npc_validate_portid_action(struct roc_npc *roc_npc_src, struct roc_npc *roc_npc_dst)
-{
-	struct roc_nix *roc_nix_src = roc_npc_src->roc_nix;
-	struct nix *nix_src = roc_nix_to_nix_priv(roc_nix_src);
-	struct roc_nix *roc_nix_dst = roc_npc_dst->roc_nix;
-	struct nix *nix_dst = roc_nix_to_nix_priv(roc_nix_dst);
-
-	if (roc_nix_is_pf(roc_npc_dst->roc_nix)) {
-		plt_err("Output port should be VF");
-		return -EINVAL;
-	}
-
-	if (nix_dst->dev.vf >= nix_src->dev.maxvf) {
-		plt_err("Invalid VF for output port");
-		return -EINVAL;
-	}
-
-	if (nix_src->dev.pf != nix_dst->dev.pf) {
-		plt_err("Output port should be VF of ingress PF");
-		return -EINVAL;
-	}
-	return 0;
 }
 
 static int

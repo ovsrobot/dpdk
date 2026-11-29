@@ -22,12 +22,6 @@
 	} while (0)
 
 int
-roc_nix_num_xstats_get(struct roc_nix *roc_nix)
-{
-	return roc_nix_xstats_names_get(roc_nix, NULL, 0);
-}
-
-int
 roc_nix_stats_get(struct roc_nix *roc_nix, struct roc_nix_stats *stats)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);

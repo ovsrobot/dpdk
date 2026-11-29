@@ -94,44 +94,6 @@ roc_ml_addr_mlip2ap(struct roc_ml *roc_ml, void *addr)
 	return PLT_PTR_ADD(addr, ml_mlr_base - ML_AXI_START_ADDR);
 }
 
-uint64_t
-roc_ml_addr_pa_to_offset(struct roc_ml *roc_ml, uint64_t phys_addr)
-{
-	struct ml *ml = roc_ml_to_ml_priv(roc_ml);
-
-	if (roc_model_is_cn10ka())
-		return phys_addr - ml->pci_dev->mem_resource[0].phys_addr;
-	else
-		return phys_addr - ml->pci_dev->mem_resource[0].phys_addr - ML_MLAB_BLK_OFFSET;
-}
-
-uint64_t
-roc_ml_addr_offset_to_pa(struct roc_ml *roc_ml, uint64_t offset)
-{
-	struct ml *ml = roc_ml_to_ml_priv(roc_ml);
-
-	if (roc_model_is_cn10ka())
-		return ml->pci_dev->mem_resource[0].phys_addr + offset;
-	else
-		return ml->pci_dev->mem_resource[0].phys_addr + ML_MLAB_BLK_OFFSET + offset;
-}
-
-void
-roc_ml_scratch_write_job(struct roc_ml *roc_ml, void *work_ptr)
-{
-	union ml_scratch_work_ptr_s reg_work_ptr;
-	union ml_scratch_fw_ctrl_s reg_fw_ctrl;
-
-	reg_work_ptr.u64 = 0;
-	reg_work_ptr.s.work_ptr = PLT_U64_CAST(roc_ml_addr_ap2mlip(roc_ml, work_ptr));
-
-	reg_fw_ctrl.u64 = 0;
-	reg_fw_ctrl.s.valid = 1;
-
-	roc_ml_reg_write64(roc_ml, reg_work_ptr.u64, ML_SCRATCH_WORK_PTR);
-	roc_ml_reg_write64(roc_ml, reg_fw_ctrl.u64, ML_SCRATCH_FW_CTRL);
-}
-
 bool
 roc_ml_scratch_is_valid_bit_set(struct roc_ml *roc_ml)
 {
@@ -566,63 +528,4 @@ roc_ml_dev_fini(struct roc_ml *roc_ml)
 		return -EINVAL;
 
 	return 0;
-}
-
-int
-roc_ml_blk_init(struct roc_bphy *roc_bphy, struct roc_ml *roc_ml)
-{
-	struct dev *dev;
-	struct ml *ml;
-
-	if ((roc_ml == NULL) || (roc_bphy == NULL))
-		return -EINVAL;
-
-	PLT_STATIC_ASSERT(sizeof(struct ml) <= ROC_ML_MEM_SZ);
-
-	ml = roc_ml_to_ml_priv(roc_ml);
-	memset(ml, 0, sizeof(*ml));
-
-	dev = &ml->dev;
-
-	ml->pci_dev = roc_bphy->pci_dev;
-	dev->roc_ml = roc_ml;
-
-	plt_ml_dbg(
-		"MLAB: Physical Address : 0x%016lx",
-		   PLT_PTR_ADD_U64_CAST(
-				   (void *)(uintptr_t)(ml->pci_dev->mem_resource[0].phys_addr),
-				   ML_MLAB_BLK_OFFSET));
-	plt_ml_dbg("MLAB: Virtual Address : 0x%016lx",
-		   PLT_PTR_ADD_U64_CAST(ml->pci_dev->mem_resource[0].addr, ML_MLAB_BLK_OFFSET));
-
-	ml->ml_reg_addr = PLT_PTR_ADD(ml->pci_dev->mem_resource[0].addr, ML_MLAB_BLK_OFFSET);
-	ml->ml_mlr_base = 0;
-	ml->ml_mlr_base_saved = false;
-
-	plt_spinlock_init(&roc_ml->sp_spinlock);
-	plt_spinlock_init(&roc_ml->fp_spinlock);
-
-	return 0;
-}
-
-int
-roc_ml_blk_fini(struct roc_bphy *roc_bphy, struct roc_ml *roc_ml)
-{
-	struct ml *ml;
-
-	if ((roc_ml == NULL) || (roc_bphy == NULL))
-		return -EINVAL;
-
-	ml = roc_ml_to_ml_priv(roc_ml);
-
-	if (ml == NULL)
-		return -EINVAL;
-
-	return 0;
-}
-
-uint16_t
-roc_ml_sso_pf_func_get(void)
-{
-	return idev_sso_pffunc_get();
 }

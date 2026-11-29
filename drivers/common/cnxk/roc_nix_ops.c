@@ -189,41 +189,6 @@ exit:
 	return rc;
 }
 
-int
-roc_nix_lso_custom_fmt_setup(struct roc_nix *roc_nix,
-			     struct nix_lso_format *fields, uint16_t nb_fields)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-	struct mbox *mbox = mbox_get(dev->mbox);
-	struct nix_lso_format_cfg_rsp *rsp;
-	struct nix_lso_format_cfg *req;
-	int rc = -ENOSPC;
-
-	if (nb_fields > NIX_LSO_FIELD_MAX) {
-		rc = -EINVAL;
-		goto exit;
-	}
-
-	req = mbox_alloc_msg_nix_lso_format_cfg(mbox);
-	if (req == NULL)
-		goto exit;
-
-	req->field_mask = NIX_LSO_FIELD_MASK;
-	mbox_memcpy(req->fields, fields,
-		    sizeof(struct nix_lso_format) * nb_fields);
-
-	rc = mbox_process_msg(mbox, (void *)&rsp);
-	if (rc)
-		goto exit;
-
-	plt_nix_dbg("Setup custom format %u", rsp->lso_format_idx);
-	rc = rsp->lso_format_idx;
-exit:
-	mbox_put(mbox);
-	return rc;
-}
-
 static int
 nix_lso_ipv4(struct roc_nix *roc_nix)
 {
@@ -479,14 +444,6 @@ exit:
 		return nix_lso_ipv4(roc_nix);
 
 	return rc;
-}
-
-int
-roc_nix_lso_fmt_ipv4_frag_get(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-
-	return nix->lso_ipv4_idx;
 }
 
 int

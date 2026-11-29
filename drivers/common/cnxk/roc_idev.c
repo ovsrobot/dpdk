@@ -190,20 +190,6 @@ roc_idev_lmt_base_addr_get(void)
 	return lmt_base_addr;
 }
 
-uint16_t
-roc_idev_num_lmtlines_get(void)
-{
-	struct idev_cfg *idev;
-	uint16_t num_lmtlines;
-
-	idev = idev_get_cfg();
-	num_lmtlines = 0;
-	if (idev != NULL)
-		num_lmtlines = idev->num_lmtlines;
-
-	return num_lmtlines;
-}
-
 struct roc_cpt *
 roc_idev_cpt_get(void)
 {
@@ -211,22 +197,6 @@ roc_idev_cpt_get(void)
 
 	if (idev != NULL)
 		return idev->cpt;
-
-	return NULL;
-}
-
-struct roc_rvu_lf *
-roc_idev_rvu_lf_get(uint8_t rvu_lf_idx)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-	struct roc_rvu_lf *rvu_lf = NULL;
-
-	if (idev != NULL) {
-		TAILQ_FOREACH(rvu_lf, &idev->rvu_lf_list, next) {
-			if (rvu_lf->idx == rvu_lf_idx)
-				return rvu_lf;
-		}
-	}
 
 	return NULL;
 }
@@ -390,16 +360,6 @@ idev_dma_cs_offset_get(void)
 	if (idev != NULL)
 		return idev->dma_cs_offset;
 
-	return 0;
-}
-
-uint64_t
-roc_idev_nix_inl_meta_aura_get(void)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-
-	if (idev != NULL)
-		return idev->inl_cfg.meta_aura;
 	return 0;
 }
 

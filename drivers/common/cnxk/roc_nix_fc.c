@@ -6,21 +6,6 @@
 #include "roc_priv.h"
 
 static int
-nix_fc_rxchan_bpid_get(struct roc_nix *roc_nix, struct roc_nix_fc_cfg *fc_cfg)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-
-	if (nix->chan_cnt != 0)
-		fc_cfg->rxchan_cfg.enable = true;
-	else
-		fc_cfg->rxchan_cfg.enable = false;
-
-	fc_cfg->type = ROC_NIX_FC_RXCHAN_CFG;
-
-	return 0;
-}
-
-static int
 nix_fc_rxchan_bpid_set(struct roc_nix *roc_nix, bool enable)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
@@ -101,165 +86,6 @@ nix_fc_rxchan_bpid_set(struct roc_nix *roc_nix, bool enable)
 			break;
 	}
 	return rc;
-exit:
-	mbox_put(mbox);
-	return rc;
-}
-
-static int
-nix_fc_cq_config_get(struct roc_nix *roc_nix, struct roc_nix_fc_cfg *fc_cfg)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-	struct mbox *mbox = mbox_get(dev->mbox);
-	struct nix_aq_enq_rsp *rsp;
-	int rc;
-
-	if (roc_model_is_cn9k()) {
-		struct nix_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = fc_cfg->cq_cfg.rq;
-		aq->ctype = NIX_AQ_CTYPE_CQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-	} else if (roc_model_is_cn10k()) {
-		struct nix_cn10k_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_cn10k_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = fc_cfg->cq_cfg.rq;
-		aq->ctype = NIX_AQ_CTYPE_CQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-	} else {
-		struct nix_cn20k_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_cn20k_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = fc_cfg->cq_cfg.rq;
-		aq->ctype = NIX_AQ_CTYPE_CQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-	}
-
-	rc = mbox_process_msg(mbox, (void *)&rsp);
-	if (rc)
-		goto exit;
-
-	fc_cfg->cq_cfg.cq_drop = rsp->cq.drop;
-	fc_cfg->cq_cfg.cq_bp = rsp->cq.bp;
-	fc_cfg->cq_cfg.enable = rsp->cq.bp_ena;
-	fc_cfg->type = ROC_NIX_FC_CQ_CFG;
-
-exit:
-	mbox_put(mbox);
-	return rc;
-}
-
-static int
-nix_fc_rq_config_get(struct roc_nix *roc_nix, struct roc_nix_fc_cfg *fc_cfg)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct npa_cn20k_aq_enq_req *npa_req_cn20k;
-	struct npa_cn20k_aq_enq_rsp *npa_rsp_cn20k;
-	struct dev *dev = &nix->dev;
-	struct mbox *mbox = mbox_get(dev->mbox);
-	struct nix_aq_enq_rsp *rsp;
-	struct npa_aq_enq_req *npa_req;
-	struct npa_aq_enq_rsp *npa_rsp;
-	int rc;
-
-	if (roc_model_is_cn9k()) {
-		struct nix_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = fc_cfg->rq_cfg.rq;
-		aq->ctype = NIX_AQ_CTYPE_RQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-	} else if (roc_model_is_cn10k()) {
-		struct nix_cn10k_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_cn10k_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = fc_cfg->rq_cfg.rq;
-		aq->ctype = NIX_AQ_CTYPE_RQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-	} else {
-		struct nix_cn20k_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_cn20k_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = fc_cfg->rq_cfg.rq;
-		aq->ctype = NIX_AQ_CTYPE_RQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-	}
-
-	rc = mbox_process_msg(mbox, (void *)&rsp);
-	if (rc)
-		goto exit;
-
-	if (roc_model_is_cn20k()) {
-		npa_req_cn20k = mbox_alloc_msg_npa_cn20k_aq_enq(mbox);
-		if (!npa_req_cn20k) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		npa_req_cn20k->aura_id = rsp->rq.lpb_aura;
-		npa_req_cn20k->ctype = NPA_AQ_CTYPE_AURA;
-		npa_req_cn20k->op = NPA_AQ_INSTOP_READ;
-
-		rc = mbox_process_msg(mbox, (void *)&npa_rsp_cn20k);
-		if (rc)
-			goto exit;
-
-		fc_cfg->cq_cfg.cq_drop = npa_rsp_cn20k->aura.bp;
-		fc_cfg->cq_cfg.enable = npa_rsp_cn20k->aura.bp_ena;
-		fc_cfg->type = ROC_NIX_FC_RQ_CFG;
-	} else {
-		npa_req = mbox_alloc_msg_npa_aq_enq(mbox);
-		if (!npa_req) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		npa_req->aura_id = rsp->rq.lpb_aura;
-		npa_req->ctype = NPA_AQ_CTYPE_AURA;
-		npa_req->op = NPA_AQ_INSTOP_READ;
-
-		rc = mbox_process_msg(mbox, (void *)&npa_rsp);
-		if (rc)
-			goto exit;
-
-		fc_cfg->cq_cfg.cq_drop = npa_rsp->aura.bp;
-		fc_cfg->cq_cfg.enable = npa_rsp->aura.bp_ena;
-		fc_cfg->type = ROC_NIX_FC_RQ_CFG;
-	}
-
 exit:
 	mbox_put(mbox);
 	return rc;
@@ -408,25 +234,6 @@ nix_fc_rq_config_set(struct roc_nix *roc_nix, struct roc_nix_fc_cfg *fc_cfg)
 	plt_nix_dbg("RQ %u: TC %u %s", fc_cfg->rq_cfg.rq, fc_cfg->rq_cfg.tc,
 		    fc_cfg->rq_cfg.enable ? "enabled" : "disabled");
 	return 0;
-}
-
-int
-roc_nix_fc_config_get(struct roc_nix *roc_nix, struct roc_nix_fc_cfg *fc_cfg)
-{
-	if (!roc_nix_is_pf(roc_nix) && !roc_nix_is_lbk(roc_nix) &&
-	    !roc_nix_is_sdp(roc_nix))
-		return 0;
-
-	if (fc_cfg->type == ROC_NIX_FC_CQ_CFG)
-		return nix_fc_cq_config_get(roc_nix, fc_cfg);
-	else if (fc_cfg->type == ROC_NIX_FC_RQ_CFG)
-		return nix_fc_rq_config_get(roc_nix, fc_cfg);
-	else if (fc_cfg->type == ROC_NIX_FC_RXCHAN_CFG)
-		return nix_fc_rxchan_bpid_get(roc_nix, fc_cfg);
-	else if (fc_cfg->type == ROC_NIX_FC_TM_CFG)
-		return nix_tm_bp_config_get(roc_nix, &fc_cfg->tm_cfg.enable);
-
-	return -EINVAL;
 }
 
 int
@@ -735,28 +542,6 @@ exit:
 	return rc;
 }
 
-int
-roc_nix_pfc_mode_get(struct roc_nix *roc_nix, struct roc_nix_pfc_cfg *pfc_cfg)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-
-	if (roc_nix_is_lbk(roc_nix))
-		return NIX_ERR_OP_NOTSUP;
-
-	pfc_cfg->tc = nix->cev;
-
-	if (nix->pfc_rx_pause && nix->pfc_tx_pause)
-		pfc_cfg->mode = ROC_NIX_FC_FULL;
-	else if (nix->pfc_rx_pause)
-		pfc_cfg->mode = ROC_NIX_FC_RX;
-	else if (nix->pfc_tx_pause)
-		pfc_cfg->mode = ROC_NIX_FC_TX;
-	else
-		pfc_cfg->mode = ROC_NIX_FC_NONE;
-
-	return 0;
-}
-
 uint16_t
 roc_nix_chan_count_get(struct roc_nix *roc_nix)
 {
@@ -830,13 +615,6 @@ roc_nix_bpids_alloc(struct roc_nix *roc_nix, uint8_t type, uint8_t bp_cnt, uint1
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
 	return nix_bpids_alloc(&nix->dev, type, bp_cnt, bpids);
-}
-
-int
-roc_nix_bpids_free(struct roc_nix *roc_nix, uint8_t bp_cnt, uint16_t *bpids)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	return nix_bpids_free(&nix->dev, bp_cnt, bpids);
 }
 
 int

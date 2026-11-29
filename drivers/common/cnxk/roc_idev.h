@@ -13,13 +13,11 @@ void __roc_api roc_idev_npa_halo_ena_set(int halo_ena);
 
 /* LMT */
 uint64_t __roc_api roc_idev_lmt_base_addr_get(void);
-uint16_t roc_idev_num_lmtlines_get(void);
 
 struct roc_cpt *__roc_api roc_idev_cpt_get(void);
 void roc_idev_cpt_set(struct roc_cpt *cpt);
 
 struct roc_nix *__roc_api roc_idev_npa_nix_get(void);
-uint64_t roc_idev_nix_inl_meta_aura_get(void);
 struct roc_nix_list *roc_idev_nix_list_get(void);
 
 struct roc_mcs *roc_idev_mcs_get(uint8_t mcs_idx);
@@ -33,7 +31,7 @@ void roc_idev_nix_rx_chan_set(uint16_t port, uint16_t chan);
 
 uint16_t __roc_api roc_idev_nix_inl_dev_pffunc_get(void);
 
-struct roc_rvu_lf *roc_idev_rvu_lf_get(uint8_t rvu_lf_idx);
+struct roc_rvu_lf;
 void roc_idev_rvu_lf_set(struct roc_rvu_lf *rvu);
 void roc_idev_rvu_lf_free(struct roc_rvu_lf *rvu);
 #endif /* _ROC_IDEV_H_ */

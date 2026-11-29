@@ -356,26 +356,6 @@ roc_sso_pf_func_get(void)
 	return idev_sso_pffunc_get();
 }
 
-uint64_t
-roc_sso_ns_to_gw(uint64_t base, uint64_t ns)
-{
-	uint64_t current_us;
-
-	current_us = plt_read64(base + SSOW_LF_GWS_NW_TIM);
-	/* From HRM, table 14-19:
-	 * The SSOW_LF_GWS_NW_TIM[NW_TIM] period is specified in n-1 notation.
-	 */
-	current_us += 1;
-
-	/* From HRM, table 14-1:
-	 * SSOW_LF_GWS_NW_TIM[NW_TIM] specifies the minimum timeout. The SSO
-	 * hardware times out a GET_WORK request within 1 usec of the minimum
-	 * timeout specified by SSOW_LF_GWS_NW_TIM[NW_TIM].
-	 */
-	current_us += 1;
-	return PLT_MAX(1UL, (uint64_t)PLT_DIV_CEIL(ns, (current_us * 1E3)));
-}
-
 int
 roc_sso_hws_link(struct roc_sso *roc_sso, uint8_t hws, uint16_t hwgrp[], uint16_t nb_hwgrp,
 		 uint8_t set, bool use_mbox)
@@ -705,26 +685,6 @@ roc_sso_hwgrp_agq_release(struct roc_sso *roc_sso, uint16_t hwgrp)
 	mbox_put(mbox);
 }
 
-uint32_t
-roc_sso_hwgrp_agq_from_tag(struct roc_sso *roc_sso, uint16_t hwgrp, uint32_t tag_mask,
-			   uint8_t xqe_type)
-{
-	struct sso *sso = roc_sso_to_sso_priv(roc_sso);
-	struct sso_agq_ctx *ctx;
-	uint32_t i;
-
-	plt_rmb();
-	ctx = (struct sso_agq_ctx *)sso->agg_mem[hwgrp];
-	for (i = 0; i < sso->agg_used[hwgrp]; i++) {
-		if (!ctx[i].ena)
-			continue;
-		if (ctx[i].tag == tag_mask && ctx[i].xqe_type == xqe_type)
-			return i;
-	}
-
-	return UINT32_MAX;
-}
-
 int
 roc_sso_hwgrp_stats_get(struct roc_sso *roc_sso, uint16_t hwgrp, struct roc_sso_hwgrp_stats *stats)
 {
@@ -769,16 +729,6 @@ roc_sso_hwgrp_stats_get(struct roc_sso *roc_sso, uint16_t hwgrp, struct roc_sso_
 fail:
 	mbox_put(mbox);
 	return rc;
-}
-
-int
-roc_sso_hwgrp_hws_link_status(struct roc_sso *roc_sso, uint8_t hws,
-			      uint16_t hwgrp)
-{
-	struct sso *sso;
-
-	sso = roc_sso_to_sso_priv(roc_sso);
-	return plt_bitmap_get(sso->link_map[hws], hwgrp);
 }
 
 int
@@ -1044,20 +994,6 @@ sso_hwgrp_release_xaq(struct dev *dev, uint16_t hwgrps)
 	rc = 0;
 exit:
 	mbox_put(mbox);
-	return rc;
-}
-
-int
-roc_sso_hwgrp_release_xaq(struct roc_sso *roc_sso, uint16_t hwgrps)
-{
-	struct sso *sso = roc_sso_to_sso_priv(roc_sso);
-	struct dev *dev = &sso->dev;
-	int rc;
-
-	if (!hwgrps)
-		return 0;
-
-	rc = sso_hwgrp_release_xaq(dev, hwgrps);
 	return rc;
 }
 

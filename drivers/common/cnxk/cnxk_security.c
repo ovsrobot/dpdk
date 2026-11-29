@@ -596,30 +596,6 @@ skip_tunnel_info:
 	return 0;
 }
 
-bool
-cnxk_ot_ipsec_inb_sa_valid(struct roc_ot_ipsec_inb_sa *sa)
-{
-	return !!sa->w2.s.valid;
-}
-
-bool
-cnxk_ot_ipsec_outb_sa_valid(struct roc_ot_ipsec_outb_sa *sa)
-{
-	return !!sa->w2.s.valid;
-}
-
-bool
-cnxk_ow_ipsec_inb_sa_valid(struct roc_ow_ipsec_inb_sa *sa)
-{
-	return !!sa->w2.s.valid;
-}
-
-bool
-cnxk_ow_ipsec_outb_sa_valid(struct roc_ow_ipsec_outb_sa *sa)
-{
-	return !!sa->w2.s.valid;
-}
-
 uint8_t
 cnxk_ipsec_ivlen_get(enum rte_crypto_cipher_algorithm c_algo,
 		     enum rte_crypto_auth_algorithm a_algo,

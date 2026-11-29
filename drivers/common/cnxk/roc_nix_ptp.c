@@ -133,15 +133,6 @@ roc_nix_ptp_info_cb_register(struct roc_nix *roc_nix,
 	return 0;
 }
 
-void
-roc_nix_ptp_info_cb_unregister(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-
-	dev->ops->ptp_info_update = NULL;
-}
-
 bool
 roc_nix_ptp_is_enable(struct roc_nix *roc_nix)
 {

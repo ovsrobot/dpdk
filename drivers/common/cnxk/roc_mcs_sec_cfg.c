@@ -202,15 +202,6 @@ roc_mcs_sa_policy_write(struct roc_mcs *mcs, struct roc_mcs_sa_plcy_write_req *s
 }
 
 int
-roc_mcs_sa_policy_read(struct roc_mcs *mcs __plt_unused,
-		       struct roc_mcs_sa_plcy_write_req *sa __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
-}
-
-int
 roc_mcs_pn_table_write(struct roc_mcs *mcs, struct roc_mcs_pn_table_write_req *pn_table)
 {
 	struct mcs_pn_table_write_req *pn;
@@ -231,15 +222,6 @@ roc_mcs_pn_table_write(struct roc_mcs *mcs, struct roc_mcs_pn_table_write_req *p
 	pn->dir = pn_table->dir;
 
 	return mbox_process_msg(mcs->mbox, (void *)&rsp);
-}
-
-int
-roc_mcs_pn_table_read(struct roc_mcs *mcs __plt_unused,
-		      struct roc_mcs_pn_table_write_req *sa __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
 }
 
 int
@@ -281,24 +263,6 @@ roc_mcs_rx_sc_cam_write(struct roc_mcs *mcs, struct roc_mcs_rx_sc_cam_write_req 
 }
 
 int
-roc_mcs_rx_sc_cam_read(struct roc_mcs *mcs __plt_unused,
-		       struct roc_mcs_rx_sc_cam_write_req *rx_sc_cam __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
-}
-
-int
-roc_mcs_rx_sc_cam_enable(struct roc_mcs *mcs __plt_unused,
-			 struct roc_mcs_rx_sc_cam_write_req *rx_sc_cam __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
-}
-
-int
 roc_mcs_secy_policy_write(struct roc_mcs *mcs, struct roc_mcs_secy_plcy_write_req *secy_plcy)
 {
 	struct mcs_secy_plcy_write_req *secy;
@@ -319,15 +283,6 @@ roc_mcs_secy_policy_write(struct roc_mcs *mcs, struct roc_mcs_secy_plcy_write_re
 	secy->dir = secy_plcy->dir;
 
 	return mbox_process_msg(mcs->mbox, (void *)&rsp);
-}
-
-int
-roc_mcs_secy_policy_read(struct roc_mcs *mcs __plt_unused,
-			 struct roc_mcs_rx_sc_cam_write_req *rx_sc_cam __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
 }
 
 int
@@ -371,15 +326,6 @@ roc_mcs_rx_sc_sa_map_write(struct roc_mcs *mcs, struct roc_mcs_rx_sc_sa_map *rx_
 	}
 
 	return 0;
-}
-
-int
-roc_mcs_rx_sc_sa_map_read(struct roc_mcs *mcs __plt_unused,
-			  struct roc_mcs_rx_sc_sa_map *rx_sc_sa_map __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
 }
 
 int
@@ -436,15 +382,6 @@ roc_mcs_tx_sc_sa_map_write(struct roc_mcs *mcs, struct roc_mcs_tx_sc_sa_map *tx_
 }
 
 int
-roc_mcs_tx_sc_sa_map_read(struct roc_mcs *mcs __plt_unused,
-			  struct roc_mcs_tx_sc_sa_map *tx_sc_sa_map __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
-}
-
-int
 roc_mcs_flowid_entry_write(struct roc_mcs *mcs, struct roc_mcs_flowid_entry_write_req *flowid_req)
 {
 	struct mcs_priv *priv = roc_mcs_to_mcs_priv(mcs);
@@ -493,38 +430,6 @@ roc_mcs_flowid_entry_write(struct roc_mcs *mcs, struct roc_mcs_flowid_entry_writ
 		plt_bitmap_set(priv->port_rsrc[port].sc_bmap, priv->sc_entries + flowid_req->sc_id);
 
 	return 0;
-}
-
-int
-roc_mcs_flowid_entry_read(struct roc_mcs *mcs __plt_unused,
-			  struct roc_mcs_flowid_entry_write_req *flowid_rsp __plt_unused)
-{
-	MCS_SUPPORT_CHECK;
-
-	return -ENOTSUP;
-}
-
-int
-roc_mcs_flowid_entry_enable(struct roc_mcs *mcs, struct roc_mcs_flowid_ena_dis_entry *entry)
-{
-	struct mcs_flowid_ena_dis_entry *flow_entry;
-	struct msg_rsp *rsp;
-
-	MCS_SUPPORT_CHECK;
-
-	if (entry == NULL)
-		return -EINVAL;
-
-	flow_entry = mbox_alloc_msg_mcs_flowid_ena_entry(mcs->mbox);
-	if (flow_entry == NULL)
-		return -ENOMEM;
-
-	flow_entry->flow_id = entry->flow_id;
-	flow_entry->ena = entry->ena;
-	flow_entry->mcs_id = mcs->idx;
-	flow_entry->dir = entry->dir;
-
-	return mbox_process_msg(mcs->mbox, (void *)&rsp);
 }
 
 void

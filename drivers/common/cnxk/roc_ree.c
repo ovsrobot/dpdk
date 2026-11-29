@@ -201,31 +201,6 @@ roc_ree_af_reg_read(struct roc_ree_vf *vf, uint64_t reg, uint64_t *val)
 }
 
 int
-roc_ree_af_reg_write(struct roc_ree_vf *vf, uint64_t reg, uint64_t val)
-{
-	struct ree_rd_wr_reg_msg *msg;
-	struct mbox *mbox;
-
-	mbox = vf->dev->mbox;
-	msg = (struct ree_rd_wr_reg_msg *)mbox_alloc_msg_rsp(
-		mbox, 0, sizeof(*msg), sizeof(*msg));
-	if (msg == NULL) {
-		plt_err("Could not allocate mailbox message");
-		return -EFAULT;
-	}
-
-	msg->hdr.id = MBOX_MSG_REE_RD_WR_REGISTER;
-	msg->hdr.sig = MBOX_REQ_SIG;
-	msg->hdr.pcifunc = vf->dev->pf_func;
-	msg->is_write = 1;
-	msg->reg_offset = reg;
-	msg->val = val;
-	msg->blkaddr = vf->block_address;
-
-	return ree_send_mbox_msg(vf);
-}
-
-int
 roc_ree_rule_db_get(struct roc_ree_vf *vf, char *rule_db, uint32_t rule_db_len,
 		    char *rule_dbi, uint32_t rule_dbi_len)
 {
@@ -462,62 +437,6 @@ roc_ree_err_intr_unregister(struct roc_ree_vf *vf)
 	}
 
 	vf->err_intr_registered = 0;
-}
-
-static int
-roc_ree_lf_err_intr_register(struct roc_ree_vf *vf, uint16_t msix_off,
-			     uintptr_t base)
-{
-	struct plt_pci_device *pci_dev = vf->pci_dev;
-	int ret;
-
-	/* Disable error interrupts */
-	plt_write64(~0ull, base + REE_LF_MISC_INT_ENA_W1C);
-
-	/* Register error interrupt handler */
-	ret = dev_irq_register(pci_dev->intr_handle,
-			       roc_ree_lf_err_intr_handler, (void *)base,
-			       msix_off);
-	if (ret)
-		return ret;
-
-	/* Enable error interrupts */
-	plt_write64(~0ull, base + REE_LF_MISC_INT_ENA_W1S);
-
-	return 0;
-}
-
-int
-roc_ree_err_intr_register(struct roc_ree_vf *vf)
-{
-	uint32_t i, j, ret;
-	uintptr_t base;
-
-	for (i = 0; i < vf->nb_queues; i++) {
-		if (vf->lf_msixoff[i] == MSIX_VECTOR_INVALID) {
-			plt_err("Invalid REE LF MSI-X offset: 0x%x",
-				vf->lf_msixoff[i]);
-			return -EINVAL;
-		}
-	}
-
-	for (i = 0; i < vf->nb_queues; i++) {
-		base = REE_LF_BAR2(vf, i);
-		ret = roc_ree_lf_err_intr_register(vf, vf->lf_msixoff[i], base);
-		if (ret)
-			goto intr_unregister;
-	}
-
-	vf->err_intr_registered = 1;
-	return 0;
-
-intr_unregister:
-	/* Unregister the ones already registered */
-	for (j = 0; j < i; j++) {
-		base = REE_LF_BAR2(vf, j);
-		roc_ree_lf_err_intr_unregister(vf, vf->lf_msixoff[j], base);
-	}
-	return ret;
 }
 
 int

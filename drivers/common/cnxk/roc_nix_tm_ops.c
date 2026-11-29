@@ -96,17 +96,6 @@ exit:
 	return rc;
 }
 
-int
-roc_nix_tm_free_resources(struct roc_nix *roc_nix, bool hw_only)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-
-	if (nix->tm_flags & NIX_TM_HIERARCHY_ENA)
-		return -EBUSY;
-
-	return nix_tm_free_resources(roc_nix, BIT(ROC_NIX_TM_USER), hw_only);
-}
-
 static int
 nix_tm_adjust_shaper_pps_rate(struct nix_tm_shaper_profile *profile)
 {
@@ -260,24 +249,6 @@ roc_nix_tm_shaper_profile_add(struct roc_nix *roc_nix,
 }
 
 int
-roc_nix_tm_shaper_profile_update(struct roc_nix *roc_nix,
-				 struct roc_nix_tm_shaper_profile *roc_profile)
-{
-	struct nix_tm_shaper_profile *profile;
-
-	profile = (struct nix_tm_shaper_profile *)roc_profile->reserved;
-
-	profile->commit.rate = roc_profile->commit_rate;
-	profile->peak.rate = roc_profile->peak_rate;
-	profile->commit.size = roc_profile->commit_sz;
-	profile->peak.size = roc_profile->peak_sz;
-	profile->pkt_len_adj = roc_profile->pkt_len_adj;
-	profile->accuracy = roc_profile->accuracy;
-
-	return nix_tm_shaper_profile_add(roc_nix, profile, 1);
-}
-
-int
 roc_nix_tm_shaper_profile_delete(struct roc_nix *roc_nix, uint32_t id)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
@@ -321,121 +292,9 @@ roc_nix_tm_node_add(struct roc_nix *roc_nix, struct roc_nix_tm_node *roc_node)
 }
 
 int
-roc_nix_tm_node_pkt_mode_update(struct roc_nix *roc_nix, uint32_t node_id,
-				bool pkt_mode)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct nix_tm_node *node, *child;
-	struct nix_tm_node_list *list;
-	int num_children = 0;
-
-	node = nix_tm_node_search(nix, node_id, ROC_NIX_TM_USER);
-	if (!node)
-		return NIX_ERR_TM_INVALID_NODE;
-
-	if (node->pkt_mode == pkt_mode) {
-		node->pkt_mode_set = true;
-		return 0;
-	}
-
-	/* Check for any existing children, if there are any,
-	 * then we cannot update the pkt mode as children's quantum
-	 * are already taken in.
-	 */
-	list = nix_tm_node_list(nix, ROC_NIX_TM_USER);
-	TAILQ_FOREACH(child, list, node) {
-		if (child->parent == node)
-			num_children++;
-	}
-
-	/* Cannot update mode if it has children or tree is enabled */
-	if ((nix->tm_flags & NIX_TM_HIERARCHY_ENA) && num_children)
-		return -EBUSY;
-
-	if (node->pkt_mode_set && num_children)
-		return NIX_ERR_TM_PKT_MODE_MISMATCH;
-
-	node->pkt_mode = pkt_mode;
-	node->pkt_mode_set = true;
-
-	return 0;
-}
-
-int
-roc_nix_tm_node_name_get(struct roc_nix *roc_nix, uint32_t node_id, char *buf,
-			 size_t buflen)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct nix_tm_node *node;
-
-	node = nix_tm_node_search(nix, node_id, ROC_NIX_TM_USER);
-	if (!node) {
-		plt_strlcpy(buf, "???", buflen);
-		return NIX_ERR_TM_INVALID_NODE;
-	}
-
-	if (node->hw_lvl == NIX_TXSCH_LVL_CNT)
-		snprintf(buf, buflen, "SQ_%d", node->id);
-	else
-		snprintf(buf, buflen, "%s_%d", nix_tm_hwlvl2str(node->hw_lvl),
-			 node->hw_id);
-	return 0;
-}
-
-int
 roc_nix_tm_node_delete(struct roc_nix *roc_nix, uint32_t node_id, bool free)
 {
 	return nix_tm_node_delete(roc_nix, node_id, ROC_NIX_TM_USER, free);
-}
-
-int
-roc_nix_smq_flush(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct nix_tm_node_list *list;
-	enum roc_nix_tm_tree tree;
-	struct nix_tm_node *node;
-	int rc = 0;
-
-	if (!(nix->tm_flags & NIX_TM_HIERARCHY_ENA))
-		return 0;
-
-	tree = nix->tm_tree;
-	list = nix_tm_node_list(nix, tree);
-
-	/* XOFF & Flush all SMQ's. HRM mandates
-	 * all SQ's empty before SMQ flush is issued.
-	 */
-	TAILQ_FOREACH(node, list, node) {
-		if (node->hw_lvl != NIX_TXSCH_LVL_SMQ)
-			continue;
-		if (!(node->flags & NIX_TM_NODE_HWRES))
-			continue;
-
-		rc = nix_tm_smq_xoff(nix, node, true);
-		if (rc) {
-			plt_err("Failed to enable smq %u, rc=%d", node->hw_id,
-				rc);
-			goto exit;
-		}
-	}
-
-	/* XON all SMQ's */
-	TAILQ_FOREACH(node, list, node) {
-		if (node->hw_lvl != NIX_TXSCH_LVL_SMQ)
-			continue;
-		if (!(node->flags & NIX_TM_NODE_HWRES))
-			continue;
-
-		rc = nix_tm_smq_xoff(nix, node, false);
-		if (rc) {
-			plt_err("Failed to enable smq %u, rc=%d", node->hw_id,
-				rc);
-			goto exit;
-		}
-	}
-exit:
-	return rc;
 }
 
 int
@@ -746,72 +605,6 @@ roc_nix_tm_node_suspend_resume(struct roc_nix *roc_nix, uint32_t node_id,
 	if (!rc)
 		node->flags = flags;
 	return rc;
-}
-
-int
-roc_nix_tm_prealloc_res(struct roc_nix *roc_nix, uint8_t lvl,
-			uint16_t discontig, uint16_t contig)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct mbox *mbox = (&nix->dev)->mbox;
-	struct nix_txsch_alloc_req *req;
-	struct nix_txsch_alloc_rsp *rsp;
-	uint8_t hw_lvl;
-	int rc = -ENOSPC;
-
-	hw_lvl = nix_tm_lvl2nix(nix, lvl);
-	if (hw_lvl == NIX_TXSCH_LVL_CNT)
-		return -EINVAL;
-
-	/* Preallocate contiguous */
-	if (nix->contig_rsvd[hw_lvl] < contig) {
-		req = mbox_alloc_msg_nix_txsch_alloc(mbox_get(mbox));
-		if (req == NULL) {
-			mbox_put(mbox);
-			return rc;
-		}
-		req->schq_contig[hw_lvl] = contig - nix->contig_rsvd[hw_lvl];
-
-		rc = mbox_process_msg(mbox, (void *)&rsp);
-		if (rc) {
-			mbox_put(mbox);
-			return rc;
-		}
-
-		rc = nix_tm_copy_rsp_to_nix(nix, rsp);
-		mbox_put(mbox);
-		if (rc)
-			return rc;
-	}
-
-	/* Preallocate contiguous */
-	if (nix->discontig_rsvd[hw_lvl] < discontig) {
-		req = mbox_alloc_msg_nix_txsch_alloc(mbox_get(mbox));
-		if (req == NULL) {
-			mbox_put(mbox);
-			return -ENOSPC;
-		}
-		req->schq[hw_lvl] = discontig - nix->discontig_rsvd[hw_lvl];
-
-		rc = mbox_process_msg(mbox, (void *)&rsp);
-		if (rc) {
-			mbox_put(mbox);
-			return rc;
-		}
-
-		rc = nix_tm_copy_rsp_to_nix(nix, rsp);
-		mbox_put(mbox);
-		if (rc)
-			return rc;
-	}
-
-	/* Save thresholds */
-	nix->contig_rsvd[hw_lvl] = contig;
-	nix->discontig_rsvd[hw_lvl] = discontig;
-	/* Release anything present above thresholds */
-	nix_tm_release_resources(nix, hw_lvl, true, true);
-	nix_tm_release_resources(nix, hw_lvl, false, true);
-	return 0;
 }
 
 int
@@ -1300,56 +1093,6 @@ roc_nix_tm_rsrc_count(struct roc_nix *roc_nix, uint16_t schq[ROC_TM_LVL_MAX])
 exit:
 	mbox_put(mbox);
 	return rc;
-}
-
-void
-roc_nix_tm_rsrc_max(bool pf, uint16_t schq[ROC_TM_LVL_MAX])
-{
-	uint8_t hw_lvl, i;
-	uint16_t max;
-
-	for (i = 0; i < ROC_TM_LVL_MAX; i++) {
-		hw_lvl = pf ? nix_tm_lvl2nix_tl1_root(i) :
-				    nix_tm_lvl2nix_tl2_root(i);
-
-		switch (hw_lvl) {
-		case NIX_TXSCH_LVL_SMQ:
-			max = (roc_model_is_cn9k() ? NIX_CN9K_TXSCH_LVL_SMQ_MAX :
-				(roc_model_is_cn10k() ? NIX_CN10K_TXSCH_LVL_SMQ_MAX :
-				 NIX_TXSCH_LVL_SMQ_MAX));
-			break;
-		case NIX_TXSCH_LVL_TL4:
-			max = (roc_model_is_cn9k() ? NIX_CN9K_TXSCH_LVL_TL4_MAX :
-				(roc_model_is_cn10k() ? NIX_CN10K_TXSCH_LVL_TL4_MAX :
-							NIX_TXSCH_LVL_TL4_MAX));
-			break;
-		case NIX_TXSCH_LVL_TL3:
-			max = (roc_model_is_cn9k() ? NIX_CN9K_TXSCH_LVL_TL3_MAX :
-				(roc_model_is_cn10k() ? NIX_CN10K_TXSCH_LVL_TL3_MAX :
-							NIX_TXSCH_LVL_TL3_MAX));
-			break;
-		case NIX_TXSCH_LVL_TL2:
-			max = pf ? NIX_TXSCH_LVL_TL2_MAX : 1;
-			break;
-		case NIX_TXSCH_LVL_TL1:
-			max = pf ? 1 : 0;
-			break;
-		default:
-			max = 0;
-			break;
-		}
-		schq[i] = max;
-	}
-}
-
-bool
-roc_nix_tm_root_has_sp(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-
-	if (nix->tm_flags & NIX_TM_TL1_NO_SP)
-		return false;
-	return true;
 }
 
 static inline struct nix *

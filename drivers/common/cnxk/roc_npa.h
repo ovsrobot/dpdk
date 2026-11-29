@@ -894,19 +894,13 @@ uint16_t __roc_api roc_npa_pf_func_get(void);
 
 /* Debug */
 int roc_npa_ctx_dump(void);
-int roc_npa_dump(void);
 
 /* Reset operation performance counter. */
-int roc_npa_pool_op_pc_reset(uint64_t aura_handle);
 
 int roc_npa_aura_drop_set(uint64_t aura_handle, uint64_t limit,
 			  bool ena);
 
 void roc_npa_dev_lock(void);
 void roc_npa_dev_unlock(void);
-int roc_npa_dpc_alloc(uint8_t *counter_id, uint64_t conf);
-int roc_npa_dpc_free(uint8_t counter_id);
-int roc_npa_pool_dpc_enable(uint64_t aura_handle, uint8_t counter_id, uint32_t flags);
-int roc_npa_pool_dpc_disable(uint64_t aura_handle, uint32_t flags);
 
 #endif /* _ROC_NPA_H_ */

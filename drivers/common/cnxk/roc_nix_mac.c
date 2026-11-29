@@ -6,30 +6,6 @@
 #include "roc_priv.h"
 
 int
-roc_nix_mac_rxtx_start_stop(struct roc_nix *roc_nix, bool start)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-	struct mbox *mbox = mbox_get(dev->mbox);
-	int rc;
-
-	if (roc_nix_is_vf_or_sdp(roc_nix)) {
-		rc = NIX_ERR_OP_NOTSUP;
-		goto exit;
-	}
-
-	if (start)
-		mbox_alloc_msg_cgx_start_rxtx(mbox);
-	else
-		mbox_alloc_msg_cgx_stop_rxtx(mbox);
-
-	rc = mbox_process(mbox);
-exit:
-	mbox_put(mbox);
-	return rc;
-}
-
-int
 roc_nix_mac_link_event_start_stop(struct roc_nix *roc_nix, bool start)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
@@ -345,38 +321,6 @@ exit:
 }
 
 int
-roc_nix_mac_mtu_set(struct roc_nix *roc_nix, uint16_t mtu)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-	struct mbox *mbox = mbox_get(dev->mbox);
-	struct nix_frs_cfg *req;
-	bool sdp_link = false;
-	int rc = -ENOSPC;
-
-	if (roc_nix_is_sdp(roc_nix))
-		sdp_link = true;
-
-	req = mbox_alloc_msg_nix_set_hw_frs(mbox);
-	if (req == NULL)
-		goto exit;
-	req->maxlen = mtu;
-	req->update_smq = true;
-	req->sdp_link = sdp_link;
-
-	rc = mbox_process(mbox);
-	if (rc)
-		goto exit;
-
-	/* Save MTU for later use */
-	nix->mtu = mtu;
-	rc = 0;
-exit:
-	mbox_put(mbox);
-	return rc;
-}
-
-int
 roc_nix_mac_max_rx_len_set(struct roc_nix *roc_nix, uint16_t maxlen)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
@@ -459,15 +403,6 @@ roc_nix_mac_link_info_get_cb_register(struct roc_nix *roc_nix,
 
 	dev->ops->link_status_get = (link_info_t)link_info_get;
 	return 0;
-}
-
-void
-roc_nix_mac_link_info_get_cb_unregister(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-
-	dev->ops->link_status_get = NULL;
 }
 
 int

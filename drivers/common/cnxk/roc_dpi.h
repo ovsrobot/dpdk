@@ -79,8 +79,6 @@ int __roc_api roc_dpi_dev_fini(struct roc_dpi *roc_dpi);
 
 int __roc_api roc_dpi_rsrc_init(struct roc_dpi *roc_dpi);
 int __roc_api roc_dpi_rsrc_fini(struct roc_dpi *roc_dpi);
-int roc_dpi_configure(struct roc_dpi *dpi, uint32_t chunk_sz, uint64_t aura,
-		      uint64_t chunk_base);
 int __roc_api roc_dpi_configure_v2(struct roc_dpi *roc_dpi, uint32_t chunk_sz, uint64_t aura,
 				   uint64_t chunk_base);
 int __roc_api roc_dpi_enable(struct roc_dpi *dpi);
@@ -89,13 +87,10 @@ int __roc_api roc_dpi_disable(struct roc_dpi *dpi);
 int __roc_api roc_dpi_reset(struct roc_dpi *dpi);
 
 int __roc_api roc_dpi_lf_ring_init(struct roc_dpi_lf_que *que, struct roc_dpi_lf_ring_cfg *rcfg);
-void roc_dpi_lf_ring_fini(struct roc_dpi_lf_que *que);
 int __roc_api roc_dpi_lf_pffunc_cfg(struct roc_dpi_lf *lf);
-int roc_dpi_lf_ring_chan_cfg(struct roc_dpi_lf_que *que, union roc_dpi_lf_ccfg *cfg);
 int __roc_api roc_dpi_lf_chan_tbl_alloc(struct roc_dpi_lf *lf, uint16_t tbl_sz);
 int __roc_api roc_dpi_lf_chan_tbl_free(struct roc_dpi_lf *lf);
 int __roc_api roc_dpi_lf_chan_tbl_select(struct roc_dpi_lf *lf);
-int roc_dpi_lf_chan_tbl_ena_dis(struct roc_dpi_lf *lf, bool ena);
 int __roc_api roc_dpi_lf_chan_tbl_update(struct roc_dpi_lf *lf, uint64_t *config, uint16_t offset,
 					 uint16_t entries);
 int __roc_api roc_dpi_lf_dump(struct roc_dpi_lf *lf, FILE *file);

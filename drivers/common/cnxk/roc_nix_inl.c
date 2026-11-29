@@ -2089,14 +2089,6 @@ roc_nix_inl_inb_is_enabled(struct roc_nix *roc_nix)
 	return nix->inl_inb_ena;
 }
 
-bool
-roc_nix_inl_outb_is_enabled(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-
-	return nix->inl_outb_ena;
-}
-
 int
 roc_nix_inl_dev_rq_get(struct roc_nix_rq *rq, bool enable)
 {
@@ -2341,39 +2333,6 @@ roc_nix_inb_mode_set(struct roc_nix *roc_nix, bool use_inl_dev)
 	nix->inb_inl_dev = use_inl_dev;
 }
 
-void
-roc_nix_inl_inb_set(struct roc_nix *roc_nix, bool ena)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct idev_cfg *idev = idev_get_cfg();
-
-	if (!idev)
-		return;
-	/* Need to set here for cases when inbound SA table is
-	 * managed outside RoC.
-	 */
-	nix->inl_inb_ena = ena;
-
-	if (roc_model_is_cn9k() || roc_errata_nix_no_meta_aura())
-		return;
-
-	if (ena) {
-		nix->need_meta_aura = true;
-		if (!roc_nix->local_meta_aura_ena || roc_nix->custom_meta_aura_ena)
-			idev->inl_cfg.refs++;
-	} else if (nix->need_meta_aura) {
-		nix->need_meta_aura = false;
-		if (!roc_nix->local_meta_aura_ena || roc_nix->custom_meta_aura_ena)
-			idev->inl_cfg.refs--;
-
-		if (roc_nix->custom_meta_aura_ena)
-			nix_inl_custom_meta_aura_destroy(roc_nix);
-
-		if (!idev->inl_cfg.refs)
-			nix_inl_meta_aura_destroy(roc_nix);
-	}
-}
-
 int
 roc_nix_inl_outb_soft_exp_poll_switch(struct roc_nix *roc_nix, bool poll)
 {
@@ -2434,14 +2393,6 @@ roc_nix_inl_dev_rq(struct roc_nix *roc_nix)
 	return NULL;
 }
 
-uint16_t
-roc_nix_inl_outb_sso_pffunc_get(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-
-	return nix->outb_err_sso_pffunc;
-}
-
 int
 roc_nix_inl_cb_register(roc_nix_inl_sso_work_cb_t cb, void *args)
 {
@@ -2465,27 +2416,6 @@ roc_nix_inl_cb_register(roc_nix_inl_sso_work_cb_t cb, void *args)
 
 	inl_dev->work_cb = cb;
 	inl_dev->cb_args = args;
-	return 0;
-}
-
-int
-roc_nix_inl_cb_unregister(roc_nix_inl_sso_work_cb_t cb, void *args)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-	struct nix_inl_dev *inl_dev;
-
-	if (idev == NULL)
-		return -ENOENT;
-
-	inl_dev = idev->nix_inl_dev;
-	if (!inl_dev)
-		return -ENOENT;
-
-	if (inl_dev->work_cb != cb || inl_dev->cb_args != args)
-		return -EINVAL;
-
-	inl_dev->work_cb = NULL;
-	inl_dev->cb_args = NULL;
 	return 0;
 }
 
@@ -2750,95 +2680,6 @@ roc_nix_inl_cpt_lf_stats_get(struct roc_nix *roc_nix, enum roc_nix_cpt_lf_stats_
 	default:
 		return -EINVAL;
 	}
-}
-
-static int
-nix_inl_ts_pkind_set(struct roc_nix *roc_nix, bool ts_ena, bool inb_inl_dev, uint8_t profile_id)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-	struct nix_inl_dev *inl_dev = NULL;
-	void *sa, *sa_base = NULL;
-	struct nix *nix = NULL;
-	uint32_t rq_refs = 0;
-	uint16_t max_sa = 0;
-	uint8_t pkind = 0;
-	size_t inb_sa_sz;
-	int i;
-
-	if (roc_model_is_cn9k())
-		return 0;
-
-	if (!inb_inl_dev && (roc_nix == NULL) && profile_id >= ROC_NIX_INL_PROFILE_CNT)
-		return -EINVAL;
-
-	if (inb_inl_dev) {
-		if ((idev == NULL) || (idev->nix_inl_dev == NULL))
-			return 0;
-		inl_dev = idev->nix_inl_dev;
-	} else {
-		nix = roc_nix_to_nix_priv(roc_nix);
-		if (!nix->inl_inb_ena)
-			return 0;
-
-		sa_base = nix->inb_sa_base[profile_id];
-		if (sa_base == NULL)
-			return 0;
-		inb_sa_sz = nix->inb_sa_sz[profile_id];
-		max_sa = nix->inb_sa_max[profile_id];
-	}
-
-	if (inl_dev) {
-		for (i = 0; i < inl_dev->nb_rqs; i++)
-			rq_refs += inl_dev->rqs[i].inl_dev_refs;
-
-		if (rq_refs == 0) {
-			sa_base = inl_dev->inb_sa_base[profile_id];
-			if (sa_base == NULL)
-				return 0;
-			inl_dev->ts_ena = ts_ena;
-			max_sa = inl_dev->inb_sa_max[profile_id];
-			inb_sa_sz = inl_dev->inb_sa_sz[profile_id];
-		} else if (inl_dev->ts_ena != ts_ena) {
-			if (inl_dev->ts_ena)
-				plt_err("Inline device is already configured with TS enable");
-			else
-				plt_err("Inline device is already configured with TS disable");
-			return -ENOTSUP;
-		} else {
-			return 0;
-		}
-	}
-
-	pkind = ts_ena ? ROC_IE_OT_CPT_TS_PKIND : ROC_IE_OT_CPT_PKIND;
-
-	sa = (uint8_t *)sa_base;
-	if (pkind == ((struct roc_ot_ipsec_inb_sa *)sa)->w0.s.pkind)
-		return 0;
-
-	for (i = 0; i < max_sa; i++) {
-		sa = ((uint8_t *)sa_base) + (i * inb_sa_sz);
-		((struct roc_ot_ipsec_inb_sa *)sa)->w0.s.pkind = pkind;
-	}
-	return 0;
-}
-
-int
-roc_nix_inl_ts_pkind_set(struct roc_nix *roc_nix, bool ts_ena, bool inb_inl_dev, uint8_t profile_id)
-{
-	int cnt = 0;
-
-	if (profile_id < ROC_NIX_INL_PROFILE_CNT) {
-		return nix_inl_ts_pkind_set(roc_nix, ts_ena, inb_inl_dev, profile_id);
-	} else if (profile_id == 0xFF) {
-		/* Configure for all valid profiles */
-		for (cnt = 0; cnt < ROC_NIX_INL_PROFILE_CNT; cnt++)
-			if (nix_inl_ts_pkind_set(roc_nix, ts_ena, inb_inl_dev, cnt))
-				return -EINVAL;
-		return 0;
-	}
-
-	plt_err("Invalid NIX inline profile_id: %u", profile_id);
-	return -EINVAL;
 }
 
 void

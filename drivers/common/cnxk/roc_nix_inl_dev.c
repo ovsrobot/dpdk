@@ -1363,64 +1363,6 @@ roc_nix_inl_dev_qptr_get(uint8_t qid)
 }
 
 int
-roc_nix_inl_dev_stats_get(struct roc_nix_stats *stats)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-	struct nix_inl_dev *inl_dev = NULL;
-
-	if (stats == NULL)
-		return NIX_ERR_PARAM;
-
-	if (idev && idev->nix_inl_dev)
-		inl_dev = idev->nix_inl_dev;
-
-	if (!inl_dev)
-		return -EINVAL;
-
-	stats->rx_octs = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_OCTS);
-	stats->rx_ucast = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_UCAST);
-	stats->rx_bcast = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_BCAST);
-	stats->rx_mcast = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_MCAST);
-	stats->rx_drop = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_DROP);
-	stats->rx_drop_octs = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_DROP_OCTS);
-	stats->rx_fcs = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_FCS);
-	stats->rx_err = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_ERR);
-	stats->rx_drop_bcast = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_DRP_BCAST);
-	stats->rx_drop_mcast = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_DRP_MCAST);
-	stats->rx_drop_l3_bcast = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_DRP_L3BCAST);
-	stats->rx_drop_l3_mcast = INL_NIX_RX_STATS(NIX_STAT_LF_RX_RX_DRP_L3MCAST);
-
-	return 0;
-}
-
-int
-roc_nix_inl_dev_stats_reset(void)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-	struct nix_inl_dev *inl_dev = NULL;
-	struct mbox *mbox;
-	int rc;
-
-	if (idev && idev->nix_inl_dev)
-		inl_dev = idev->nix_inl_dev;
-
-	if (!inl_dev)
-		return -EINVAL;
-
-	mbox = mbox_get((&inl_dev->dev)->mbox);
-
-	if (mbox_alloc_msg_nix_stats_rst(mbox) == NULL) {
-		rc = -ENOMEM;
-		goto exit;
-	}
-
-	rc = mbox_process(mbox);
-exit:
-	mbox_put(mbox);
-	return rc;
-}
-
-int
 roc_nix_inl_dev_init(struct roc_nix_inl_dev *roc_inl_dev)
 {
 	struct plt_pci_device *pci_dev;
@@ -1666,36 +1608,4 @@ roc_nix_inl_dev_fini(struct roc_nix_inl_dev *roc_inl_dev)
 
 	idev->nix_inl_dev = NULL;
 	return 0;
-}
-
-int
-roc_nix_inl_dev_cpt_setup(bool use_inl_dev_sso)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-	struct nix_inl_dev *inl_dev = NULL;
-
-	if (!idev || !idev->nix_inl_dev)
-		return -ENOENT;
-	inl_dev = idev->nix_inl_dev;
-
-	if (inl_dev->cpt_lf[0].dev != NULL)
-		return -EBUSY;
-
-	return nix_inl_cpt_setup(inl_dev, use_inl_dev_sso);
-}
-
-int
-roc_nix_inl_dev_cpt_release(void)
-{
-	struct idev_cfg *idev = idev_get_cfg();
-	struct nix_inl_dev *inl_dev = NULL;
-
-	if (!idev || !idev->nix_inl_dev)
-		return -ENOENT;
-	inl_dev = idev->nix_inl_dev;
-
-	if (inl_dev->cpt_lf[0].dev == NULL)
-		return 0;
-
-	return nix_inl_cpt_release(inl_dev);
 }

@@ -12,47 +12,6 @@
 
 typedef void *(*nix_aq_enq_alloc_t)(struct mbox *mbox);
 
-static inline void
-nix_aq_enq_write_rq_ena(void *msg, uint16_t qid, bool enable)
-{
-	struct nix_aq_enq_req *aq = msg;
-
-	aq->qidx = qid;
-	aq->ctype = NIX_AQ_CTYPE_RQ;
-	aq->op = NIX_AQ_INSTOP_WRITE;
-	aq->rq.ena = enable;
-	aq->rq_mask.ena = ~(aq->rq_mask.ena);
-}
-
-static inline int
-nix_rq_bulk_ena_dis_fill(struct mbox *mbox, struct roc_nix_rq *rqs, int nb_rx_queues,
-			 bool enable, nix_aq_enq_alloc_t alloc)
-{
-	int i;
-
-	for (i = 0; i < nb_rx_queues; i++) {
-		void *aq;
-		int rc;
-
-		if (rqs[i].qid == UINT16_MAX)
-			continue;
-
-		aq = alloc(mbox);
-		if (!aq) {
-			rc = mbox_process(mbox);
-			if (rc)
-				return rc;
-			aq = alloc(mbox);
-			if (!aq)
-				return -ENOSPC;
-		}
-
-		nix_aq_enq_write_rq_ena(aq, rqs[i].qid, enable);
-	}
-
-	return 0;
-}
-
 static inline uint32_t
 nix_qsize_to_val(enum nix_q_size qsize)
 {
@@ -88,28 +47,6 @@ nix_rq_vwqe_flush(struct roc_nix_rq *rq, uint16_t vwqe_interval)
 		wait_ns = rq->vwqe_wait_tmo * (vwqe_interval + 1) * 100;
 		plt_delay_us((wait_ns / 1E3) + 1);
 	}
-}
-
-static int
-nix_rq_bulk_ena_dis(struct nix *nix, struct roc_nix_rq *rqs, int nb_rx_queues, bool enable)
-{
-	struct mbox *mbox = mbox_get((&nix->dev)->mbox);
-	nix_aq_enq_alloc_t alloc;
-	int rc;
-
-	if (roc_model_is_cn9k())
-		alloc = (nix_aq_enq_alloc_t)mbox_alloc_msg_nix_aq_enq;
-	else if (roc_model_is_cn10k())
-		alloc = (nix_aq_enq_alloc_t)mbox_alloc_msg_nix_cn10k_aq_enq;
-	else /* CN20K */
-		alloc = (nix_aq_enq_alloc_t)mbox_alloc_msg_nix_cn20k_aq_enq;
-
-	rc = nix_rq_bulk_ena_dis_fill(mbox, rqs, nb_rx_queues, enable, alloc);
-	if (!rc && mbox_nonempty_nolock(mbox, 0))
-		rc = mbox_process(mbox);
-
-	mbox_put(mbox);
-	return rc;
 }
 
 int
@@ -192,43 +129,6 @@ done:
 }
 
 int
-roc_nix_rq_multi_ena_dis(struct roc_nix *roc_nix, struct roc_nix_rq *rqs, int nb_rx_queues,
-			 bool enable)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct roc_nix_rq *rq;
-	int rc, i;
-
-	rc = nix_rq_bulk_ena_dis(nix, rqs, nb_rx_queues, enable);
-	if (rc) {
-		plt_err("Failed to %s Rx queues rc=%d pf=%d vf=%d nb_rx_queues=%d",
-			enable ? "enable" : "disable", rc, nix->dev.pf, nix->dev.vf,
-			nb_rx_queues);
-		return rc;
-	}
-
-	for (i = 0; i < nb_rx_queues; i++) {
-		rq = &rqs[i];
-
-		if (rq->qid == UINT16_MAX)
-			continue;
-
-		nix_rq_vwqe_flush(rq, nix->vwqe_interval);
-
-		/* Check for meta aura if RQ is enabled */
-		if (enable && nix->need_meta_aura) {
-			rc = roc_nix_inl_meta_aura_check(rq->roc_nix, rq);
-			if (rc) {
-				plt_err("Failed meta aura check for rq=%u rc=%d pf=%d vf=%d",
-					rq->qid, rc, nix->dev.pf, nix->dev.vf);
-				return rc;
-			}
-		}
-	}
-	return 0;
-}
-
-int
 roc_nix_rq_ena_dis(struct roc_nix_rq *rq, bool enable)
 {
 	struct nix *nix = roc_nix_to_nix_priv(rq->roc_nix);
@@ -242,79 +142,6 @@ roc_nix_rq_ena_dis(struct roc_nix_rq *rq, bool enable)
 	/* Check for meta aura if RQ is enabled */
 	if (enable && nix->need_meta_aura)
 		rc = roc_nix_inl_meta_aura_check(rq->roc_nix, rq);
-	return rc;
-}
-
-int
-roc_nix_rq_is_sso_enable(struct roc_nix *roc_nix, uint32_t qid)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-	struct mbox *mbox = mbox_get(dev->mbox);
-	bool sso_enable;
-	int rc;
-
-	if (roc_model_is_cn9k()) {
-		struct nix_aq_enq_rsp *rsp;
-		struct nix_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = qid;
-		aq->ctype = NIX_AQ_CTYPE_RQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-		rc = mbox_process_msg(mbox, (void *)&rsp);
-		if (rc)
-			goto exit;
-
-		sso_enable = rsp->rq.sso_ena;
-	} else if (roc_model_is_cn10k()) {
-		struct nix_cn10k_aq_enq_rsp *rsp;
-		struct nix_cn10k_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_cn10k_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = qid;
-		aq->ctype = NIX_AQ_CTYPE_RQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-
-		rc = mbox_process_msg(mbox, (void *)&rsp);
-		if (rc)
-			goto exit;
-
-		sso_enable = rsp->rq.sso_ena;
-	} else {
-		struct nix_cn20k_aq_enq_rsp *rsp;
-		struct nix_cn20k_aq_enq_req *aq;
-
-		aq = mbox_alloc_msg_nix_cn20k_aq_enq(mbox);
-		if (!aq) {
-			rc = -ENOSPC;
-			goto exit;
-		}
-
-		aq->qidx = qid;
-		aq->ctype = NIX_AQ_CTYPE_RQ;
-		aq->op = NIX_AQ_INSTOP_READ;
-
-		rc = mbox_process_msg(mbox, (void *)&rsp);
-		if (rc)
-			goto exit;
-
-		sso_enable = rsp->rq.sso_ena;
-	}
-
-	rc = sso_enable ? true : false;
-exit:
-	mbox_put(mbox);
 	return rc;
 }
 
@@ -2346,188 +2173,6 @@ roc_nix_sq_fini(struct roc_nix_sq *sq)
 	return rc;
 }
 
-static int
-sqb_aura_dyn_expand(struct roc_nix_sq *sq, uint16_t count)
-{
-	struct nix *nix = roc_nix_to_nix_priv(sq->roc_nix);
-	uint64_t *sqbs = NULL;
-	uint16_t blk_sz;
-	int i;
-
-	blk_sz = nix->sqb_size;
-	sqbs = calloc(1, count * sizeof(uint64_t));
-	if (!sqbs)
-		return -ENOMEM;
-
-	for (i = 0; i < count; i++) {
-		sqbs[i] = (uint64_t)plt_zmalloc(blk_sz, ROC_ALIGN);
-		if (!sqbs[i])
-			break;
-	}
-
-	if (i != count) {
-		i = i - 1;
-		for (; i >= 0; i--)
-			plt_free((void *)sqbs[i]);
-		free(sqbs);
-		return -ENOMEM;
-	}
-
-	plt_io_wmb();
-
-	/* Add new buffers to sqb aura */
-	for (i = 0; i < count; i++)
-		roc_npa_aura_op_free(sq->aura_handle, 0, sqbs[i]);
-	free(sqbs);
-
-	/* Adjust SQ info */
-	sq->nb_sqb_bufs += count;
-	sq->nb_sqb_bufs_adj += count;
-	sq->aura_sqb_bufs += count;
-	return 0;
-}
-
-static int
-sqb_aura_dyn_contract(struct roc_nix_sq *sq, uint16_t count)
-{
-	struct nix *nix = roc_nix_to_nix_priv(sq->roc_nix);
-	struct dev *dev = &nix->dev;
-	struct ndc_sync_op *ndc_req;
-	uint64_t *sqbs = NULL;
-	struct mbox *mbox;
-	uint64_t timeout; /* 10's of usec */
-	uint64_t cycles;
-	int i, rc;
-
-	mbox = dev->mbox;
-	/* Sync NDC-NIX-TX for LF */
-	ndc_req = mbox_alloc_msg_ndc_sync_op(mbox_get(mbox));
-	if (ndc_req == NULL) {
-		mbox_put(mbox);
-		return -EFAULT;
-	}
-
-	ndc_req->nix_lf_tx_sync = 1;
-	rc = mbox_process(mbox);
-	if (rc) {
-		mbox_put(mbox);
-		return rc;
-	}
-	mbox_put(mbox);
-
-	/* Wait for enough time based on shaper min rate */
-	timeout = (sq->nb_desc * roc_nix_max_pkt_len(sq->roc_nix) * 8 * 1E5);
-	/* Wait for worst case scenario of this SQ being last priority
-	 * and so have to wait for all other SQ's drain out by their own.
-	 */
-	timeout = timeout * nix->nb_tx_queues;
-	timeout = timeout / nix->tm_rate_min;
-	if (!timeout)
-		timeout = 10000;
-	cycles = (timeout * 10 * plt_tsc_hz()) / (uint64_t)1E6;
-	cycles += plt_tsc_cycles();
-
-	sqbs = calloc(1, count * sizeof(uint64_t));
-	if (!sqbs)
-		return -ENOMEM;
-
-	i = 0;
-	while (i < count && plt_tsc_cycles() < cycles) {
-		sqbs[i] = roc_npa_aura_op_alloc(sq->aura_handle, 0);
-		if (sqbs[i])
-			i++;
-		else
-			plt_delay_us(1);
-	}
-
-	if (i != count) {
-		plt_warn("SQ %u busy, unable to recover %u SQB's(%u desc)", sq->qid, count,
-			 count * sq->sqes_per_sqb);
-
-		/* Restore the SQB aura state and return */
-		i--;
-		for (; i >= 0; i--)
-			roc_npa_aura_op_free(sq->aura_handle, 0, sqbs[i]);
-		free(sqbs);
-		return -EAGAIN;
-	}
-
-	/* Extracted necessary SQB's, on free them */
-	for (i = 0; i < count; i++)
-		plt_free((void *)sqbs[i]);
-	free(sqbs);
-
-	/* Adjust SQ info */
-	sq->nb_sqb_bufs -= count;
-	sq->nb_sqb_bufs_adj -= count;
-	sq->aura_sqb_bufs -= count;
-	return 0;
-}
-
-int
-roc_nix_sq_resize(struct roc_nix_sq *sq, uint32_t nb_desc)
-{
-	struct roc_nix *roc_nix = sq->roc_nix;
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	uint16_t aura_sqb_bufs, nb_sqb_bufs, sqes_per_sqb;
-	int64_t *regaddr;
-	uint64_t wdata;
-	uint16_t diff;
-	int rc;
-
-	if (!roc_nix->sq_resize_ena)
-		return -ENOTSUP;
-
-	sqes_per_sqb = sq->sqes_per_sqb;
-
-	/* Calculate new nb_sqb_bufs */
-	nb_sqb_bufs = sq_desc_to_sqb(nix, sqes_per_sqb, nb_desc);
-	aura_sqb_bufs = sqb_slack_adjust(nix, nb_sqb_bufs, !!sq->sq_cnt_ptr);
-
-	if (aura_sqb_bufs == sq->aura_sqb_bufs)
-		return 0;
-
-	/* Issue atomic op to make sure all inflight LMTST's are complete
-	 * assuming no new submissions will take place.
-	 */
-	wdata = ((uint64_t)sq->qid) << 32;
-	regaddr = (int64_t *)(nix->base + NIX_LF_SQ_OP_STATUS);
-	roc_atomic64_add_nosync(wdata, regaddr);
-
-	/* Expand or Contract SQB aura */
-	if (aura_sqb_bufs > sq->aura_sqb_bufs) {
-		/* Increase the limit */
-		roc_npa_aura_limit_modify(sq->aura_handle, aura_sqb_bufs);
-		diff = aura_sqb_bufs - sq->aura_sqb_bufs;
-		roc_npa_aura_op_cnt_set(sq->aura_handle, 1, diff);
-
-		rc = sqb_aura_dyn_expand(sq, diff);
-	} else {
-		diff = sq->aura_sqb_bufs - aura_sqb_bufs;
-		rc = sqb_aura_dyn_contract(sq, diff);
-
-		/* Decrease the limit */
-		if (!rc) {
-			roc_npa_aura_limit_modify(sq->aura_handle, aura_sqb_bufs);
-			roc_npa_aura_op_cnt_set(sq->aura_handle, 1, -(int64_t)diff);
-		}
-	}
-
-	plt_io_wmb();
-	if (!rc) {
-		sq->nb_desc = nb_desc;
-		if (sq->sq_cnt_ptr)
-			plt_atomic_store_explicit((uint64_t __plt_atomic *)sq->sq_cnt_ptr, nb_desc,
-						  plt_memory_order_release);
-		*(uint64_t *)sq->fc = roc_npa_aura_op_cnt_get(sq->aura_handle);
-	} else {
-		roc_npa_aura_limit_modify(sq->aura_handle, sq->aura_sqb_bufs);
-	}
-
-	plt_io_wmb();
-	return rc;
-}
-
 void
 roc_nix_cq_head_tail_get(struct roc_nix *roc_nix, uint16_t qid, uint32_t *head,
 			 uint32_t *tail)
@@ -2592,15 +2237,6 @@ roc_nix_q_err_cb_register(struct roc_nix *roc_nix, q_err_get_t sq_err_handle)
 
 	dev->ops->q_err_cb = (q_err_cb_t)sq_err_handle;
 	return 0;
-}
-
-void
-roc_nix_q_err_cb_unregister(struct roc_nix *roc_nix)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-
-	dev->ops->q_err_cb = NULL;
 }
 
 int

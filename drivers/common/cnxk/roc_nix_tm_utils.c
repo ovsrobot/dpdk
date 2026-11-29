@@ -1019,19 +1019,6 @@ roc_nix_tm_leaf_cnt(struct roc_nix *roc_nix)
 	return leaf_cnt;
 }
 
-int
-roc_nix_tm_node_lvl(struct roc_nix *roc_nix, uint32_t node_id)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct nix_tm_node *node;
-
-	node = nix_tm_node_search(nix, node_id, ROC_NIX_TM_USER);
-	if (!node)
-		return NIX_ERR_TM_INVALID_NODE;
-
-	return node->lvl;
-}
-
 struct roc_nix_tm_node *
 roc_nix_tm_node_get(struct roc_nix *roc_nix, uint32_t node_id)
 {
@@ -1042,26 +1029,6 @@ roc_nix_tm_node_get(struct roc_nix *roc_nix, uint32_t node_id)
 	return (struct roc_nix_tm_node *)node;
 }
 
-struct roc_nix_tm_node *
-roc_nix_tm_node_next(struct roc_nix *roc_nix, struct roc_nix_tm_node *__prev)
-{
-	struct nix_tm_node *prev = (struct nix_tm_node *)__prev;
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct nix_tm_node_list *list;
-
-	list = nix_tm_node_list(nix, ROC_NIX_TM_USER);
-
-	/* HEAD of the list */
-	if (!prev)
-		return (struct roc_nix_tm_node *)TAILQ_FIRST(list);
-
-	/* Next entry */
-	if (prev->tree != ROC_NIX_TM_USER)
-		return NULL;
-
-	return (struct roc_nix_tm_node *)TAILQ_NEXT(prev, node);
-}
-
 struct roc_nix_tm_shaper_profile *
 roc_nix_tm_shaper_profile_get(struct roc_nix *roc_nix, uint32_t profile_id)
 {
@@ -1070,24 +1037,6 @@ roc_nix_tm_shaper_profile_get(struct roc_nix *roc_nix, uint32_t profile_id)
 
 	profile = nix_tm_shaper_profile_search(nix, profile_id);
 	return (struct roc_nix_tm_shaper_profile *)profile;
-}
-
-struct roc_nix_tm_shaper_profile *
-roc_nix_tm_shaper_profile_next(struct roc_nix *roc_nix,
-			       struct roc_nix_tm_shaper_profile *__prev)
-{
-	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct nix_tm_shaper_profile_list *list;
-	struct nix_tm_shaper_profile *prev;
-
-	prev = (struct nix_tm_shaper_profile *)__prev;
-	list = &nix->shaper_profile_list;
-
-	/* HEAD of the list */
-	if (!prev)
-		return (struct roc_nix_tm_shaper_profile *)TAILQ_FIRST(list);
-
-	return (struct roc_nix_tm_shaper_profile *)TAILQ_NEXT(prev, shaper);
 }
 
 struct nix_tm_node *

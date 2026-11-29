@@ -508,22 +508,13 @@ __roc_api struct roc_mcs *roc_mcs_dev_get(uint8_t mcs_idx);
 /* HW info get */
 __roc_api int roc_mcs_hw_info_get(struct roc_mcs_hw_info *hw_info);
 /* Active lmac bmap set */
-int roc_mcs_active_lmac_set(struct roc_mcs *mcs, struct roc_mcs_set_active_lmac *lmac);
 /* Port bypass mode set */
-int roc_mcs_lmac_mode_set(struct roc_mcs *mcs, struct roc_mcs_set_lmac_mode *port);
 /* (X)PN threshold set */
 __roc_api int roc_mcs_pn_threshold_set(struct roc_mcs *mcs, struct roc_mcs_set_pn_threshold *pn);
 /* Reset port */
-int roc_mcs_port_reset(struct roc_mcs *mcs, struct roc_mcs_port_reset_req *port);
 /* Get port config */
-int roc_mcs_port_cfg_set(struct roc_mcs *mcs, struct roc_mcs_port_cfg_set_req *req);
 /* Set port config */
-int roc_mcs_port_cfg_get(struct roc_mcs *mcs, struct roc_mcs_port_cfg_get_req *req,
-				   struct roc_mcs_port_cfg_get_rsp *rsp);
 /* Get custom tag config */
-int roc_mcs_custom_tag_cfg_get(struct roc_mcs *mcs,
-					 struct roc_mcs_custom_tag_cfg_get_req *req,
-					 struct roc_mcs_custom_tag_cfg_get_rsp *rsp);
 
 /* Resource allocation and free */
 __roc_api int roc_mcs_rsrc_alloc(struct roc_mcs *mcs, struct roc_mcs_alloc_rsrc_req *req,
@@ -532,56 +523,31 @@ __roc_api int roc_mcs_rsrc_free(struct roc_mcs *mcs, struct roc_mcs_free_rsrc_re
 /* SA policy read and write */
 __roc_api int roc_mcs_sa_policy_write(struct roc_mcs *mcs,
 				      struct roc_mcs_sa_plcy_write_req *sa_plcy);
-int roc_mcs_sa_policy_read(struct roc_mcs *mcs,
-				     struct roc_mcs_sa_plcy_write_req *sa_plcy);
 
 /* PN Table read and write */
 __roc_api int roc_mcs_pn_table_write(struct roc_mcs *mcs,
 				     struct roc_mcs_pn_table_write_req *pn_table);
-int roc_mcs_pn_table_read(struct roc_mcs *mcs,
-				    struct roc_mcs_pn_table_write_req *pn_table);
 
 /* RX SC read, write and enable */
 __roc_api int roc_mcs_rx_sc_cam_write(struct roc_mcs *mcs,
 				      struct roc_mcs_rx_sc_cam_write_req *rx_sc_cam);
-int roc_mcs_rx_sc_cam_read(struct roc_mcs *mcs,
-				     struct roc_mcs_rx_sc_cam_write_req *rx_sc_cam);
-int roc_mcs_rx_sc_cam_enable(struct roc_mcs *mcs,
-				       struct roc_mcs_rx_sc_cam_write_req *rx_sc_cam);
 /* SECY policy read and write */
 __roc_api int roc_mcs_secy_policy_write(struct roc_mcs *mcs,
 					struct roc_mcs_secy_plcy_write_req *secy_plcy);
-int roc_mcs_secy_policy_read(struct roc_mcs *mcs,
-				       struct roc_mcs_rx_sc_cam_write_req *rx_sc_cam);
 /* RX SC-SA MAP read and write */
 __roc_api int roc_mcs_rx_sc_sa_map_write(struct roc_mcs *mcs,
 					 struct roc_mcs_rx_sc_sa_map *rx_sc_sa_map);
-int roc_mcs_rx_sc_sa_map_read(struct roc_mcs *mcs,
-					struct roc_mcs_rx_sc_sa_map *rx_sc_sa_map);
 /* TX SC-SA MAP read and write */
 __roc_api int roc_mcs_tx_sc_sa_map_write(struct roc_mcs *mcs,
 					 struct roc_mcs_tx_sc_sa_map *tx_sc_sa_map);
-int roc_mcs_tx_sc_sa_map_read(struct roc_mcs *mcs,
-					struct roc_mcs_tx_sc_sa_map *tx_sc_sa_map);
 /* SA to Port map update */
 __roc_api void roc_mcs_sa_port_map_update(struct roc_mcs *mcs, int sa_id, uint8_t port_id);
 
 /* Flow entry read, write and enable */
 __roc_api int roc_mcs_flowid_entry_write(struct roc_mcs *mcs,
 					 struct roc_mcs_flowid_entry_write_req *flowid_req);
-int roc_mcs_flowid_entry_read(struct roc_mcs *mcs,
-					struct roc_mcs_flowid_entry_write_req *flowid_rsp);
-int roc_mcs_flowid_entry_enable(struct roc_mcs *mcs,
-					  struct roc_mcs_flowid_ena_dis_entry *entry);
 
 /* Control packet rule alloc, free and write */
-int roc_mcs_ctrl_pkt_rule_alloc(struct roc_mcs *mcs,
-					  struct roc_mcs_alloc_ctrl_pkt_rule_req *req,
-					  struct roc_mcs_alloc_ctrl_pkt_rule_rsp *rsp);
-int roc_mcs_ctrl_pkt_rule_free(struct roc_mcs *mcs,
-					 struct roc_mcs_free_ctrl_pkt_rule_req *req);
-int roc_mcs_ctrl_pkt_rule_write(struct roc_mcs *mcs,
-					  struct roc_mcs_ctrl_pkt_rule_write_req *req);
 
 /* Flow id stats get */
 __roc_api int roc_mcs_flowid_stats_get(struct roc_mcs *mcs, struct roc_mcs_stats_req *mcs_req,
