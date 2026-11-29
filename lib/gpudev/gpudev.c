@@ -50,6 +50,7 @@ struct rte_gpu_callback {
 };
 static rte_rwlock_t gpu_callback_lock = RTE_RWLOCK_INITIALIZER;
 static void gpu_free_callbacks(struct rte_gpu *dev);
+static void rte_gpu_notify(struct rte_gpu *dev, enum rte_gpu_event event);
 
 RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_gpu_init, 21.11)
 int
@@ -456,7 +457,7 @@ gpu_free_callbacks(struct rte_gpu *dev)
 	rte_rwlock_write_unlock(&gpu_callback_lock);
 }
 
-void
+static void
 rte_gpu_notify(struct rte_gpu *dev, enum rte_gpu_event event)
 {
 	int16_t dev_id;
