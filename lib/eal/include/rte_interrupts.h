@@ -767,37 +767,6 @@ __rte_internal
 int
 rte_intr_event_list_update(struct rte_intr_handle *intr_handle, int size);
 
-/**
- * @internal
- * Returns the Windows handle of the given interrupt instance.
- *
- * @param intr_handle
- *  pointer to the interrupt handle.
- *
- * @return
- *  - On success, Windows handle.
- *  - On failure, NULL.
- */
-void *
-rte_intr_instance_windows_handle_get(struct rte_intr_handle *intr_handle);
-
-/**
- * @internal
- * Set the Windows handle for the given interrupt instance.
- *
- * @param intr_handle
- *  pointer to the interrupt handle.
- * @param windows_handle
- *  Windows handle to be set.
- *
- * @return
- *  - On success, zero
- *  - On failure, a negative value and rte_errno is set.
- */
-int
-rte_intr_instance_windows_handle_set(struct rte_intr_handle *intr_handle,
-				     void *windows_handle);
-
 #ifdef __cplusplus
 }
 #endif

@@ -519,24 +519,3 @@ void rte_intr_vec_list_free(struct rte_intr_handle *intr_handle)
 	intr_handle->intr_vec = NULL;
 	intr_handle->vec_list_size = 0;
 }
-
-void *rte_intr_instance_windows_handle_get(struct rte_intr_handle *intr_handle)
-{
-	CHECK_VALID_INTR_HANDLE(intr_handle);
-
-	return intr_handle->windows_handle;
-fail:
-	return NULL;
-}
-
-int rte_intr_instance_windows_handle_set(struct rte_intr_handle *intr_handle,
-	void *windows_handle)
-{
-	CHECK_VALID_INTR_HANDLE(intr_handle);
-
-	intr_handle->windows_handle = windows_handle;
-
-	return 0;
-fail:
-	return -rte_errno;
-}

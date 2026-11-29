@@ -6,13 +6,8 @@
 #define EAL_INTERRUPTS_H
 
 struct rte_intr_handle {
-	union {
-		struct {
-			int dev_fd; /**< VFIO/UIO cfg device file descriptor */
-			int fd;	/**< interrupt event file descriptor */
-		};
-		void *windows_handle; /**< device driver handle */
-	};
+	int dev_fd; /**< VFIO/UIO cfg device file descriptor */
+	int fd;	/**< interrupt event file descriptor */
 	uint32_t alloc_flags;	/**< flags passed at allocation */
 	enum rte_intr_handle_type type;  /**< handle type */
 	uint32_t max_intr;             /**< max interrupt requested */
