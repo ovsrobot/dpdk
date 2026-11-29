@@ -24,17 +24,14 @@ int32_t
 sxe2_drv_cmd_exec(struct sxe2_common_device *cdev,
 		struct sxe2_drv_cmd_params *cmd_params);
 
-__rte_internal
 int32_t
 sxe2_drv_dev_open(struct sxe2_common_device *cdev,
 		struct rte_pci_device *pci_dev);
 
 
-__rte_internal
 void
 sxe2_drv_dev_close(struct sxe2_common_device *cdev);
 
-__rte_internal
 int32_t
 sxe2_drv_dev_handshake(struct sxe2_common_device *cdev);
 
@@ -64,12 +61,10 @@ __rte_internal
 int32_t
 sxe2_drv_dev_munmap(struct sxe2_common_device *cdev, void *virt, uint64_t len);
 
-__rte_internal
 int32_t
 sxe2_drv_dev_dma_map(struct sxe2_common_device *cdev, uint64_t vaddr,
 		uint64_t iova, uint64_t size);
 
-__rte_internal
 int32_t
 sxe2_drv_dev_dma_unmap(struct sxe2_common_device *cdev, uint64_t iova);
 

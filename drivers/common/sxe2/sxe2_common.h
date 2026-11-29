@@ -68,7 +68,6 @@ struct sxe2_class_driver {
 	uint32_t intr_rmv;
 };
 
-__rte_internal
 void
 sxe2_common_mem_event_cb(enum rte_mem_event type,
 		const void *addr, size_t size, void *arg __rte_unused);

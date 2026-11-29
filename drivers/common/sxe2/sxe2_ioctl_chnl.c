@@ -68,7 +68,6 @@ l_end:
 }
 
 
-RTE_EXPORT_INTERNAL_SYMBOL(sxe2_drv_dev_open)
 int32_t
 sxe2_drv_dev_open(struct sxe2_common_device *cdev, struct rte_pci_device *pci_dev)
 {
@@ -101,7 +100,6 @@ l_end:
 	return ret;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(sxe2_drv_dev_close)
 void
 sxe2_drv_dev_close(struct sxe2_common_device *cdev)
 {
@@ -115,7 +113,6 @@ sxe2_drv_dev_close(struct sxe2_common_device *cdev)
 	SXE2_CDEV_TO_CMD_FD(cdev) = SXE2_CMD_FD_INVALID;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(sxe2_drv_dev_handshake)
 int32_t
 sxe2_drv_dev_handshake(struct sxe2_common_device *cdev)
 {
@@ -389,7 +386,6 @@ l_end:
 	return ret;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(sxe2_drv_dev_dma_map)
 int32_t
 sxe2_drv_dev_dma_map(struct sxe2_common_device *cdev, uint64_t vaddr,
 		     uint64_t iova, uint64_t size)
@@ -447,7 +443,6 @@ l_end:
 	return ret;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(sxe2_drv_dev_dma_unmap)
 int32_t
 sxe2_drv_dev_dma_unmap(struct sxe2_common_device *cdev, uint64_t iova)
 {

@@ -246,7 +246,6 @@ l_end:
 	return ret;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(sxe2_common_mem_event_cb)
 void
 sxe2_common_mem_event_cb(enum rte_mem_event type,
 		const void *addr, size_t size, void *arg __rte_unused)
