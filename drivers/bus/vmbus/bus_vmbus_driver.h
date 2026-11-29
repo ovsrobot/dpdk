@@ -91,7 +91,6 @@ void rte_vmbus_register(struct rte_vmbus_driver *driver);
  *   A pointer to a rte_vmbus_driver structure describing the driver
  *   to be unregistered.
  */
-__rte_internal
 void rte_vmbus_unregister(struct rte_vmbus_driver *driver);
 
 /** Helper for VMBUS device registration from driver instance */
