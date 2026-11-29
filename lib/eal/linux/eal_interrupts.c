@@ -1315,8 +1315,7 @@ eal_init_tls_epfd(void)
 	return pfd;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(rte_intr_tls_epfd)
-int
+static int
 rte_intr_tls_epfd(void)
 {
 	if (RTE_PER_LCORE(_epfd) == -1)

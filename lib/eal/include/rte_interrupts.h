@@ -324,17 +324,6 @@ rte_intr_type_get(const struct rte_intr_handle *intr_handle);
 
 /**
  * @internal
- * The function returns the per thread epoll instance.
- *
- * @return
- *   epfd the epoll instance referred to.
- */
-__rte_internal
-int
-rte_intr_tls_epfd(void);
-
-/**
- * @internal
  * @param intr_handle
  *   Pointer to the interrupt handle.
  * @param epfd
