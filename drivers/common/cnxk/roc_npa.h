@@ -195,13 +195,13 @@ static inline void
 roc_npa_pool_op_dpc_reset(uint64_t aura_handle, uint8_t counter_id)
 {
 	plt_write64(0, roc_npa_aura_handle_to_base(aura_handle) +
-		       NPA_LF_DPCX_ALLOC_CNT(counter_id));
+	     NPA_LF_DPCX_ALLOC_CNT(counter_id));
 	plt_write64(0, roc_npa_aura_handle_to_base(aura_handle) +
-		       NPA_LF_DPCX_FREE_CNT(counter_id));
+	     NPA_LF_DPCX_FREE_CNT(counter_id));
 	plt_write64(0, roc_npa_aura_handle_to_base(aura_handle) +
-		       NPA_LF_DPCX_OUTST_BUF_CNT(counter_id));
+	     NPA_LF_DPCX_OUTST_BUF_CNT(counter_id));
 	plt_write64(0, roc_npa_aura_handle_to_base(aura_handle) +
-		       NPA_LF_DPCX_CNT_HI_WM(counter_id));
+	     NPA_LF_DPCX_CNT_HI_WM(counter_id));
 }
 
 static inline uint64_t
@@ -876,14 +876,14 @@ int __roc_api roc_npa_aura_create(uint64_t *aura_handle, uint32_t block_count,
 				  struct npa_aura_s *aura, int pool_id,
 				  uint32_t flags);
 int __roc_api roc_npa_aura_destroy(uint64_t aura_handle);
-uint64_t __roc_api roc_npa_zero_aura_handle(void);
+uint64_t roc_npa_zero_aura_handle(void);
 int __roc_api roc_npa_buf_type_update(uint64_t aura_handle, enum roc_npa_buf_type type, int cnt);
-uint64_t __roc_api roc_npa_buf_type_mask(uint64_t aura_handle);
-uint64_t __roc_api roc_npa_buf_type_limit_get(uint64_t type_mask);
-int __roc_api roc_npa_aura_bp_configure(uint64_t aura_id, uint16_t bpid, uint8_t bp_intf,
-					uint8_t bp_thresh, bool enable);
-int __roc_api roc_npa_pool_bp_configure(uint64_t pool_id, uint16_t bpid, uint8_t bp_thresh,
-					uint8_t bp_class, bool enable);
+uint64_t roc_npa_buf_type_mask(uint64_t aura_handle);
+uint64_t roc_npa_buf_type_limit_get(uint64_t type_mask);
+int roc_npa_aura_bp_configure(uint64_t aura_id, uint16_t bpid, uint8_t bp_intf,
+			      uint8_t bp_thresh, bool enable);
+int roc_npa_pool_bp_configure(uint64_t pool_id, uint16_t bpid, uint8_t bp_thresh,
+			      uint8_t bp_class, bool enable);
 
 /* Init callbacks */
 typedef int (*roc_npa_lf_init_cb_t)(struct plt_pci_device *pci_dev);
@@ -893,20 +893,20 @@ int __roc_api roc_npa_lf_init_cb_register(roc_npa_lf_init_cb_t cb);
 uint16_t __roc_api roc_npa_pf_func_get(void);
 
 /* Debug */
-int __roc_api roc_npa_ctx_dump(void);
-int __roc_api roc_npa_dump(void);
+int roc_npa_ctx_dump(void);
+int roc_npa_dump(void);
 
 /* Reset operation performance counter. */
-int __roc_api roc_npa_pool_op_pc_reset(uint64_t aura_handle);
+int roc_npa_pool_op_pc_reset(uint64_t aura_handle);
 
-int __roc_api roc_npa_aura_drop_set(uint64_t aura_handle, uint64_t limit,
-				    bool ena);
+int roc_npa_aura_drop_set(uint64_t aura_handle, uint64_t limit,
+			  bool ena);
 
-void __roc_api roc_npa_dev_lock(void);
-void __roc_api roc_npa_dev_unlock(void);
-int __roc_api roc_npa_dpc_alloc(uint8_t *counter_id, uint64_t conf);
-int __roc_api roc_npa_dpc_free(uint8_t counter_id);
-int __roc_api roc_npa_pool_dpc_enable(uint64_t aura_handle, uint8_t counter_id, uint32_t flags);
-int __roc_api roc_npa_pool_dpc_disable(uint64_t aura_handle, uint32_t flags);
+void roc_npa_dev_lock(void);
+void roc_npa_dev_unlock(void);
+int roc_npa_dpc_alloc(uint8_t *counter_id, uint64_t conf);
+int roc_npa_dpc_free(uint8_t counter_id);
+int roc_npa_pool_dpc_enable(uint64_t aura_handle, uint8_t counter_id, uint32_t flags);
+int roc_npa_pool_dpc_disable(uint64_t aura_handle, uint32_t flags);
 
 #endif /* _ROC_NPA_H_ */

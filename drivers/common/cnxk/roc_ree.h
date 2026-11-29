@@ -111,12 +111,12 @@ int __roc_api roc_ree_dev_fini(struct roc_ree_vf *vf);
 int __roc_api roc_ree_queues_attach(struct roc_ree_vf *vf, uint8_t nb_queues);
 int __roc_api roc_ree_queues_detach(struct roc_ree_vf *vf);
 int __roc_api roc_ree_msix_offsets_get(struct roc_ree_vf *vf);
-int __roc_api roc_ree_config_lf(struct roc_ree_vf *vf, uint8_t lf, uint8_t pri,
-				uint32_t size);
-int __roc_api roc_ree_af_reg_read(struct roc_ree_vf *vf, uint64_t reg,
-				  uint64_t *val);
-int __roc_api roc_ree_af_reg_write(struct roc_ree_vf *vf, uint64_t reg,
-				   uint64_t val);
+int roc_ree_config_lf(struct roc_ree_vf *vf, uint8_t lf, uint8_t pri,
+		      uint32_t size);
+int roc_ree_af_reg_read(struct roc_ree_vf *vf, uint64_t reg,
+			uint64_t *val);
+int roc_ree_af_reg_write(struct roc_ree_vf *vf, uint64_t reg,
+			 uint64_t val);
 int __roc_api roc_ree_rule_db_get(struct roc_ree_vf *vf, char *rule_db,
 				  uint32_t rule_db_len, char *rule_dbi,
 				  uint32_t rule_dbi_len);
@@ -128,7 +128,7 @@ int __roc_api roc_ree_rule_db_prog(struct roc_ree_vf *vf, const char *rule_db,
 				   uint32_t rule_dbi_len);
 uintptr_t __roc_api roc_ree_qp_get_base(struct roc_ree_vf *vf, uint16_t qp_id);
 void __roc_api roc_ree_err_intr_unregister(struct roc_ree_vf *vf);
-int __roc_api roc_ree_err_intr_register(struct roc_ree_vf *vf);
+int roc_ree_err_intr_register(struct roc_ree_vf *vf);
 int __roc_api roc_ree_iq_enable(struct roc_ree_vf *vf,
 				const struct roc_ree_qp *qp, uint8_t pri,
 				uint32_t size_div128);

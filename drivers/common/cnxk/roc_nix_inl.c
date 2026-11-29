@@ -2434,7 +2434,7 @@ roc_nix_inl_dev_rq(struct roc_nix *roc_nix)
 	return NULL;
 }
 
-uint16_t __roc_api
+uint16_t
 roc_nix_inl_outb_sso_pffunc_get(struct roc_nix *roc_nix)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);

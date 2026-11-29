@@ -239,12 +239,12 @@ void __roc_api roc_cpt_lf_reset(struct roc_cpt_lf *lf);
 int __roc_api roc_cpt_lf_ctx_flush(struct roc_cpt_lf *lf, void *cptr,
 				   bool inval);
 int __roc_api roc_cpt_lf_ctx_reload(struct roc_cpt_lf *lf, void *cptr);
-int __roc_api roc_cpt_inline_ipsec_cfg(struct dev *dev, uint8_t slot,
-				       struct roc_nix *nix);
-int __roc_api roc_cpt_inline_ipsec_inb_cfg_read(struct roc_cpt *roc_cpt,
+int roc_cpt_inline_ipsec_cfg(struct dev *dev, uint8_t slot,
+			     struct roc_nix *nix);
+int roc_cpt_inline_ipsec_inb_cfg_read(struct roc_cpt *roc_cpt,
 					struct roc_cpt_inline_ipsec_inb_cfg *cfg);
-int __roc_api roc_cpt_inline_ipsec_inb_cfg(struct roc_cpt *roc_cpt,
-					   struct roc_cpt_inline_ipsec_inb_cfg *cfg);
+int roc_cpt_inline_ipsec_inb_cfg(struct roc_cpt *roc_cpt,
+				 struct roc_cpt_inline_ipsec_inb_cfg *cfg);
 int __roc_api roc_cpt_afs_print(struct roc_cpt *roc_cpt);
 int __roc_api roc_cpt_lfs_print(struct roc_cpt *roc_cpt);
 void __roc_api roc_cpt_iq_disable(struct roc_cpt_lf *lf);
@@ -263,6 +263,6 @@ int __roc_api roc_cpt_int_misc_cb_unregister(roc_cpt_int_misc_cb_t cb, void *arg
 
 bool roc_cpt_has_ie_engines(void);
 
-void __roc_api roc_cpt_cq_dump(FILE *file, const struct cpt_cq_s *cq);
+void roc_cpt_cq_dump(FILE *file, const struct cpt_cq_s *cq);
 
 #endif /* _ROC_CPT_H_ */

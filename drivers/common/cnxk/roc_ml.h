@@ -117,14 +117,14 @@ void __roc_api roc_ml_reg_write32(struct roc_ml *roc_ml, uint32_t val, uint64_t 
 void __roc_api roc_ml_reg_save(struct roc_ml *roc_ml, uint64_t offset);
 
 /* Address translation functions */
-uint64_t __roc_api roc_ml_addr_pa_to_offset(struct roc_ml *roc_ml, uint64_t phys_addr);
-uint64_t __roc_api roc_ml_addr_offset_to_pa(struct roc_ml *roc_ml, uint64_t offset);
+uint64_t roc_ml_addr_pa_to_offset(struct roc_ml *roc_ml, uint64_t phys_addr);
+uint64_t roc_ml_addr_offset_to_pa(struct roc_ml *roc_ml, uint64_t offset);
 void *__roc_api roc_ml_addr_ap2mlip(struct roc_ml *roc_ml, void *addr);
 void *__roc_api roc_ml_addr_mlip2ap(struct roc_ml *roc_ml, void *addr);
 
 /* Scratch and JCMDQ functions */
-void __roc_api roc_ml_scratch_write_job(struct roc_ml *roc_ml, void *jd);
-bool __roc_api roc_ml_scratch_is_valid_bit_set(struct roc_ml *roc_ml);
+void roc_ml_scratch_write_job(struct roc_ml *roc_ml, void *jd);
+bool roc_ml_scratch_is_valid_bit_set(struct roc_ml *roc_ml);
 bool __roc_api roc_ml_scratch_is_done_bit_set(struct roc_ml *roc_ml);
 bool __roc_api roc_ml_scratch_enqueue(struct roc_ml *roc_ml, void *work_ptr);
 bool __roc_api roc_ml_scratch_dequeue(struct roc_ml *roc_ml, void *work_ptr);
@@ -133,20 +133,20 @@ bool __roc_api roc_ml_jcmdq_enqueue_lf(struct roc_ml *roc_ml, struct ml_job_cmd_
 bool __roc_api roc_ml_jcmdq_enqueue_sl(struct roc_ml *roc_ml, struct ml_job_cmd_s *job_cmd);
 
 /* Device management functions */
-void __roc_api roc_ml_clk_force_on(struct roc_ml *roc_ml);
-void __roc_api roc_ml_clk_force_off(struct roc_ml *roc_ml);
-void __roc_api roc_ml_dma_stall_on(struct roc_ml *roc_ml);
-void __roc_api roc_ml_dma_stall_off(struct roc_ml *roc_ml);
+void roc_ml_clk_force_on(struct roc_ml *roc_ml);
+void roc_ml_clk_force_off(struct roc_ml *roc_ml);
+void roc_ml_dma_stall_on(struct roc_ml *roc_ml);
+void roc_ml_dma_stall_off(struct roc_ml *roc_ml);
 bool __roc_api roc_ml_mlip_is_enabled(struct roc_ml *roc_ml);
 int __roc_api roc_ml_mlip_reset(struct roc_ml *roc_ml, bool force);
 
 /* Device / block  functions */
 int __roc_api roc_ml_dev_init(struct roc_ml *roc_ml);
 int __roc_api roc_ml_dev_fini(struct roc_ml *roc_ml);
-int __roc_api roc_ml_blk_init(struct roc_bphy *roc_bphy, struct roc_ml *roc_ml);
-int __roc_api roc_ml_blk_fini(struct roc_bphy *roc_bphy, struct roc_ml *roc_ml);
+int roc_ml_blk_init(struct roc_bphy *roc_bphy, struct roc_ml *roc_ml);
+int roc_ml_blk_fini(struct roc_bphy *roc_bphy, struct roc_ml *roc_ml);
 
 /* Utility functions */
-uint16_t __roc_api roc_ml_sso_pf_func_get(void);
+uint16_t roc_ml_sso_pf_func_get(void);
 
 #endif /*_ROC_ML_H_*/
