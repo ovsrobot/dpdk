@@ -487,9 +487,6 @@ dpaa2_mem_va_to_iova_check(void *va, uint64_t size)
 
 #define DPAA2_VADDR_TO_IOVA_AND_CHECK(_vaddr, size) \
 	dpaa2_mem_va_to_iova_check(_vaddr, size)
-#define DPAA2_IOVA_TO_VADDR_AND_CHECK(_iova, size) \
-	rte_fslmc_cold_mem_iova_to_vaddr(_iova, size)
-
 static inline
 int check_swp_active_dqs(uint16_t dpio_index)
 {

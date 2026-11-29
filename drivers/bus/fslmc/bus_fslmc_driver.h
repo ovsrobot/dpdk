@@ -145,9 +145,6 @@ __rte_internal
 uint64_t
 rte_fslmc_cold_mem_vaddr_to_iova(void *vaddr,
 	uint64_t size);
-void *
-rte_fslmc_cold_mem_iova_to_vaddr(uint64_t iova,
-	uint64_t size);
 __rte_internal
 __rte_hot uint64_t
 rte_fslmc_mem_vaddr_to_iova(void *vaddr);
