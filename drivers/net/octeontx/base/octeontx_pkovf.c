@@ -2,6 +2,7 @@
  * Copyright(c) 2017 Cavium, Inc
  */
 
+#include <assert.h>
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
@@ -16,6 +17,12 @@
 #include "../octeontx_logs.h"
 #include "octeontx_io.h"
 #include "octeontx_pkovf.h"
+
+/*
+ * The DQ_FC_CONFIG STRIDE bit below is hard coded for a stride of 16.
+ */
+static_assert(PKO_DQ_FC_STRIDE == PKO_DQ_FC_STRIDE_16,
+	      "PKO flow control stride must be 16");
 
 struct octeontx_pko_iomem {
 	uint8_t		*va;
@@ -523,7 +530,7 @@ octeontx_pko_init_fc(const size_t pko_vf_count)
 			(sizeof(struct octeontx_pko_fc_ctl_s) * dq_ix)) & ~0x7F;
 		reg |=			/* BASE */
 		    (0x2 << 3) |	/* HYST_BITS */
-		    (((PKO_DQ_FC_STRIDE == PKO_DQ_FC_STRIDE_16) ? 1 : 0) << 2) |
+		    (1 << 2) |		/* STRIDE: 16 */
 		    (0x1 << 0);		/* ENABLE */
 
 		octeontx_write64(reg, vf_bar0 + PKO_VF_DQ_FC_CONFIG);
