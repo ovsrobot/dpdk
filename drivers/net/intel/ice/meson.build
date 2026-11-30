@@ -76,6 +76,9 @@ base_sources = files(
         'base/ice_vf_mbx.c',
 )
 
+# base code has unreachable code
+base_cflags += no_unreachable_cflag
+
 if is_ms_compiler
     base_error_cflags = [
             '/wd4101', # unreferenced local variable
