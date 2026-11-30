@@ -292,7 +292,6 @@ bond_port_init(void)
 		rte_exit(EXIT_FAILURE,
 				"port %u: promiscuous mode enable failed: %s\n",
 				BOND_PORT, rte_strerror(-retval));
-		return;
 	}
 
 	struct rte_ether_addr addr;

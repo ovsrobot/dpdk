@@ -1081,7 +1081,6 @@ ntb_parse_args(int argc, char **argv)
 			ntb_usage(prgname);
 			rte_exit(EXIT_FAILURE,
 				 "Command line is incomplete or incorrect.\n");
-			break;
 		}
 	}
 }

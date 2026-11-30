@@ -619,8 +619,6 @@ parse_queue_size(const char *queue_size_arg, uint16_t *queue_size, int rx)
 			rte_exit(EXIT_FAILURE, "Invalid rx-queue-size\n");
 		else
 			rte_exit(EXIT_FAILURE, "Invalid tx-queue-size\n");
-
-		return;
 	}
 
 	if (value > UINT16_MAX) {
@@ -630,8 +628,6 @@ parse_queue_size(const char *queue_size_arg, uint16_t *queue_size, int rx)
 		else
 			rte_exit(EXIT_FAILURE, "tx-queue-size %lu > %d\n",
 				value, UINT16_MAX);
-
-		return;
 	}
 
 	*queue_size = value;
