@@ -50,14 +50,15 @@ struct ibv_spec_header {
  */
 static int
 flow_verbs_discover_priorities(struct rte_eth_dev *dev,
-			       const uint16_t *vprio, int vprio_n)
+			       const uint16_t *vprio __rte_unused,
+			       int vprio_n __rte_unused)
 {
 	struct mlx5_priv *priv = dev->data->dev_private;
 	struct {
 		struct ibv_flow_attr attr;
 		struct ibv_flow_spec_eth eth;
 		struct ibv_flow_spec_action_drop drop;
-	} flow_attr = {
+	} __rte_unused flow_attr = {
 		.attr = {
 			.num_of_specs = 2,
 			.port = (uint8_t)priv->dev_port,
@@ -79,16 +80,15 @@ flow_verbs_discover_priorities(struct rte_eth_dev *dev,
 			.type = IBV_FLOW_SPEC_ACTION_DROP,
 		},
 	};
-	struct ibv_flow *flow;
-	struct mlx5_hrxq *drop = priv->drop_queue.hrxq;
-	int i;
+	struct ibv_flow *flow __rte_unused;
+	struct mlx5_hrxq *drop __rte_unused = priv->drop_queue.hrxq;
+	int i __rte_unused;
 	int priority = 0;
 
 #if defined(HAVE_MLX5DV_DR_DEVX_PORT) || defined(HAVE_MLX5DV_DR_DEVX_PORT_V35)
 	/* If DevX supported, driver must support 16 verbs flow priorities. */
 	priority = 16;
-	goto out;
-#endif
+#else
 	if (!drop->qp) {
 		rte_errno = ENOTSUP;
 		return -rte_errno;
@@ -101,8 +101,6 @@ flow_verbs_discover_priorities(struct rte_eth_dev *dev,
 		claim_zero(mlx5_glue->destroy_flow(flow));
 		priority = vprio[i];
 	}
-#if defined(HAVE_MLX5DV_DR_DEVX_PORT) || defined(HAVE_MLX5DV_DR_DEVX_PORT_V35)
-out:
 #endif
 	DRV_LOG(INFO, "port %u supported flow priorities:"
 		" 0-%d for ingress or egress root table,"
