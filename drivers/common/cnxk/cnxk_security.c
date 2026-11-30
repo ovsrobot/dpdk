@@ -974,7 +974,7 @@ on_fill_ipsec_common_sa(struct rte_security_ipsec_xform *ipsec,
 			struct roc_ie_on_common_sa *common_sa)
 {
 	struct rte_crypto_sym_xform *cipher_xform, *auth_xform;
-	const uint8_t *cipher_key;
+	const uint8_t *cipher_key = NULL;
 	int cipher_key_len = 0;
 	uint8_t ccm_flag = 0;
 	int ret;
