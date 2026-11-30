@@ -423,7 +423,7 @@ skeldma_copy(void *dev_private, uint16_t vchan,
 	     uint32_t length, uint64_t flags)
 {
 	struct skeldma_hw *hw = dev_private;
-	struct skeldma_desc *desc;
+	struct skeldma_desc *desc = NULL;
 	int ret;
 
 	RTE_SET_USED(vchan);
@@ -454,7 +454,7 @@ skeldma_copy_sg(void *dev_private, uint16_t vchan,
 		uint64_t flags)
 {
 	struct skeldma_hw *hw = dev_private;
-	struct skeldma_desc *desc;
+	struct skeldma_desc *desc = NULL;
 	int ret;
 
 	RTE_SET_USED(vchan);
@@ -483,7 +483,7 @@ skeldma_fill(void *dev_private, uint16_t vchan,
 	     uint32_t length, uint64_t flags)
 {
 	struct skeldma_hw *hw = dev_private;
-	struct skeldma_desc *desc;
+	struct skeldma_desc *desc = NULL;
 	int ret;
 
 	RTE_SET_USED(vchan);
