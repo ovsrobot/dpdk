@@ -593,7 +593,6 @@ hw_poll_job_ring(struct sec_job_ring_t *job_ring,
 				false_alarm, real_poll,
 				sec_error_code, job_ring->cidx);
 			rte_panic("CAAM JR descriptor NULL");
-			return notified_descs_no;
 		}
 		current_desc = (struct job_descriptor *)
 				caam_jr_dma_ptov(current_desc_addr);

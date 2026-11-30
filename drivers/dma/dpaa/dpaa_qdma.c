@@ -708,8 +708,6 @@ drain_again:
 		check_num = 0;
 	}
 	goto overflow_check;
-
-	return 0;
 }
 
 static int

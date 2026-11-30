@@ -723,7 +723,6 @@ mlx5_flow_hw_action_flags_get(const struct rte_flow_action actions[],
 			default:
 				goto error;
 			}
-			break;
 		case RTE_FLOW_ACTION_TYPE_DROP:
 			action_flags |= MLX5_FLOW_ACTION_DROP;
 			break;

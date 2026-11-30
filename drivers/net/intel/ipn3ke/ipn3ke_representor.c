@@ -672,7 +672,6 @@ uint32_t addr_hi, struct ipn3ke_hw *hw, uint16_t port_id)
 	statistics = statistics << IPN3KE_REGISTER_WIDTH;
 	statistics += statistics_lo;
 	return statistics;
-
 }
 
 static int
@@ -2587,8 +2586,6 @@ ipn3ke_rpst_scan_handle_request(__rte_unused void *param)
 		if (num == 0 || num == 0xffffff)
 			return 0;
 	}
-
-	return 0;
 }
 
 static int

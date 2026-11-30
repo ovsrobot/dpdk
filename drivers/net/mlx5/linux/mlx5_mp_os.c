@@ -59,7 +59,6 @@ mlx5_mp_os_handle_port_agnostic(const struct rte_mp_msg *mp_msg,
 	default:
 		return 1;
 	}
-	return -1;
 }
 
 int

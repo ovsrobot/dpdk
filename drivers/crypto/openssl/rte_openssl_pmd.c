@@ -670,7 +670,6 @@ openssl_set_session_auth_parameters(struct openssl_session *sess,
 						xform->auth.digest_length,
 						xform->auth.key.data,
 						&sess->cipher.ctx);
-		break;
 
 	case RTE_CRYPTO_AUTH_MD5:
 	case RTE_CRYPTO_AUTH_SHA1:
