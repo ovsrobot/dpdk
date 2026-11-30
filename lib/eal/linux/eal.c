@@ -649,6 +649,7 @@ rte_eal_init(int argc, char **argv)
 
 	if (rte_config_init() < 0) {
 		rte_eal_init_alert("Cannot init config");
+		rte_errno = EAGAIN;
 		goto err_out;
 	}
 
