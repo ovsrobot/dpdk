@@ -235,7 +235,7 @@ bucket_dequeue_buckets(struct bucket_data *bd, void **obj_table,
 						  bd->obj_per_bucket);
 	}
 	while (n_buckets-- > 0) {
-		struct bucket_header *hdr;
+		struct bucket_header *hdr = NULL;
 
 		if (unlikely(rte_ring_dequeue(bd->shared_bucket_ring,
 					      (void **)&hdr) != 0)) {
@@ -265,7 +265,7 @@ bucket_adopt_orphans(struct bucket_data *bd)
 		bd->adoption_buffer_rings[rte_lcore_id()];
 
 	if (unlikely(!rte_ring_empty(adopt_ring))) {
-		void *orphan;
+		void *orphan = NULL;
 
 		while (rte_ring_sc_dequeue(adopt_ring, &orphan) == 0) {
 			rc = bucket_enqueue_single(bd, orphan);
