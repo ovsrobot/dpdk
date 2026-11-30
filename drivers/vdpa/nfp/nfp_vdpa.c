@@ -483,7 +483,6 @@ nfp_vdpa_stop(struct nfp_vdpa_dev *device,
 			rte_vhost_set_vring_base(vid, i,
 					vdpa_hw->vring[i].last_avail_idx,
 					vdpa_hw->vring[i].last_used_idx);
-
 }
 
 static int
@@ -635,8 +634,6 @@ nfp_vdpa_notify_epoll_wait(uint32_t queue_num,
 			nfp_vdpa_notify_queue(&device->hw, qid);
 		}
 	}
-
-	return 0;
 }
 
 static uint32_t
@@ -841,8 +838,6 @@ nfp_vdpa_vring_epoll_wait(uint32_t queue_num,
 			}
 		}
 	}
-
-	return 0;
 }
 
 static uint32_t

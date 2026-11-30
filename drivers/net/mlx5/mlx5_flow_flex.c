@@ -634,7 +634,6 @@ mlx5_flex_translate_next(struct mlx5_hca_flex_attr *attr,
 		return rte_flow_error_set
 			(error, EINVAL, RTE_FLOW_ERROR_TYPE_ITEM, NULL,
 			 "unsupported next protocol field mode (OFFSET)");
-		break;
 	case FIELD_MODE_BITMASK:
 		return rte_flow_error_set
 			(error, EINVAL, RTE_FLOW_ERROR_TYPE_ITEM, NULL,

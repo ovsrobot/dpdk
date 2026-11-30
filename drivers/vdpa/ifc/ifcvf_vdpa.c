@@ -553,8 +553,6 @@ notify_relay(void *arg)
 			ifcvf_notify_queue(hw, qid);
 		}
 	}
-
-	return 0;
 }
 
 static int
@@ -998,8 +996,6 @@ vring_relay(void *arg)
 				ifcvf_notify_queue(&internal->hw, qid);
 		}
 	}
-
-	return 0;
 }
 
 static int

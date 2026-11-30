@@ -225,7 +225,6 @@ mlx5_vdpa_c_thread_handle(void *arg)
 			rte_atomic_fetch_sub_explicit(task.remaining_cnt,
 			1, rte_memory_order_relaxed);
 	}
-	return 0;
 }
 
 static void

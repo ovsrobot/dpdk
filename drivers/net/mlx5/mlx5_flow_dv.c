@@ -5015,7 +5015,6 @@ mlx5_flow_dv_convert_encap_data(const struct rte_flow_item *items, uint8_t *buf,
 						  RTE_FLOW_ERROR_TYPE_ACTION,
 						  (void *)items->type,
 						  "unsupported item type");
-			break;
 		}
 		temp_size += len;
 	}

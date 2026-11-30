@@ -600,7 +600,6 @@ ipn3ke_tm_level_capabilities_get(struct rte_eth_dev *dev,
 					RTE_TM_ERROR_TYPE_LEVEL_ID,
 					NULL,
 					rte_strerror(EINVAL));
-		break;
 	}
 
 	return 0;

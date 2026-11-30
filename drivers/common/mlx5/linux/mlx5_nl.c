@@ -2061,7 +2061,6 @@ mlx5_nl_read_events(int nlsk_fd, mlx5_nl_event_cb *cb, void *cb_arg)
 			size -= aligned_len;
 		}
 	}
-	return 0;
 }
 
 static int

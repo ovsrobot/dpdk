@@ -4448,8 +4448,6 @@ sfc_mae_rule_parse_action_count(struct sfc_adapter *sa,
 
 	return sfc_mae_counter_add(sa, &counter_tmp, counterp);
 
-	return 0;
-
 fail_populate_count:
 fail_more_than_one:
 fail_no_service_core:

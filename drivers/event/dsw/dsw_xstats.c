@@ -326,7 +326,6 @@ dsw_xstats_get(const struct rte_eventdev *dev,
 		RTE_ASSERT(false);
 		return -1;
 	}
-	return 0;
 }
 
 struct find_ctx {

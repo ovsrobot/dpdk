@@ -302,7 +302,6 @@ update_mtr_err(uint32_t act_color, struct rte_mtr_error *error, bool action)
 			str = "Green action is null";
 			goto notvalid;
 		}
-		break;
 	case RTE_COLOR_YELLOW:
 		if (action) {
 			str = "Yellow action is not valid";
@@ -311,7 +310,6 @@ update_mtr_err(uint32_t act_color, struct rte_mtr_error *error, bool action)
 			str = "Yellow action is null";
 			goto notvalid;
 		}
-		break;
 	case RTE_COLOR_RED:
 		if (action) {
 			str = "Red action is not valid";
@@ -320,7 +318,6 @@ update_mtr_err(uint32_t act_color, struct rte_mtr_error *error, bool action)
 			str = "Red action is null";
 			goto notvalid;
 		}
-		break;
 	}
 notsup:
 	return -rte_mtr_error_set(error, ENOTSUP,

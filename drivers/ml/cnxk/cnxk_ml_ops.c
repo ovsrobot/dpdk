@@ -281,8 +281,6 @@ cnxk_ml_dev_xstat_get(struct cnxk_ml_dev *cnxk_mldev, uint16_t obj_idx __rte_unu
 	default:
 		return -1;
 	}
-
-	return 0;
 }
 
 static uint64_t
@@ -485,8 +483,6 @@ cnxk_ml_dev_info_get(struct rte_ml_dev *dev, struct rte_ml_dev_info *dev_info)
 		return cn10k_ml_dev_info_get(cnxk_mldev, dev_info);
 	else
 		return mvtvm_ml_dev_info_get(cnxk_mldev, dev_info);
-
-	return 0;
 }
 
 static int
@@ -815,8 +811,6 @@ cnxk_ml_dev_dump(struct rte_ml_dev *dev, FILE *fp)
 		return cn10k_ml_dev_dump(cnxk_mldev, fp);
 	else
 		return mvtvm_ml_dev_dump(cnxk_mldev, fp);
-
-	return 0;
 }
 
 static int
@@ -1344,8 +1338,6 @@ cnxk_ml_model_start(struct rte_ml_dev *dev, uint16_t model_id)
 		return cn10k_ml_model_start(cnxk_mldev, model);
 	else
 		return tvmrt_ml_model_start(cnxk_mldev, model);
-
-	return 0;
 }
 
 int
@@ -1369,8 +1361,6 @@ cnxk_ml_model_stop(struct rte_ml_dev *dev, uint16_t model_id)
 		return cn10k_ml_model_stop(cnxk_mldev, model);
 	else
 		return tvmrt_ml_model_stop(cnxk_mldev, model);
-
-	return 0;
 }
 
 static int

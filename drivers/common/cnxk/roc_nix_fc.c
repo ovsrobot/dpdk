@@ -550,8 +550,6 @@ nix_rx_chan_multi_bpid_cfg(struct roc_nix *roc_nix, uint8_t chan, uint16_t bpid,
 	} else {
 		return roc_nix_chan_bpid_set(roc_nix, chan, bpid, 1, false);
 	}
-
-	return 0;
 }
 
 #define NIX_BPID_INVALID 0xFFFF

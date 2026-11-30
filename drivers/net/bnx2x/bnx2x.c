@@ -1397,7 +1397,6 @@ static void bnx2x_drain_tx_queues(struct bnx2x_softc *sc)
 					   "Timeout waiting for fp[%d] "
 					   "transmits to complete!", i);
 				rte_panic("tx drain failure");
-				return;
 			}
 
 			count--;
@@ -10938,7 +10937,6 @@ bnx2x_send_final_clnup(struct bnx2x_softc *sc, uint8_t clnup_func,
 		PMD_DRV_LOG(DEBUG, sc, "At timeout completion address contained %x",
 			    (REG_RD(sc, comp_addr)));
 		rte_panic("FLR cleanup failed");
-		return -1;
 	}
 
 	/* Zero completion for nxt FLR */
