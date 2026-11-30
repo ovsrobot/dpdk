@@ -193,14 +193,11 @@ rte_event_vector_adapter_create_ext(const struct rte_event_vector_adapter_conf *
 			adapter->used = true;
 			break;
 		}
-		EVVEC_LOG_DBG("adapter %u is already in use", i);
-		rte_errno = EEXIST;
-		return NULL;
 	}
 
 	if (adapter == NULL) {
 		EVVEC_LOG_DBG("no available vector adapters");
-		rte_errno = ENODEV;
+		rte_errno = ENOSPC;
 		return NULL;
 	}
 

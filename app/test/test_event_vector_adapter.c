@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <rte_common.h>
+#include <rte_errno.h>
 #include <rte_malloc.h>
 
 #include "test.h"
@@ -77,7 +78,7 @@ test_event_vector_adapter_create_multi(void)
 						[RTE_EVENT_VECTOR_ADAPTER_MAX_INSTANCE_PER_QUEUE];
 	struct rte_event_vector_adapter_conf conf;
 	struct rte_event_vector_adapter_info info;
-	int ret, i, j;
+	int ret, i, j, nb;
 
 	memset(&conf, 0, sizeof(conf));
 	memset(&info, 0, sizeof(info));
@@ -100,22 +101,30 @@ test_event_vector_adapter_create_multi(void)
 	conf.ev.event_type = RTE_EVENT_TYPE_VECTOR | RTE_EVENT_TYPE_CPU;
 	conf.ev.sched_type = RTE_SCHED_TYPE_PARALLEL;
 
+	nb = RTE_MIN(info.max_vector_adapters_per_event_queue,
+		     RTE_EVENT_VECTOR_ADAPTER_MAX_INSTANCE_PER_QUEUE);
+
 	for (i = 0; i < evdev_max_queues; i++) {
-		for (j = 0; j < info.max_vector_adapters_per_event_queue; j++) {
-			conf.ev.queue_id = j;
+		for (j = 0; j < nb; j++) {
+			conf.ev.queue_id = i;
 			adapter[i][j] = rte_event_vector_adapter_create(&conf);
 			TEST_ASSERT(adapter[i][j] != NULL, "Failed to create event vector adapter");
 		}
+		/* One more than the per queue limit must fail. */
+		if (nb == RTE_EVENT_VECTOR_ADAPTER_MAX_INSTANCE_PER_QUEUE)
+			TEST_ASSERT(rte_event_vector_adapter_create(&conf) == NULL &&
+					    rte_errno == ENOSPC,
+				    "Created more vector adapters than the queue supports");
 	}
 
 	for (i = 0; i < evdev_max_queues; i++)
-		for (j = 0; j < info.max_vector_adapters_per_event_queue; j++)
+		for (j = 0; j < nb; j++)
 			TEST_ASSERT(adapter[i][j] == rte_event_vector_adapter_lookup(
 							     adapter[i][j]->adapter_id),
 				    "Failed to lookup event vector adapter");
 
 	for (i = 0; i < evdev_max_queues; i++)
-		for (j = 0; j < info.max_vector_adapters_per_event_queue; j++)
+		for (j = 0; j < nb; j++)
 			rte_event_vector_adapter_destroy(adapter[i][j]);
 
 	rte_mempool_free(vector_mp);
