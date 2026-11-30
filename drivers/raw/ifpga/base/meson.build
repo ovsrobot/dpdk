@@ -25,3 +25,4 @@ base_sources = files(
         'opae_eth_group.c',
 )
 base_cflags += no_comma_cflag
+base_cflags += no_unreachable_cflag
