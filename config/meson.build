@@ -338,6 +338,7 @@ global_cflags = [
         '-Wsign-compare',
         '-Wstrict-prototypes',
         '-Wundef',
+        '-Wunreachable-code-aggressive',
         '-Wwrite-strings',
 
         # globally disabled warnings
@@ -372,8 +373,11 @@ if cc.has_argument('-Wno-shadow')
     no_shadow_cflag = '-Wno-shadow'
 endif
 
+# test the positive flag, GCC accepts any unknown -Wno-* option
 no_unreachable_cflag = []
-if cc.has_argument('-Wunreachable-code')
+if cc.has_argument('-Wunreachable-code-aggressive')
+    no_unreachable_cflag = '-Wno-unreachable-code-aggressive'
+elif cc.has_argument('-Wunreachable-code')
     no_unreachable_cflag = '-Wno-unreachable-code'
 endif
 
