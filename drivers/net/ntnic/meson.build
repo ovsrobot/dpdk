@@ -131,3 +131,6 @@ sources = files(
 
 # Suppress shadow warnings for this driver due to extensive variable shadowing
 cflags += no_shadow_cflag
+
+# nthw/ code has unreachable code
+cflags += no_unreachable_cflag
