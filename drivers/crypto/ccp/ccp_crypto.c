@@ -2881,7 +2881,7 @@ process_ops_to_dequeue(struct ccp_qp *qp,
 		       uint16_t nb_ops,
 		       uint16_t *total_nb_ops)
 {
-	struct ccp_batch_info *b_info;
+	struct ccp_batch_info *b_info = NULL;
 	uint32_t cur_head_offset;
 
 	if (qp->b_info != NULL) {
