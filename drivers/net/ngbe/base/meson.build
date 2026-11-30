@@ -14,3 +14,6 @@ base_sources = files(
 )
 
 cflags += no_wvla_cflag
+
+# base code has unreachable code
+base_cflags += no_unreachable_cflag
