@@ -975,7 +975,6 @@ launch_args_parse(int argc, char** argv)
 		case 'h':
 			usage(argv[0]);
 			exit(EXIT_SUCCESS);
-			break;
 		case TESTPMD_OPT_CMDLINE_FILE_NUM:
 		case TESTPMD_OPT_CMDLINE_FILE_NOECHO_NUM:
 			if (cmdline_file_count >= RTE_DIM(cmdline_files)) {
@@ -1797,7 +1796,6 @@ launch_args_parse(int argc, char** argv)
 			fprintf(stderr, "Invalid option: %s\n", argv[optind - 1]);
 			rte_exit(EXIT_FAILURE,
 				 "Command line is incomplete or incorrect\n");
-			break;
 		}
 	}
 

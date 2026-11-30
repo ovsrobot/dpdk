@@ -1258,7 +1258,6 @@ cperf_options_parse(struct cperf_options *options, int argc, char **argv)
 		case 'h':
 			usage(argv[0]);
 			exit(EXIT_SUCCESS);
-			break;
 		/* long options */
 		case 0:
 			retval = cperf_opts_parse_long(opt_idx, options);

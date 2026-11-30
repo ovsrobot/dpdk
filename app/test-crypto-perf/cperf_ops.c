@@ -122,7 +122,6 @@ cperf_set_ops_asym_ecdsa(struct rte_crypto_op **ops,
 		default:
 			rte_panic("Unsupported ECDSA operation type %d\n",
 				  options->op_type);
-			break;
 		}
 
 		asym_op->ecdsa.message.data = ecdsa_curve_data->message.data;

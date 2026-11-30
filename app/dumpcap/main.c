@@ -401,7 +401,6 @@ static void parse_opts(int argc, char **argv)
 		case 'b':
 			rte_exit(EXIT_FAILURE,
 				 "multiple files not implemented\n");
-			break;
 		case 'c':
 			stop.packets = get_uint(optarg, "packet_count", 0);
 			break;

@@ -173,7 +173,6 @@ args_parse(int argc, char **argv, char *rules_file, char *data_file,
 		default:
 			usage(argv[0]);
 			rte_exit(EXIT_FAILURE, "Invalid option: %s\n", argv[optind]);
-			break;
 		}
 	}
 
@@ -530,7 +529,6 @@ run_regex(void *args)
 			default:
 				rte_exit(EXIT_FAILURE,
 					 "Invalid match mode value\n");
-				break;
 			}
 			pos += act_job_len;
 			actual_jobs++;

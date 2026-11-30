@@ -3759,8 +3759,6 @@ test_snow3g_authentication_verify(const struct snow3g_hash_test_data *tdata)
 		return 0;
 	else
 		return -1;
-
-	return 0;
 }
 
 static int
@@ -3939,8 +3937,6 @@ test_kasumi_authentication_verify(const struct kasumi_hash_test_data *tdata)
 		return 0;
 	else
 		return -1;
-
-	return 0;
 }
 
 static int
@@ -3983,7 +3979,6 @@ static int
 test_snow3g_hash_verify_test_case_1(void)
 {
 	return test_snow3g_authentication_verify(&snow3g_hash_test_case_1);
-
 }
 
 static int
@@ -6879,8 +6874,6 @@ test_zuc_authentication(const struct wireless_test_data *tdata,
 		return 0;
 	else
 		return -1;
-
-	return 0;
 }
 
 static int
@@ -20097,8 +20090,6 @@ test_NIA_helper(const void *td)
 		return 0;
 	else
 		return -1;
-
-	return 0;
 }
 
 static int

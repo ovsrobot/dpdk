@@ -214,7 +214,6 @@ process_hugefiles(const char *prefix, enum hugepage_action action)
 					result = 1;
 					goto end;
 				}
-				break;
 			case HUGEPAGE_DELETE:
 				{
 					char file_path[PATH_MAX];
