@@ -437,11 +437,9 @@ main(int argc, char **argv)
 
 		err = rte_eal_remote_launch(fdata->cap.worker,
 				&worker_data[worker_idx], lcore_id);
-		if (err) {
+		if (err)
 			rte_panic("Failed to launch worker on core %d\n",
 					lcore_id);
-			continue;
-		}
 		if (fdata->worker_core[lcore_id])
 			worker_idx++;
 	}
