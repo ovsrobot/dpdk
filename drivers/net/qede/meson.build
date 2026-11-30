@@ -19,9 +19,9 @@ sources = files(
         'qede_sriov.c',
 )
 
+# warnings in the base code imported from the vendor
 if cc.has_argument('-Wno-format-nonliteral')
     cflags += '-Wno-format-nonliteral'
 endif
 
-# Suppress shadow warnings for this driver
 cflags += no_shadow_cflag
