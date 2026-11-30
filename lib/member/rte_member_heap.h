@@ -253,7 +253,7 @@ rte_member_minheap_insert_node(struct minheap *hp, const void *key,
 			       struct rte_ring *free_key_slot)
 {
 	struct node nd;
-	uint32_t slot_id;
+	uint32_t slot_id = 0;
 
 	if (rte_ring_sc_dequeue_elem(free_key_slot, &slot_id, sizeof(uint32_t)) != 0) {
 		MEMBER_LOG(ERR, "Minheap get empty keyslot failed");
