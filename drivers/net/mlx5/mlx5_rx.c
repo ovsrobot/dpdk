@@ -94,9 +94,7 @@ rx_queue_count(struct mlx5_rxq_data *rxq)
 		cq_ci = rxq->cq_ci;
 	}
 	cqe = &(*rxq->cqes)[cq_ci & cqe_cnt];
-	while ((rxq->cqe_comp_layout ?
-		check_cqe_iteration(cqe, rxq->cqe_n, cq_ci) :
-		check_cqe(cqe, cqe_n, cq_ci)) != MLX5_CQE_STATUS_HW_OWN) {
+	while (mlx5_rxq_check_cqe(rxq, cqe, cqe_n, cq_ci) != MLX5_CQE_STATUS_HW_OWN) {
 		int8_t op_own;
 		unsigned int n;
 
@@ -797,9 +795,7 @@ mlx5_rx_poll_len(struct mlx5_rxq_data *rxq, volatile struct mlx5_cqe *cqe,
 			int8_t op_own;
 			uint32_t cq_ci;
 
-			ret = (rxq->cqe_comp_layout) ?
-				check_cqe_iteration(cqe, rxq->cqe_n, rxq->cq_ci) :
-				check_cqe(cqe, cqe_n, rxq->cq_ci);
+			ret = mlx5_rxq_check_cqe(rxq, cqe, cqe_n, rxq->cq_ci);
 			if (unlikely(ret != MLX5_CQE_STATUS_SW_OWN)) {
 				if (unlikely(ret == MLX5_CQE_STATUS_ERR ||
 					     rxq->err_state)) {

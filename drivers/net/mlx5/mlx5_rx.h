@@ -347,6 +347,32 @@ void mlx5_rxq_sync_cq(struct mlx5_rxq_data *rxq);
 static int mlx5_rxq_mprq_enabled(struct mlx5_rxq_data *rxq);
 
 /**
+ * Check whether Rx CQE is valid, with the check matching the CQE compression
+ * layout of the queue: validity iteration count in the enhanced layout,
+ * owner bit otherwise.
+ *
+ * @param rxq
+ *   Pointer to Rx queue structure.
+ * @param cqe
+ *   Pointer to CQE.
+ * @param cqes_n
+ *   Size of completion queue.
+ * @param ci
+ *   Consumer index.
+ *
+ * @return
+ *   The CQE status.
+ */
+static inline enum mlx5_cqe_status
+mlx5_rxq_check_cqe(struct mlx5_rxq_data *rxq, volatile struct mlx5_cqe *cqe,
+		   const uint16_t cqes_n, const uint32_t ci)
+{
+	return rxq->cqe_comp_layout ?
+	       check_cqe_iteration(cqe, rxq->cqe_n, ci) :
+	       check_cqe(cqe, cqes_n, ci);
+}
+
+/**
  * Query LKey for an address on Rx. No need to flush local caches
  * as the Rx mempool database entries are valid for the lifetime of the queue.
  *
