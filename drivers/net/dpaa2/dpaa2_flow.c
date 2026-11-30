@@ -5398,7 +5398,6 @@ dpaa2_flow_destroy(struct rte_eth_dev *dev, struct rte_flow *_flow,
 				DPAA2_PMD_ERR("Remove FS QoS entry failed");
 				dpaa2_flow_qos_entry_log("Delete failed", flow,
 							 -1);
-				abort();
 				goto error;
 			}
 		}
