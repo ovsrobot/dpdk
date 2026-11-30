@@ -359,7 +359,7 @@ thread_main(void *arg __rte_unused)
 	t = &threads[thread_id];
 
 	/* Dispatch loop. */
-	for ( ; ; ) {
+	while (!force_quit) {
 		uint32_t i;
 
 		/* Pipelines. */

@@ -5,9 +5,15 @@
 #ifndef _INCLUDE_THREAD_H_
 #define _INCLUDE_THREAD_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <rte_swx_pipeline.h>
+
+/**
+ * Set by the signal handler to stop the control and data plane threads.
+ */
+extern volatile bool force_quit;
 
 /**
  * Control plane (CP) thread.

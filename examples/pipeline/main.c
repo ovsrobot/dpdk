@@ -2,6 +2,8 @@
  * Copyright(c) 2020 Intel Corporation
  */
 
+#include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,6 +133,15 @@ parse_args(int argc, char **argv)
 	return 0;
 }
 
+volatile bool force_quit;
+
+static void
+signal_handler(int signum)
+{
+	if (signum == SIGINT || signum == SIGTERM)
+		force_quit = true;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -148,6 +159,9 @@ main(int argc, char **argv)
 		printf("Error: EAL initialization failed (%d)\n", status);
 		return status;
 	};
+
+	signal(SIGINT, signal_handler);
+	signal(SIGTERM, signal_handler);
 
 	/* Thread */
 	status = thread_init();
@@ -178,12 +192,17 @@ main(int argc, char **argv)
 	};
 
 	/* Dispatch loop */
-	for ( ; ; ) {
+	while (!force_quit) {
 		conn_poll_for_conn(conn);
 
 		conn_poll_for_msg(conn);
 	}
 
+	/* wait for the data plane threads to stop running the pipelines */
+	rte_eal_mp_wait_lcore();
+
 	/* clean up the EAL */
 	rte_eal_cleanup();
+
+	return 0;
 }
