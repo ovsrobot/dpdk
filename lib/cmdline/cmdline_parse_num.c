@@ -285,7 +285,6 @@ cmdline_parse_num(cmdline_parse_token_hdr_t *tk, const char *srcbuf, void *res,
 		} else {
 			return -1;
 		}
-		break;
 
 	case DEC_NEG_OK:
 		if (nd.type == RTE_INT8 &&
@@ -307,7 +306,6 @@ cmdline_parse_num(cmdline_parse_token_hdr_t *tk, const char *srcbuf, void *res,
 		} else {
 			return -1;
 		}
-		break;
 	default:
 		debug_printf("error\n");
 		return -1;
