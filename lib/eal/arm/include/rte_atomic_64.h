@@ -34,6 +34,18 @@ rte_atomic_thread_fence(rte_memory_order memorder)
 
 /*------------------------ 128 bit atomic operations -------------------------*/
 
+#if defined(RTE_CC_CLANG) || (defined(RTE_CC_GCC) && GCC_VERSION >= 100100)
+#define __RTE_ARM64_HAS_OUTLINE_ATOMICS
+__extension__ extern __int128 __aarch64_cas16_relax(__int128, __int128,
+		__int128 *);
+__extension__ extern __int128 __aarch64_cas16_acq(__int128, __int128,
+		__int128 *);
+__extension__ extern __int128 __aarch64_cas16_rel(__int128, __int128,
+		__int128 *);
+__extension__ extern __int128 __aarch64_cas16_acq_rel(__int128, __int128,
+		__int128 *);
+#endif
+
 #if defined(__ARM_FEATURE_ATOMICS) || defined(RTE_ARM_FEATURE_ATOMICS)
 
 #if defined(RTE_CC_CLANG)
@@ -115,6 +127,21 @@ rte_atomic128_cmp_exchange(rte_int128_t *dst, rte_int128_t *exp,
 	else
 		__cas_128_acq_rel(dst, exp, desired);
 	old = *exp;
+#elif defined(__RTE_ARM64_HAS_OUTLINE_ATOMICS)
+	if (success == rte_memory_order_relaxed)
+		old.int128 = __aarch64_cas16_relax(expected.int128, desired.int128,
+				&dst->int128);
+	else if (success == rte_memory_order_acquire)
+		old.int128 = __aarch64_cas16_acq(expected.int128, desired.int128,
+				&dst->int128);
+	else if (success == rte_memory_order_release)
+		old.int128 = __aarch64_cas16_rel(expected.int128, desired.int128,
+				&dst->int128);
+	else
+		old.int128 = __aarch64_cas16_acq_rel(expected.int128, desired.int128,
+				&dst->int128);
+
+	*exp = old;
 #else
 #define __HAS_ACQ(mo) ((mo) != rte_memory_order_relaxed && (mo) != rte_memory_order_release)
 #define __HAS_RLS(mo) ((mo) == rte_memory_order_release || (mo) == rte_memory_order_acq_rel || \
@@ -187,6 +214,8 @@ rte_atomic128_cmp_exchange(rte_int128_t *dst, rte_int128_t *exp,
 
 	return (old.int128 == expected.int128);
 }
+
+#undef __RTE_ARM64_HAS_OUTLINE_ATOMICS
 
 #ifdef __cplusplus
 }
