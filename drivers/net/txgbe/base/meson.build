@@ -15,3 +15,6 @@ base_sources = files(
         'txgbe_e56.c',
         'txgbe_e56_bp.c',
 )
+
+# base code has unreachable code
+base_cflags += no_unreachable_cflag

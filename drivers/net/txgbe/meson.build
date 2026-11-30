@@ -23,6 +23,7 @@ sources = files(
 
 deps += ['hash', 'security']
 
+# warnings in the base code imported from the vendor
 cflags += no_wvla_cflag
 cflags += no_shadow_cflag
 
