@@ -2,6 +2,8 @@
  * Copyright(c) 2010-2014 Intel Corporation
  */
 
+#include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -56,7 +58,16 @@ timer1_cb(__rte_unused struct rte_timer *tim,
 }
 /* >8 End of timer1 callback. */
 
-static __rte_noreturn int
+static volatile bool force_quit;
+
+static void
+signal_handler(int signum)
+{
+	if (signum == SIGINT || signum == SIGTERM)
+		force_quit = true;
+}
+
+static int
 lcore_mainloop(__rte_unused void *arg)
 {
 	uint64_t prev_tsc = 0, cur_tsc, diff_tsc;
@@ -66,7 +77,7 @@ lcore_mainloop(__rte_unused void *arg)
 	printf("Starting mainloop on core %u\n", lcore_id);
 
 	/* Main loop. 8< */
-	while (1) {
+	while (!force_quit) {
 		/*
 		 * Call the timer handler on each core: as we don't need a
 		 * very precise timer, so only call rte_timer_manage()
@@ -81,6 +92,8 @@ lcore_mainloop(__rte_unused void *arg)
 		}
 	}
 	/* >8 End of main loop. */
+
+	return 0;
 }
 
 int
@@ -94,6 +107,9 @@ main(int argc, char **argv)
 	ret = rte_eal_init(argc, argv);
 	if (ret < 0)
 		rte_panic("Cannot init EAL\n");
+
+	signal(SIGINT, signal_handler);
+	signal(SIGTERM, signal_handler);
 
 	/* init RTE timer library */
 	rte_timer_subsystem_init();
@@ -125,6 +141,9 @@ main(int argc, char **argv)
 	/* call it on main lcore too */
 	(void) lcore_mainloop(NULL);
 	/* >8 End of call lcore_mainloop() on every worker lcore. */
+
+	/* wait for the workers to stop polling the timers */
+	rte_eal_mp_wait_lcore();
 
 	/* clean up the EAL */
 	rte_eal_cleanup();
