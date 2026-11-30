@@ -98,9 +98,12 @@ __rte_ring_enqueue_elems_128(void *ring_table, const void *obj_table,
 	const rte_int128_t *obj = (const rte_int128_t *)obj_table;
 
 	if (likely(idx + n <= size)) {
-		for (i = 0; i < (n & ~0x1); i += 2, idx += 2)
+		for (i = 0; i < (n & ~0x1); i += 2, idx += 2) {
 			memcpy((void *)(ring + idx),
-				(const void *)(obj + i), 32);
+				(const void *)(obj + i), 16);
+			memcpy((void *)(ring + idx + 1),
+				(const void *)(obj + i + 1), 16);
+		}
 		switch (n & 0x1) {
 		case 1:
 			memcpy((void *)(ring + idx),
