@@ -80,6 +80,7 @@ else
             '-Wno-unused-variable',
             '-Wno-empty-body',
             '-Wno-unused-but-set-variable',
+            '-Wno-unreachable-code',
     ]
 endif
 
