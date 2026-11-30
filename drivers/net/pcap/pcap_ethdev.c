@@ -277,7 +277,7 @@ eth_pcap_rx_infinite(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 		return 0;
 
 	for (i = 0; i < nb_pkts; i++) {
-		struct rte_mbuf *pcap_buf;
+		struct rte_mbuf *pcap_buf = NULL;
 		int err = rte_ring_dequeue(pcap_q->pkts, (void **)&pcap_buf);
 		if (err)
 			return i;
@@ -1135,7 +1135,7 @@ eth_stats_reset(struct rte_eth_dev *dev)
 static inline void
 infinite_rx_ring_free(struct rte_ring *pkts)
 {
-	struct rte_mbuf *bufs;
+	struct rte_mbuf *bufs = NULL;
 
 	while (!rte_ring_dequeue(pkts, (void **)&bufs))
 		rte_pktmbuf_free(bufs);
