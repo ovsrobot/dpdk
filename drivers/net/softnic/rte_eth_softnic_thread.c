@@ -259,7 +259,7 @@ thread_msg_send_recv(struct pmd_internals *softnic,
 	struct softnic_thread *t = &softnic->thread[thread_id];
 	struct rte_ring *msgq_req = t->msgq_req;
 	struct rte_ring *msgq_rsp = t->msgq_rsp;
-	struct thread_msg_rsp *rsp;
+	struct thread_msg_rsp *rsp = NULL;
 	int status;
 
 	/* send */
@@ -425,7 +425,7 @@ softnic_thread_pipeline_disable(struct pmd_internals *softnic,
 static inline struct thread_msg_req *
 thread_msg_recv(struct rte_ring *msgq_req)
 {
-	struct thread_msg_req *req;
+	struct thread_msg_req *req = NULL;
 
 	int status = rte_ring_sc_dequeue(msgq_req, (void **)&req);
 
