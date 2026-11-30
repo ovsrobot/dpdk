@@ -22,6 +22,9 @@ sources = files(
         'dpaa_bus_base_symbols.c',
 )
 
+# base code in base/ has unreachable code, and is not built separately
+cflags += no_unreachable_cflag
+
 if cc.has_argument('-Wno-cast-qual')
     cflags += '-Wno-cast-qual'
 endif
