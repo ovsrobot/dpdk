@@ -680,7 +680,7 @@ mlx5_crypto_gcm_build_umr(struct mlx5_crypto_qp *qp,
 	struct mlx5_klm *iklm;
 	struct mlx5_klm *klm = &qp->klm_array[idx * priv->max_klm_num];
 	uint16_t klm_size, klm_align;
-	uint32_t total_len;
+	uint32_t total_len = 0;
 
 	/* Build KLM base on the op. */
 	klm_size = mlx5_crypto_gcm_build_op_klm(qp, op, op_info, klm, &total_len);
