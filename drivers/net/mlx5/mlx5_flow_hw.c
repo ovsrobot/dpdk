@@ -13648,7 +13648,7 @@ flow_hw_get_q_aged_flows(struct rte_eth_dev *dev, uint32_t queue_id,
 	if (nb_contexts == 0)
 		return rte_ring_count(r);
 	while ((uint32_t)nb_flows < nb_contexts) {
-		uint32_t age_idx;
+		uint32_t age_idx = 0;
 
 		if (rte_ring_dequeue_elem(r, &age_idx, sizeof(uint32_t)) < 0)
 			break;
