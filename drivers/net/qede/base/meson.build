@@ -55,3 +55,6 @@ foreach flag: error_cflags
         base_cflags += flag
     endif
 endforeach
+
+# base code has unreachable code
+base_cflags += no_unreachable_cflag
