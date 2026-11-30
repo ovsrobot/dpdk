@@ -899,7 +899,7 @@ static int
 nfp_elf_read_first_symtab(struct nfp_elf *ectx)
 {
 	size_t idx;
-	uint32_t sh_type;
+	uint32_t sh_type = 0;
 	uint64_t sh_size;
 	struct nfp_elf_elf64_shdr *sec = NULL;
 
