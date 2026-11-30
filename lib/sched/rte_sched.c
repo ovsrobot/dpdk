@@ -2920,7 +2920,6 @@ grinder_handle(struct rte_sched_port *port,
 
 	default:
 		rte_panic("Algorithmic error (invalid state)\n");
-		return 0;
 	}
 }
 

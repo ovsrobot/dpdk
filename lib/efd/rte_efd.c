@@ -1286,8 +1286,6 @@ efd_lookup_internal(const struct efd_online_group_entry * const group,
 		const uint32_t hash_val_a, const uint32_t hash_val_b,
 		enum efd_lookup_internal_function lookup_fn)
 {
-	efd_value_t value = 0;
-
 	switch (lookup_fn) {
 
 #if defined(RTE_ARCH_X86)
@@ -1296,7 +1294,6 @@ efd_lookup_internal(const struct efd_online_group_entry * const group,
 					group->lookup_table,
 					hash_val_a,
 					hash_val_b);
-		break;
 #endif
 #if defined(RTE_ARCH_ARM64)
 	case EFD_LOOKUP_NEON:
@@ -1304,7 +1301,6 @@ efd_lookup_internal(const struct efd_online_group_entry * const group,
 					group->lookup_table,
 					hash_val_a,
 					hash_val_b);
-		break;
 #endif
 	case EFD_LOOKUP_SCALAR:
 	/* Fall-through */
@@ -1314,8 +1310,6 @@ efd_lookup_internal(const struct efd_online_group_entry * const group,
 					hash_val_a,
 					hash_val_b);
 	}
-
-	return value;
 }
 
 RTE_EXPORT_SYMBOL(rte_efd_lookup)

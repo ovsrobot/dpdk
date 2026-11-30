@@ -107,7 +107,6 @@ cipher_algo_transform(uint32_t virtio_cipher_algo,
 		break;
 	default:
 		return -VIRTIO_CRYPTO_BADMSG;
-		break;
 	}
 
 	return 0;
