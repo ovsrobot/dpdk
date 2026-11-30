@@ -617,7 +617,6 @@ configure_vdev(uint16_t port_id)
 		rte_exit(EXIT_FAILURE,
 			 "promiscuous mode enable failed: %s\n",
 			 rte_strerror(-ret));
-		return ret;
 	}
 
 	return 0;

@@ -464,7 +464,6 @@ args_parse(int argc, char **argv)
 			usage(argv[0]);
 			rte_exit(EXIT_FAILURE, "Invalid option: %s\n",
 					argv[opt_idx - 1]);
-			break;
 		}
 	}
 

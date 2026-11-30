@@ -152,7 +152,6 @@ profile_create(const struct rte_cryptodev_symmetric_capability *capa,
 			break;
 		default:
 			rte_panic("Wrong capability profile type: %i\n", capability_type);
-			break;
 		}
 		break;
 	case RTE_CRYPTO_SYM_XFORM_CIPHER:
@@ -171,7 +170,6 @@ profile_create(const struct rte_cryptodev_symmetric_capability *capa,
 			break;
 		default:
 			rte_panic("Wrong capability profile type: %i\n", capability_type);
-			break;
 		}
 		break;
 	case RTE_CRYPTO_SYM_XFORM_AEAD:
@@ -193,12 +191,10 @@ profile_create(const struct rte_cryptodev_symmetric_capability *capa,
 			break;
 		default:
 			rte_panic("Wrong capability profile type: %i\n", capability_type);
-			break;
 		}
 		break;
 	default:
 		rte_panic("Wrong xform profile type: %i\n", capa->xform_type);
-		break;
 	}
 
 	profile.input_buf_len = RTE_ALIGN_CEIL(input_len, profile.block_size);
@@ -254,7 +250,6 @@ sym_capability_to_idx(const struct rte_cryptodev_symmetric_capability *cap)
 		break;
 	default:
 		rte_panic("Wrong capability profile type: %i\n", cap_idx.type);
-		break;
 	}
 
 	return cap_idx;
@@ -457,7 +452,6 @@ crosscheck_init(void)
 			break;
 		default:
 			rte_panic("Wrong capability profile type: %i\n", cap->xform_type);
-			break;
 		}
 	}
 
