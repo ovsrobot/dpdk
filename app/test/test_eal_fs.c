@@ -10,11 +10,12 @@
 
 #include "eal_filesystem.h"
 
-#ifdef RTE_EXEC_ENV_WINDOWS
+/* Both need /proc/self/fd to find the name of a temporary file. */
+#if defined(RTE_EXEC_ENV_WINDOWS) || defined(RTE_EXEC_ENV_FREEBSD)
 static int
 test_eal_fs(void)
 {
-	printf("eal_fs not supported on Windows, skipping test\n");
+	printf("eal_fs not supported on this platform, skipping test\n");
 	return TEST_SKIPPED;
 }
 
@@ -30,11 +31,6 @@ test_parse_sysfs_value(void)
 	FILE *fd = NULL;
 	unsigned valid_number;
 	unsigned long retval = 0;
-
-#ifdef RTE_EXEC_ENV_FREEBSD
-	/* BSD doesn't have /proc/pid/fd */
-	return 0;
-#endif
 
 	printf("Testing function eal_parse_sysfs_value()\n");
 
@@ -183,6 +179,6 @@ test_eal_fs(void)
 	return 0;
 }
 
-#endif /* !RTE_EXEC_ENV_WINDOWS */
+#endif /* !RTE_EXEC_ENV_WINDOWS && !RTE_EXEC_ENV_FREEBSD */
 
 REGISTER_FAST_TEST(eal_fs_autotest, NOHUGE_OK, ASAN_OK, test_eal_fs);
