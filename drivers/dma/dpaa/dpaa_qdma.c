@@ -533,7 +533,7 @@ dpaa_qdma_block_dequeue(struct fsl_qdma_engine *fsl_qdma,
 	uint32_t reg;
 	int ret;
 	uint8_t *block;
-	uint16_t *dq_complete;
+	uint16_t *dq_complete = NULL;
 	struct fsl_qdma_desc *desc[FSL_QDMA_SG_MAX_ENTRY];
 
 	stat_queue = &fsl_qdma->stat_queues[block_id];
