@@ -445,7 +445,7 @@ dpaa2_node_add(struct rte_eth_dev *dev, uint32_t node_id,
 	struct dpaa2_tm_node *node, *parent = NULL;
 	int ret;
 
-	if (0/* If device is started*/)
+	if (dev->data->dev_started)
 		return -rte_tm_error_set(error, EPERM,
 					 RTE_TM_ERROR_TYPE_UNSPECIFIED,
 					 NULL, "Port is already started\n");
@@ -537,12 +537,10 @@ dpaa2_node_delete(struct rte_eth_dev *dev, uint32_t node_id,
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct dpaa2_tm_node *node;
 
-	/* XXX: update it */
-	if (0) {
+	if (dev->data->dev_started)
 		return -rte_tm_error_set(error, EPERM,
 					 RTE_TM_ERROR_TYPE_UNSPECIFIED,
 					 NULL, "Port is already started\n");
-	}
 
 	node = dpaa2_node_from_id(priv, node_id);
 	if (!node)
