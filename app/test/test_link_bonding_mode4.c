@@ -1566,7 +1566,7 @@ test_mode4_executor(int (*test_func)(void))
 	struct member_conf *port;
 	int test_result;
 	uint8_t i;
-	void *pkt;
+	void *pkt = NULL;
 
 	/* Check if environment is clean. Fail to launch a test if there was
 	 * a critical error before that prevented to reset environment. */
