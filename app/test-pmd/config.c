@@ -7301,12 +7301,12 @@ set_vf_traffic(portid_t port_id, uint8_t is_rx, uint16_t vf, uint8_t on)
 	fprintf(stderr,
 		"rte_pmd_ixgbe_set_vf_%s for port_id=%d failed diag=%d\n",
 		is_rx ? "rx" : "tx", port_id, diag);
-	return;
-#endif
+#else
 	fprintf(stderr, "VF %s setting not supported for port %d\n",
 		is_rx ? "Rx" : "Tx", port_id);
 	RTE_SET_USED(vf);
 	RTE_SET_USED(on);
+#endif
 }
 
 int
