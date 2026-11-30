@@ -1163,7 +1163,7 @@ rxa_intr_ring_del_entries(struct event_eth_rx_adapter *rx_adapter,
  * These events are picked up by rxa_intr_ring_dequeue() which is invoked from
  * the adapter service function.
  */
-static uint32_t
+static __rte_noreturn uint32_t
 rxa_intr_thread(void *arg)
 {
 	struct event_eth_rx_adapter *rx_adapter = arg;
@@ -1181,8 +1181,6 @@ rxa_intr_thread(void *arg)
 					epoll_events[i].epdata.data);
 		}
 	}
-
-	return 0;
 }
 
 /* Dequeue <port, q> from interrupt ring and enqueue received

@@ -446,7 +446,7 @@ vhost_user_connect_nonblock(char *path, int fd, struct sockaddr *un, size_t sz)
 	return 0;
 }
 
-static uint32_t
+static __rte_noreturn uint32_t
 vhost_user_client_reconnect(void *arg __rte_unused)
 {
 	int ret;
@@ -486,8 +486,6 @@ remove_fd:
 		pthread_mutex_unlock(&reconn_list.mutex);
 		sleep(1);
 	}
-
-	return 0;
 }
 
 static int
