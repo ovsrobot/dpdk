@@ -22,6 +22,9 @@ base_sources = files(
         'base/e1000_vf.c',
 )
 
+# base code has unreachable code
+base_cflags += no_unreachable_cflag
+
 sources += files(
         'e1000_logs.c',
         'e1000_osdep.c',
