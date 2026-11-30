@@ -372,6 +372,11 @@ if cc.has_argument('-Wno-shadow')
     no_shadow_cflag = '-Wno-shadow'
 endif
 
+no_unreachable_cflag = []
+if cc.has_argument('-Wunreachable-code')
+    no_unreachable_cflag = '-Wno-unreachable-code'
+endif
+
 # per-driver option to disable -Wcomma if supported by the compiler
 no_comma_cflag = []
 if cc.has_argument('-Wno-comma')
