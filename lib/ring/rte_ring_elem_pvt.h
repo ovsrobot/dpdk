@@ -47,7 +47,7 @@ __rte_ring_enqueue_elems_32(void *ring_table, const void *obj_table,
 			ring[idx++] = obj[i++]; /* fallthrough */
 		}
 	} else {
-		for (i = 0; idx < size; i++, idx++)
+		for (i = 0; idx < size && i < n; i++, idx++)
 			ring[idx] = obj[i];
 		/* Start at the beginning */
 		for (idx = 0; i < n; i++, idx++)
