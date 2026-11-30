@@ -20,6 +20,9 @@ base_sources = files(
         'base/ixgbe_x550.c',
 )
 
+# base code has unreachable code
+base_cflags += no_unreachable_cflag
+
 sources += files(
         'ixgbe_82599_bypass.c',
         'ixgbe_bypass.c',
