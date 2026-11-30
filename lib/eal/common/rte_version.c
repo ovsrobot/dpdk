@@ -36,14 +36,15 @@ rte_version(void)
 	static char version[32];
 	if (version[0] != 0)
 		return version;
-	if (strlen(RTE_VER_SUFFIX) == 0)
+
+	if (sizeof(RTE_VER_SUFFIX) == 1)	/* empty string */
 		snprintf(version, sizeof(version), "%s %d.%02d.%d",
 				RTE_VER_PREFIX,
 				RTE_VER_YEAR,
 				RTE_VER_MONTH,
 				RTE_VER_MINOR);
-		else
-			snprintf(version, sizeof(version), "%s %d.%02d.%d%s%d",
+	else
+		snprintf(version, sizeof(version), "%s %d.%02d.%d%s%d",
 				RTE_VER_PREFIX,
 				RTE_VER_YEAR,
 				RTE_VER_MONTH,
