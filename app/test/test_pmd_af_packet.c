@@ -89,6 +89,9 @@ struct tag_count {
 #define LAYOUT_NB_FRAMES (3 * LAYOUT_FRAMECNT)
 #define LAYOUT_FRAME_LEN 1400
 
+/* TX ring size for the txpollnotrdy test */
+#define TXPOLL_FRAMECNT 16
+
 static struct rte_mempool *mp;
 static uint16_t port_id = RTE_MAX_ETHPORTS;
 static int tap_fd = -1;
@@ -1917,6 +1920,109 @@ out:
 	return ret;
 }
 
+/*
+ * Test: txpollnotrdy only accepts 0 or 1
+ */
+static int
+test_af_packet_invalid_txpollnotrdy(void)
+{
+	static const char * const bad[] = { "2", "-1", "abc", "" };
+	char devargs[256];
+	unsigned int i;
+	int ret;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+
+	for (i = 0; i < RTE_DIM(bad); i++) {
+		snprintf(devargs, sizeof(devargs), "iface=%s,txpollnotrdy=%s",
+			 TAP_DEV_NAME, bad[i]);
+		ret = rte_vdev_init("net_af_packet_txpoll_bad", devargs);
+		if (ret == 0)
+			rte_vdev_uninit("net_af_packet_txpoll_bad");
+		TEST_ASSERT(ret != 0, "Expected failure with txpollnotrdy=%s", bad[i]);
+	}
+
+	return TEST_SUCCESS;
+}
+
+/* Helper: Set or clear IFF_UP on the TAP interface. */
+static int
+set_tap_link(bool up)
+{
+	struct ifreq ifr;
+	int sock, ret = -1;
+
+	sock = socket(AF_INET, SOCK_DGRAM, 0);
+	if (sock < 0)
+		return -1;
+	memset(&ifr, 0, sizeof(ifr));
+	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", TAP_DEV_NAME);
+	if (ioctl(sock, SIOCGIFFLAGS, &ifr) == 0) {
+		if (up)
+			ifr.ifr_flags |= IFF_UP;
+		else
+			ifr.ifr_flags &= ~IFF_UP;
+		ret = ioctl(sock, SIOCSIFFLAGS, &ifr);
+	}
+	close(sock);
+	return ret;
+}
+
+/*
+ * Test: With txpollnotrdy=0, TX returns instead of blocking when the ring
+ * is full. With the link down the kernel leaves frames in SEND_REQUEST, so
+ * the ring fills after framecnt frames.
+ */
+static int
+test_af_packet_txpollnotrdy_nonblocking(void)
+{
+	const char *name = "net_af_packet_txpoll";
+	struct rte_mbuf *bufs[2 * TXPOLL_FRAMECNT];
+	char devargs[256];
+	uint64_t start, elapsed_ms;
+	uint16_t pid, nb_tx, nb_tx2;
+	int ret;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+
+	snprintf(devargs, sizeof(devargs),
+		 "iface=%s,blocksz=4096,framesz=2048,framecnt=%d,txpollnotrdy=0",
+		 TAP_DEV_NAME, TXPOLL_FRAMECNT);
+	ret = create_test_port(name, devargs, 0, &pid);
+	TEST_ASSERT(ret == 0, "Failed to create port");
+
+	ret = TEST_FAILED;
+	if (set_tap_link(false) != 0) {
+		printf("Could not take %s down\n", TAP_DEV_NAME);
+		goto out;
+	}
+
+	start = rte_get_timer_cycles();
+	if (alloc_tx_mbufs(bufs, RTE_DIM(bufs)) == 0)
+		goto out;
+	nb_tx = do_tx_burst(pid, 0, bufs, RTE_DIM(bufs));
+	if (alloc_tx_mbufs(bufs, RTE_DIM(bufs)) == 0)
+		goto out;
+	nb_tx2 = do_tx_burst(pid, 0, bufs, RTE_DIM(bufs));
+	elapsed_ms = (rte_get_timer_cycles() - start) * MS_PER_S / rte_get_timer_hz();
+
+	printf("Link down: TX %u then %u of %zu in %" PRIu64 " ms\n",
+	       nb_tx, nb_tx2, RTE_DIM(bufs), elapsed_ms);
+	if (nb_tx > TXPOLL_FRAMECNT || nb_tx2 != 0 || elapsed_ms > 1000)
+		goto out;
+	ret = TEST_SUCCESS;
+out:
+	set_tap_link(true);
+	destroy_test_port(name, pid);
+	return ret;
+}
+
 static struct unit_test_suite af_packet_test_suite = {
 	.suite_name = "AF_PACKET PMD Unit Test Suite",
 	.setup = test_af_packet_setup,
@@ -1944,6 +2050,8 @@ static struct unit_test_suite af_packet_test_suite = {
 		TEST_CASE(test_af_packet_frame_max_size),
 		TEST_CASE(test_af_packet_tx_vlan_oversize),
 		TEST_CASE(test_af_packet_tx_mbuf_accounting),
+		TEST_CASE(test_af_packet_invalid_txpollnotrdy),
+		TEST_CASE(test_af_packet_txpollnotrdy_nonblocking),
 		TEST_CASE(test_af_packet_qdisc_bypass),
 		TEST_CASE(test_af_packet_multi_queue),
 		TEST_CASE(test_af_packet_fanout_modes),
