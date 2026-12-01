@@ -194,35 +194,27 @@ run_thash_test(unsigned int tuple_len)
 		(double)(tsc_diff) / (double)(ITERATIONS * BATCH_SZ), len);
 }
 
-/*
- * The GFNI implementation is only used when 512-bit SIMD is permitted, which
- * is not the default on x86, so opt in to it where the CPU can support it.
- */
-static void
-enable_gfni_simd_bitwidth(void)
+static bool
+cpu_has_avx2_gfni(void)
 {
 #ifdef RTE_ARCH_X86
-	const uint16_t cur = rte_vect_get_max_simd_bitwidth();
+	return rte_cpu_get_flag_enabled(RTE_CPUFLAG_GFNI) > 0 &&
+		rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX2) > 0;
+#else
+	return false;
+#endif
+}
 
-	if (cur >= RTE_VECT_SIMD_512)
-		return;
-
-	if (!rte_cpu_get_flag_enabled(RTE_CPUFLAG_GFNI) ||
-			!rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512VBMI) ||
-			!rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512DQ) ||
-			!rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512VL))
-		return;
-
-	const int ret = rte_vect_set_max_simd_bitwidth(RTE_VECT_SIMD_512);
-	if (ret != 0) {
-		printf("WARNING: CPU supports GFNI, but max SIMD bitwidth is pinned at %u, "
-			"so GFNI is not benchmarked\n",
-			cur);
-		return;
-	}
-
-	printf("WARNING: CPU supports GFNI, raising max SIMD bitwidth from %u to %u to benchmark it\n",
-		cur, RTE_VECT_SIMD_512);
+static bool
+cpu_has_avx512_gfni(void)
+{
+#ifdef RTE_ARCH_X86
+	return rte_cpu_get_flag_enabled(RTE_CPUFLAG_GFNI) > 0 &&
+		rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512VBMI) > 0 &&
+		rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512DQ) > 0 &&
+		rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512VL) > 0;
+#else
+	return false;
 #endif
 }
 
@@ -230,38 +222,64 @@ static int
 test_thash_perf(void)
 {
 	const uint16_t original_bitwidth = rte_vect_get_max_simd_bitwidth();
-	const bool scalar_selected =
-		rte_vect_set_max_simd_bitwidth(RTE_VECT_SIMD_DISABLED) == 0;
-	struct rte_thash_rss_ctx *scalar = rte_thash_rss_ctx_create(default_rss_key,
-			sizeof(default_rss_key), 0);
-	struct rte_thash_rss_ctx *simd = NULL;
-	int ret;
+	struct rte_thash_rss_ctx *contexts[3] = { NULL };
+	const char *labels[3] = {
+		"SIMD disabled", "256-bit SIMD limit", "512-bit SIMD limit"
+	};
+	const bool has_avx2_gfni = cpu_has_avx2_gfni();
+	const bool has_avx512_gfni = cpu_has_avx512_gfni();
+	const uint16_t max_bitwidth = has_avx512_gfni ? RTE_VECT_SIMD_512 :
+		has_avx2_gfni ? RTE_VECT_SIMD_256 : RTE_VECT_SIMD_DISABLED;
+	const int bitwidth_set_ret = rte_vect_set_max_simd_bitwidth(max_bitwidth);
+	int ret = -1;
 
-	if (scalar_selected)
-		rte_vect_set_max_simd_bitwidth(original_bitwidth);
-	if (scalar == NULL)
-		return -1;
-
-	enable_gfni_simd_bitwidth();
-	if (scalar_selected && rte_vect_get_max_simd_bitwidth() >= RTE_VECT_SIMD_512) {
-		simd = rte_thash_rss_ctx_create(default_rss_key, sizeof(default_rss_key), 0);
-		if (simd == NULL) {
-			rte_thash_rss_ctx_free(scalar);
-			return -1;
-		}
-	}
+	if (bitwidth_set_ret == 0 && max_bitwidth > original_bitwidth)
+		printf("WARNING: CPU supports GFNI, raising max SIMD bitwidth from %u to %u\n",
+				 original_bitwidth, max_bitwidth);
 
 	run_thash_test(IPV4_2_TUPLE_LEN);
 	run_thash_test(IPV4_4_TUPLE_LEN);
 	run_thash_test(IPV6_2_TUPLE_LEN);
 	run_thash_test(IPV6_4_TUPLE_LEN);
 
-	ret = run_rss_packet_perf(scalar, scalar_selected ? "scalar" : "configured SIMD");
-	if (ret == 0 && simd != NULL)
-		ret = run_rss_packet_perf(simd, "512-bit limit");
-	rte_thash_rss_ctx_free(scalar);
-	rte_thash_rss_ctx_free(simd);
+	/* we need to set the max SIMD bitwidth in order to create different contexts for testing */
+	if (bitwidth_set_ret != 0) {
+		printf("Skipping RSS packet hash perf test: max SIMD bitwidth is forced/locked\n");
+		return TEST_SKIPPED;
+	}
 
+	if (has_avx512_gfni) {
+		contexts[2] = rte_thash_rss_ctx_create(default_rss_key,
+				sizeof(default_rss_key), 0);
+		if (contexts[2] == NULL)
+			goto out;
+	}
+	if (has_avx2_gfni) {
+		if (rte_vect_set_max_simd_bitwidth(RTE_VECT_SIMD_256) != 0)
+			goto out;
+		contexts[1] = rte_thash_rss_ctx_create(default_rss_key,
+				sizeof(default_rss_key), 0);
+		if (contexts[1] == NULL)
+			goto out;
+	}
+	if (rte_vect_set_max_simd_bitwidth(RTE_VECT_SIMD_DISABLED) != 0)
+		goto out;
+	contexts[0] = rte_thash_rss_ctx_create(default_rss_key,
+			sizeof(default_rss_key), 0);
+	if (contexts[0] == NULL)
+		goto out;
+	rte_vect_set_max_simd_bitwidth(original_bitwidth);
+
+	ret = 0;
+	for (unsigned int i = 0; i < RTE_DIM(contexts) && ret == 0; i++) {
+		if (contexts[i] != NULL)
+			ret = run_rss_packet_perf(contexts[i], labels[i]);
+	}
+
+out:
+	rte_vect_set_max_simd_bitwidth(original_bitwidth);
+	for (unsigned int i = 0; i < RTE_DIM(contexts); i++)
+		rte_thash_rss_ctx_free(contexts[i]);
 	return ret;
 }
 

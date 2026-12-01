@@ -60,6 +60,26 @@ thash_gfni_avx512_36B_split(const struct rte_thash_rss_ctx *ctx, const uint8_t *
 		const uint8_t *ports);
 
 uint32_t
+thash_gfni_avx2_8B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple);
+
+uint32_t
+thash_gfni_avx2_12B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple);
+
+uint32_t
+thash_gfni_avx2_32B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple);
+
+uint32_t
+thash_gfni_avx2_36B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple);
+
+uint32_t
+thash_gfni_avx2_12B_split(const struct rte_thash_rss_ctx *ctx, const uint8_t *addresses,
+		const uint8_t *ports);
+
+uint32_t
+thash_gfni_avx2_36B_split(const struct rte_thash_rss_ctx *ctx, const uint8_t *addresses,
+		const uint8_t *ports);
+
+uint32_t
 thash_scalar_8B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple);
 
 uint32_t
@@ -81,5 +101,8 @@ thash_scalar_36B_split(const struct rte_thash_rss_ctx *ctx, const uint8_t *addre
 
 bool
 thash_gfni_avx512_usable(void);
+
+bool
+thash_gfni_avx2_usable(void);
 
 #endif /* THASH_PRIVATE_H */

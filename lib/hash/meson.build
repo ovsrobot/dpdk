@@ -32,6 +32,15 @@ deps += ['net']
 deps += ['ring']
 deps += ['rcu']
 
+if dpdk_conf.has('RTE_ARCH_X86')
+        thash_gfni_avx2_cflags = ['-mgfni']
+        if cc.has_multi_arguments(thash_gfni_avx2_cflags)
+                sources_avx2 += files('thash_gfni_avx2.c')
+                cflags_avx2 += thash_gfni_avx2_cflags
+                cflags += '-DCC_THASH_GFNI_AVX2_SUPPORT'
+        endif
+endif
+
 if dpdk_conf.has('RTE_ARCH_X86') and cc_has_avx512
         thash_gfni_cflags = ['-mgfni', '-mavx512vbmi']
         if cc.has_multi_arguments(thash_gfni_cflags)

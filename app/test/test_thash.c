@@ -503,7 +503,11 @@ static int
 test_rss_packet_hashes(void)
 {
 	const uint16_t original_bitwidth = rte_vect_get_max_simd_bitwidth();
-	const uint16_t bitwidths[] = { RTE_VECT_SIMD_DISABLED, RTE_VECT_SIMD_512 };
+	const uint16_t bitwidths[] = {
+		RTE_VECT_SIMD_DISABLED,
+		RTE_VECT_SIMD_256,
+		RTE_VECT_SIMD_512,
+	};
 	bool bitwidth_changed = false;
 	int ret = TEST_SUCCESS;
 

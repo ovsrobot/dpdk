@@ -84,6 +84,17 @@ static const struct thash_rss_ops scalar_ops = {
 	.hash_36_split = thash_scalar_36B_split,
 };
 
+#ifdef CC_THASH_GFNI_AVX2_SUPPORT
+static const struct thash_rss_ops gfni_avx2_ops = {
+	.hash_8 = thash_gfni_avx2_8B,
+	.hash_12 = thash_gfni_avx2_12B,
+	.hash_32 = thash_gfni_avx2_32B,
+	.hash_36 = thash_gfni_avx2_36B,
+	.hash_12_split = thash_gfni_avx2_12B_split,
+	.hash_36_split = thash_gfni_avx2_36B_split,
+};
+#endif
+
 #ifdef CC_THASH_GFNI_AVX512_SUPPORT
 static const struct thash_rss_ops gfni_avx512_ops = {
 	.hash_8 = thash_gfni_avx512_8B,
@@ -113,6 +124,14 @@ rte_thash_rss_ctx_create(const uint8_t *key, uint32_t key_len, uint64_t flags)
 #ifdef CC_THASH_GFNI_AVX512_SUPPORT
 	if (thash_gfni_avx512_usable()) {
 		ctx->ops = &gfni_avx512_ops;
+		rte_thash_complete_matrix(ctx->data.matrices, key, THASH_RSS_KEY_LEN);
+		return ctx;
+	}
+#endif
+
+#ifdef CC_THASH_GFNI_AVX2_SUPPORT
+	if (thash_gfni_avx2_usable()) {
+		ctx->ops = &gfni_avx2_ops;
 		rte_thash_complete_matrix(ctx->data.matrices, key, THASH_RSS_KEY_LEN);
 		return ctx;
 	}

@@ -120,6 +120,7 @@ foreach l:libraries
     sources = []
     sources_avx2 = []
     sources_avx512 = []
+    cflags_avx2 = [] # extra cflags for the avx2 code, e.g. extra avx2 feature flags
     cflags_avx512 = [] # extra cflags for the avx512 code, e.g. extra avx512 feature flags
     headers = []
     indirect_headers = [] # public headers not directly included by apps
@@ -249,7 +250,7 @@ foreach l:libraries
                     sources_avx2,
                     dependencies: static_deps,
                     include_directories: includes,
-                    c_args: [cflags, cc_avx2_flags])
+                    c_args: [cflags, cflags_avx2, cc_avx2_flags])
             objs += avx2_lib.extract_objects(sources_avx2)
         endif
         if sources_avx512.length() > 0 and cc_has_avx512
