@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#if defined(__GFNI__) && defined(__AVX512F__)
+#if defined(__GFNI__) && defined(__AVX512VBMI__) && defined(__AVX512DQ__) && defined(__AVX512VL__)
 #define RTE_THASH_GFNI_DEFINED
 
 #define RTE_THASH_FIRST_ITER_MSK	0x0f0f0f0f0f0e0c08
@@ -217,7 +217,7 @@ rte_thash_gfni_bulk(const uint64_t *mtrx, int len, uint8_t *tuple[],
 	}
 }
 
-#endif /* __GFNI__ && __AVX512F__ */
+#endif /* GFNI and AVX512 support */
 
 #ifdef __cplusplus
 }
