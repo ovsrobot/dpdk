@@ -151,14 +151,21 @@ extern "C" {
 
 /**
  * Integer types with no alignment requirement.
+ *
+ * may_alias - Prevents strict-aliasing optimization bugs where
+ *             compilers may incorrectly elide memory operations
+ *             when casting between pointer types.
  */
 #ifdef RTE_TOOLCHAIN_MSVC
 typedef __unaligned uint64_t unaligned_uint64_t;
 typedef __unaligned uint32_t unaligned_uint32_t;
 typedef __unaligned uint16_t unaligned_uint16_t;
 #else
+__attribute__((__may_alias__))
 typedef uint64_t unaligned_uint64_t __rte_aligned(1);
+__attribute__((__may_alias__))
 typedef uint32_t unaligned_uint32_t __rte_aligned(1);
+__attribute__((__may_alias__))
 typedef uint16_t unaligned_uint16_t __rte_aligned(1);
 #endif
 
