@@ -592,6 +592,13 @@ count_empty_levels(const struct rte_rib6_node *node)
 	parent = rte_rib6_get_parent(node);
 	if (parent != NULL) {
 		rte_rib6_get_depth(parent, &parent_depth);
+		/*
+		 * A sibling shares the first parent_depth bits and is longer,
+		 * so it already occupies the level at a byte-aligned parent
+		 * depth: count from the next one.
+		 */
+		if (rte_rib6_node_has_sibling(node))
+			parent_depth++;
 		parent_depth = RTE_MAX(parent_depth, 24);
 	}
 

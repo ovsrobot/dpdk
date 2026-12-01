@@ -16,6 +16,10 @@ bool
 rte_rib6_node_has_children(const struct rte_rib6_node *node);
 
 __rte_internal
+bool
+rte_rib6_node_has_sibling(const struct rte_rib6_node *node);
+
+__rte_internal
 struct rte_rib6_node *
 rte_rib6_get_parent(const struct rte_rib6_node *node);
 

@@ -31,6 +31,9 @@ static int32_t test_drift_compression(void);
 static int32_t test_drift_multilevel(void);
 static int32_t test_drift_stress(void);
 static int32_t test_drift_tight_pool(void);
+static int32_t test_sibling_branch(void);
+static int32_t test_sibling_tbl24(void);
+static int32_t test_sibling_route(void);
 static int32_t test_tbl8_install_peak(void);
 static int32_t test_tbl8_install_peak_dq(void);
 static int32_t test_tbl8_dq_modify(void);
@@ -1035,6 +1038,128 @@ test_drift_tight_pool(void)
 }
 
 /*
+ * Two /48 siblings that differ in bit 41 sit below a /40 branch node and
+ * share the tbl8 groups for bits 25-32, 33-40 and 41-48: three in all. The
+ * second /48 must not reserve the /40 level again.
+ */
+static int32_t
+test_sibling_branch(void)
+{
+	struct rte_fib6_conf config = { 0 };
+	struct rte_fib6 *fib;
+	struct rte_ipv6_addr left = RTE_IPV6(0x2001, 0xdb8, 0xaa00, 0, 0, 0, 0, 0);
+	struct rte_ipv6_addr right = RTE_IPV6(0x2001, 0xdb8, 0xaa80, 0, 0, 0, 0, 0);
+	int ret;
+
+	config.max_routes = 16;
+	config.rib_ext_sz = 0;
+	config.default_nh = 0;
+	config.type = RTE_FIB6_TRIE;
+	config.trie.nh_sz = RTE_FIB6_TRIE_4B;
+	config.trie.num_tbl8 = 3;
+
+	fib = rte_fib6_create(__func__, SOCKET_ID_ANY, &config);
+	RTE_TEST_ASSERT(fib != NULL, "Failed to create FIB\n");
+
+	ret = rte_fib6_add(fib, &left, 48, 1);
+	RTE_TEST_ASSERT(ret == 0, "ADD left /48 failed (ret=%d)\n", ret);
+	ret = rte_fib6_add(fib, &right, 48, 2);
+	RTE_TEST_ASSERT(ret == 0,
+		"ADD right /48 spuriously failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &left, 48);
+	RTE_TEST_ASSERT(ret == 0, "DEL left /48 failed (ret=%d)\n", ret);
+	ret = rte_fib6_add(fib, &left, 48, 1);
+	RTE_TEST_ASSERT(ret == 0,
+		"Re-ADD left /48 spuriously failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &right, 48);
+	RTE_TEST_ASSERT(ret == 0, "DEL right /48 failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &left, 48);
+	RTE_TEST_ASSERT(ret == 0, "DEL left /48 failed (ret=%d)\n", ret);
+
+	rte_fib6_free(fib);
+	return TEST_SUCCESS;
+}
+
+/*
+ * Two /32 siblings that differ in bit 25 sit below a /24 branch node and
+ * share the one tbl8 group for bits 25-32.
+ */
+static int32_t
+test_sibling_tbl24(void)
+{
+	struct rte_fib6_conf config = { 0 };
+	struct rte_fib6 *fib;
+	struct rte_ipv6_addr left = RTE_IPV6(0x2001, 0x0d00, 0, 0, 0, 0, 0, 0);
+	struct rte_ipv6_addr right = RTE_IPV6(0x2001, 0x0d80, 0, 0, 0, 0, 0, 0);
+	int ret;
+
+	config.max_routes = 16;
+	config.rib_ext_sz = 0;
+	config.default_nh = 0;
+	config.type = RTE_FIB6_TRIE;
+	config.trie.nh_sz = RTE_FIB6_TRIE_4B;
+	config.trie.num_tbl8 = 1;
+
+	fib = rte_fib6_create(__func__, SOCKET_ID_ANY, &config);
+	RTE_TEST_ASSERT(fib != NULL, "Failed to create FIB\n");
+
+	ret = rte_fib6_add(fib, &left, 32, 1);
+	RTE_TEST_ASSERT(ret == 0, "ADD left /32 failed (ret=%d)\n", ret);
+	ret = rte_fib6_add(fib, &right, 32, 2);
+	RTE_TEST_ASSERT(ret == 0,
+		"ADD right /32 spuriously failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &left, 32);
+	RTE_TEST_ASSERT(ret == 0, "DEL left /32 failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &right, 32);
+	RTE_TEST_ASSERT(ret == 0, "DEL right /32 failed (ret=%d)\n", ret);
+
+	rte_fib6_free(fib);
+	return TEST_SUCCESS;
+}
+
+/*
+ * A /40 route with two /48 children that differ in bit 41: the children share
+ * the tbl8 group for bits 41-48 below the /40, three groups in all.
+ */
+static int32_t
+test_sibling_route(void)
+{
+	struct rte_fib6_conf config = { 0 };
+	struct rte_fib6 *fib;
+	struct rte_ipv6_addr parent = RTE_IPV6(0x2001, 0xdb8, 0xaa00, 0, 0, 0, 0, 0);
+	struct rte_ipv6_addr left = RTE_IPV6(0x2001, 0xdb8, 0xaa00, 0, 0, 0, 0, 0);
+	struct rte_ipv6_addr right = RTE_IPV6(0x2001, 0xdb8, 0xaa80, 0, 0, 0, 0, 0);
+	int ret;
+
+	config.max_routes = 16;
+	config.rib_ext_sz = 0;
+	config.default_nh = 0;
+	config.type = RTE_FIB6_TRIE;
+	config.trie.nh_sz = RTE_FIB6_TRIE_4B;
+	config.trie.num_tbl8 = 3;
+
+	fib = rte_fib6_create(__func__, SOCKET_ID_ANY, &config);
+	RTE_TEST_ASSERT(fib != NULL, "Failed to create FIB\n");
+
+	ret = rte_fib6_add(fib, &parent, 40, 1);
+	RTE_TEST_ASSERT(ret == 0, "ADD /40 failed (ret=%d)\n", ret);
+	ret = rte_fib6_add(fib, &left, 48, 2);
+	RTE_TEST_ASSERT(ret == 0, "ADD left /48 failed (ret=%d)\n", ret);
+	ret = rte_fib6_add(fib, &right, 48, 3);
+	RTE_TEST_ASSERT(ret == 0,
+		"ADD right /48 spuriously failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &left, 48);
+	RTE_TEST_ASSERT(ret == 0, "DEL left /48 failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &right, 48);
+	RTE_TEST_ASSERT(ret == 0, "DEL right /48 failed (ret=%d)\n", ret);
+	ret = rte_fib6_delete(fib, &parent, 40);
+	RTE_TEST_ASSERT(ret == 0, "DEL /40 failed (ret=%d)\n", ret);
+
+	rte_fib6_free(fib);
+	return TEST_SUCCESS;
+}
+
+/*
  * Byte-aligned prefixes must not take a temporary tbl8: a /32 fits a pool of
  * one, a /24 and a /16 still fit once the pool is full, and the /32 can be
  * deleted from a full pool, giving its tbl8 back to a following /25.
@@ -1292,6 +1417,9 @@ static struct unit_test_suite fib6_fast_tests = {
 	TEST_CASE(test_drift_multilevel),
 	TEST_CASE(test_drift_stress),
 	TEST_CASE(test_drift_tight_pool),
+	TEST_CASE(test_sibling_branch),
+	TEST_CASE(test_sibling_tbl24),
+	TEST_CASE(test_sibling_route),
 	TEST_CASE(test_tbl8_install_peak),
 	TEST_CASE(test_tbl8_install_peak_dq),
 	TEST_CASE(test_tbl8_dq_modify),
