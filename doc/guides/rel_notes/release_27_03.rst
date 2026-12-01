@@ -60,6 +60,7 @@ New Features
   * Added ``txpollnotrdy`` devarg to avoid ``poll()`` blocking calls.
   * Added software checksum offload support for ``IPV4_CKSUM``, ``UDP_CKSUM``
     and ``TCP_CKSUM``.
+  * Added optional io_uring SQPOLL notification of the kernel on Tx.
 
 
 Removed Items

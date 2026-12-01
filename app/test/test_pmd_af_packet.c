@@ -4,7 +4,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <linux/if.h>
@@ -98,6 +100,10 @@ struct tag_count {
 /* Frames built by build_cksum_frame() */
 #define CKSUM_DST_PORT 0x5678
 #define CKSUM_PAYLOAD_LEN 32
+
+/* io_uring tests */
+#define IDLE_WAKE_ROUNDS 100
+#define SQPOLL_QUEUES 4
 
 static struct rte_mempool *mp;
 static uint16_t port_id = RTE_MAX_ETHPORTS;
@@ -2188,6 +2194,277 @@ out:
 	return ret;
 }
 
+/*
+ * Test: io_uring devargs are validated
+ */
+static int
+test_af_packet_invalid_io_uring_args(void)
+{
+	static const char * const bad[] = {
+		"tx_io_uring_enabled=2",
+		"tx_io_uring_sq_size=0",
+		"tx_io_uring_sq_size=40000",
+		"tx_io_uring_sq_size=abc",
+		"tx_io_uring_sq_thread_idle=-1",
+		"tx_io_uring_q_cpu=-1",
+		"tx_io_uring_wq_num=99999",
+	};
+	char devargs[256];
+	unsigned int i;
+	int ret;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+
+	for (i = 0; i < RTE_DIM(bad); i++) {
+		snprintf(devargs, sizeof(devargs), "iface=%s,%s", TAP_DEV_NAME, bad[i]);
+		ret = rte_vdev_init("net_af_packet_uring_bad", devargs);
+		if (ret == 0)
+			rte_vdev_uninit("net_af_packet_uring_bad");
+		TEST_ASSERT(ret != 0, "Expected failure with %s", bad[i]);
+	}
+
+	return TEST_SUCCESS;
+}
+
+/*
+ * Test: TX with io_uring kicks. Passes on the sendto() fallback too, when
+ * liburing or SQPOLL is unavailable.
+ */
+static int
+test_af_packet_io_uring_tx(void)
+{
+	const char *name = "net_af_packet_uring";
+	char devargs[256];
+	uint16_t pid;
+	int flags, ret;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+
+	snprintf(devargs, sizeof(devargs),
+		 "iface=%s,blocksz=4096,framesz=%d,framecnt=%d,tx_io_uring_enabled=1",
+		 TAP_DEV_NAME, LAYOUT_FRAMESZ, LAYOUT_FRAMECNT);
+	ret = create_test_port(name, devargs, 0, &pid);
+	TEST_ASSERT(ret == 0, "Failed to create port");
+
+	flags = fcntl(tap_fd, F_GETFL, 0);
+	fcntl(tap_fd, F_SETFL, flags | O_NONBLOCK);
+	tap_drain();
+
+	ret = check_tx_seq(pid, LAYOUT_NB_FRAMES, LAYOUT_FRAME_LEN);
+
+	fcntl(tap_fd, F_SETFL, flags);
+	destroy_test_port(name, pid);
+	return ret;
+}
+
+/*
+ * Test: A frame sent after the SQPOLL thread went idle still goes out.
+ * With a 1 ms idle timeout and a 3 ms gap before each frame, every kick has
+ * to wake a sleeping SQ thread; a missed wakeup leaves the frame queued.
+ * This is a smoke test: the race window is small, so a pass is not proof.
+ */
+static int
+test_af_packet_io_uring_idle_wakeup(void)
+{
+	const char *name = "net_af_packet_uring_idle";
+	bool seen[IDLE_WAKE_ROUNDS] = { false };
+	unsigned int round, nb_seen = 0;
+	struct rte_mbuf *m;
+	char devargs[256];
+	uint8_t *data;
+	uint16_t pid;
+	int flags, ret;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+
+	snprintf(devargs, sizeof(devargs),
+		 "iface=%s,tx_io_uring_enabled=1,tx_io_uring_sq_thread_idle=1",
+		 TAP_DEV_NAME);
+	ret = create_test_port(name, devargs, 0, &pid);
+	TEST_ASSERT(ret == 0, "Failed to create port");
+
+	flags = fcntl(tap_fd, F_GETFL, 0);
+	fcntl(tap_fd, F_SETFL, flags | O_NONBLOCK);
+	tap_drain();
+
+	ret = TEST_FAILED;
+	for (round = 0; round < IDLE_WAKE_ROUNDS; round++) {
+		rte_delay_ms(3);
+		m = rte_pktmbuf_alloc(mp);
+		if (m == NULL)
+			goto out;
+		data = (uint8_t *)rte_pktmbuf_append(m, TEST_FRAME_LEN);
+		if (data == NULL) {
+			rte_pktmbuf_free(m);
+			goto out;
+		}
+		fill_seq_frame(data, TEST_FRAME_LEN, &DEV_MAC_TAG, round);
+		if (do_tx_burst(pid, 0, &m, 1) != 1)
+			goto out;
+		if (tap_collect_seq(seen, IDLE_WAKE_ROUNDS, &nb_seen, round + 1,
+				    TEST_FRAME_LEN, TAP_READ_TIMEOUT_US) != (int)(round + 1)) {
+			printf("Frame %u not sent after idle (seen %u)\n", round, nb_seen);
+			goto out;
+		}
+	}
+	ret = TEST_SUCCESS;
+out:
+	fcntl(tap_fd, F_SETFL, flags);
+	destroy_test_port(name, pid);
+	return ret;
+}
+
+/* Helper: Count open file descriptors of this process, or -1. */
+static int
+count_open_fds(void)
+{
+	struct dirent *de;
+	DIR *dir;
+	int n = 0;
+
+	dir = opendir("/proc/self/fd");
+	if (dir == NULL)
+		return -1;
+	while ((de = readdir(dir)) != NULL)
+		if (de->d_name[0] != '.')
+			n++;
+	closedir(dir);
+	return n;
+}
+
+/*
+ * Test: Creating and closing io_uring ports, including ones sharing an
+ * SQPOLL thread (tx_io_uring_wq_num), does not leak file descriptors.
+ */
+static int
+test_af_packet_io_uring_create_destroy(void)
+{
+	const char *name = "net_af_packet_uring_cd";
+	char devargs[256];
+	int before, after, i;
+	uint16_t pid;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+
+	snprintf(devargs, sizeof(devargs),
+		 "iface=%s,qpairs=2,tx_io_uring_enabled=1,tx_io_uring_wq_num=1",
+		 TAP_DEV_NAME);
+
+	before = count_open_fds();
+	for (i = 0; i < 10; i++) {
+		TEST_ASSERT(create_af_packet_port(name, devargs, &pid) == 0,
+			    "Failed to create port (iteration %d)", i);
+		TEST_ASSERT(configure_af_packet_port(pid, 2, 2) == 0,
+			    "Failed to configure port (iteration %d)", i);
+		destroy_test_port(name, pid);
+	}
+	after = count_open_fds();
+
+	TEST_ASSERT(before >= 0 && before == after,
+		    "Open fds %d before, %d after", before, after);
+	return TEST_SUCCESS;
+}
+
+/* Helper: Count this process's io_uring SQPOLL threads (comm "iou-sqp-<pid>"), or -1. */
+static int
+count_sqpoll_threads(void)
+{
+	char path[PATH_MAX], comm[32];
+	struct dirent *de;
+	DIR *dir;
+	FILE *f;
+	int n = 0;
+
+	dir = opendir("/proc/self/task");
+	if (dir == NULL)
+		return -1;
+	while ((de = readdir(dir)) != NULL) {
+		if (de->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "/proc/self/task/%s/comm", de->d_name);
+		f = fopen(path, "r");
+		if (f == NULL)
+			continue;
+		if (fgets(comm, sizeof(comm), f) != NULL && strncmp(comm, "iou-sqp-", 8) == 0)
+			n++;
+		fclose(f);
+	}
+	closedir(dir);
+	return n;
+}
+
+/* Helper: Wait up to 1s for the SQPOLL thread count to reach want. Returns the count. */
+static int
+wait_sqpoll_threads(int want)
+{
+	int i, n = count_sqpoll_threads();
+
+	for (i = 0; i < 100 && n != want; i++) {
+		rte_delay_ms(10);
+		n = count_sqpoll_threads();
+	}
+	return n;
+}
+
+/*
+ * Test: Queues share SQPOLL threads when tx_io_uring_wq_num is below the
+ * queue count (IORING_SETUP_ATTACH_WQ).
+ */
+static int
+test_af_packet_io_uring_shared_sqpoll(void)
+{
+	static const unsigned int wq_nums[] = { 1, 2 };
+	const char *name = "net_af_packet_uring_wq";
+	char devargs[256];
+	unsigned int i;
+	uint16_t pid;
+	int n;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+	TEST_ASSERT(wait_sqpoll_threads(0) == 0, "SQPOLL threads left from earlier tests");
+
+	for (i = 0; i < RTE_DIM(wq_nums); i++) {
+		snprintf(devargs, sizeof(devargs),
+			 "iface=%s,qpairs=%d,tx_io_uring_enabled=1,tx_io_uring_wq_num=%u",
+			 TAP_DEV_NAME, SQPOLL_QUEUES, wq_nums[i]);
+		TEST_ASSERT(create_af_packet_port(name, devargs, &pid) == 0,
+			    "Failed to create port");
+		if (configure_af_packet_port(pid, SQPOLL_QUEUES, SQPOLL_QUEUES) != 0) {
+			destroy_test_port(name, pid);
+			return TEST_FAILED;
+		}
+		/* SQPOLL threads start and exit asynchronously; let the count settle */
+		n = wait_sqpoll_threads(wq_nums[i]);
+		destroy_test_port(name, pid);
+
+		if (n == 0) {
+			printf("SKIPPED: io_uring SQPOLL not available\n");
+			return TEST_SKIPPED;
+		}
+		printf("%d queues, %s=%u: %d SQPOLL threads\n", SQPOLL_QUEUES,
+		       "tx_io_uring_wq_num", wq_nums[i], n);
+		TEST_ASSERT(n == (int)wq_nums[i], "Expected %u SQPOLL threads, got %d",
+			    wq_nums[i], n);
+		TEST_ASSERT(wait_sqpoll_threads(0) == 0, "SQPOLL threads did not exit");
+	}
+	return TEST_SUCCESS;
+}
+
 static struct unit_test_suite af_packet_test_suite = {
 	.suite_name = "AF_PACKET PMD Unit Test Suite",
 	.setup = test_af_packet_setup,
@@ -2218,6 +2495,11 @@ static struct unit_test_suite af_packet_test_suite = {
 		TEST_CASE(test_af_packet_invalid_txpollnotrdy),
 		TEST_CASE(test_af_packet_txpollnotrdy_nonblocking),
 		TEST_CASE(test_af_packet_tx_cksum),
+		TEST_CASE(test_af_packet_invalid_io_uring_args),
+		TEST_CASE(test_af_packet_io_uring_tx),
+		TEST_CASE(test_af_packet_io_uring_idle_wakeup),
+		TEST_CASE(test_af_packet_io_uring_create_destroy),
+		TEST_CASE(test_af_packet_io_uring_shared_sqpoll),
 		TEST_CASE(test_af_packet_qdisc_bypass),
 		TEST_CASE(test_af_packet_multi_queue),
 		TEST_CASE(test_af_packet_fanout_modes),
