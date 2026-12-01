@@ -595,6 +595,118 @@ test_module_eeprom_sfp_8472_cal_round(void)
 	return TEST_SUCCESS;
 }
 
+static void
+cmis_set_checksum(uint8_t *data)
+{
+	unsigned int sum = 0;
+	unsigned int i;
+
+	for (i = 128; i <= 221; i++)
+		sum += data[i];
+	data[222] = sum & 0xff;
+}
+
+/* QSFP-DD module, CMIS 5.4: lower memory then page 00h */
+static void
+fill_cmis(uint8_t *data)
+{
+	memset(data, 0, RTE_TRANSCEIVER_CMIS_LEN);
+	data[0] = 0x18;			/* identifier: QSFP-DD */
+	data[1] = 0x54;			/* CMIS revision 5.4 */
+	data[3] = 0x06;			/* ModuleReady */
+	data[9] = 0x01;			/* temperature high alarm */
+	put_u16(data, 14, 0x2940);	/* temperature: 41.25 C */
+	put_u16(data, 16, 33205);	/* voltage: 3.3205 V */
+	data[39] = 2;
+	data[40] = 3;			/* active firmware 2.3 */
+	data[85] = 0x02;		/* media type: SMF */
+	data[86] = 0x4b;		/* application 1 host interface */
+	data[87] = 0x1c;		/* application 1 media interface */
+	data[88] = 0x81;		/* 8 host lanes, 1 media lane */
+	data[90] = 0xff;		/* application 2 unused */
+	memcpy(&data[129], "ACME            ", 16);
+	data[145] = 0x00;
+	data[146] = 0x1b;
+	data[147] = 0x21;
+	memcpy(&data[148], "QDD-400G-DR4    ", 16);
+	memcpy(&data[164], "B ", 2);
+	memcpy(&data[166], "SN1234567890    ", 16);
+	memcpy(&data[182], "240902  ", 8);
+	data[200] = 0x80;		/* power class 5 */
+	data[201] = 48;			/* 12.00 W */
+	data[203] = 0x0c;		/* connector: MPO */
+	data[212] = 0x04;		/* 1310 nm DFB laser */
+	cmis_set_checksum(data);
+}
+
+static int
+test_module_eeprom_cmis(void)
+{
+	uint8_t data[RTE_TRANSCEIVER_CMIS_LEN];
+
+	fill_cmis(data);
+	TEST_ASSERT_SUCCESS(parse(RTE_TRANSCEIVER_CMIS, data, sizeof(data)),
+		"Failed to parse CMIS data");
+	CHECK_FIELD("Identifier", "0x18 (QSFP-DD)");
+	CHECK_FIELD("CMIS revision", "5.4");
+	CHECK_FIELD("Memory model", "Paged");
+	CHECK_FIELD("Module state", "ModuleReady");
+	CHECK_FIELD("Module state changed", "Off");
+	CHECK_FIELD("Module temperature high alarm", "On");
+	CHECK_FIELD("Module temperature low alarm", "Off");
+	CHECK_FIELD("Module voltage high warning", "Off");
+	CHECK_FIELD("Module temperature", "41.25 degrees C / 106.25 degrees F");
+	CHECK_FIELD("Module voltage", "3.3205 V");
+	CHECK_FIELD("Active firmware version", "2.3");
+	CHECK_NO_FIELD("Module fault cause");
+	CHECK_FIELD("Media type", "0x02 (optical, SMF)");
+	CHECK_FIELD("Application 1",
+		"host 0x4b, media 0x1c, host lanes 8, media lanes 1");
+	CHECK_NO_FIELD("Application 2");
+	CHECK_FIELD("Vendor name", "ACME");
+	CHECK_FIELD("Vendor OUI", "00:1b:21");
+	CHECK_FIELD("Vendor PN", "QDD-400G-DR4");
+	CHECK_FIELD("Vendor rev", "B");
+	CHECK_FIELD("Vendor SN", "SN1234567890");
+	CHECK_FIELD("Date code", "2024-09-02");
+	CHECK_FIELD("Module power class", "5");
+	CHECK_FIELD("Maximum power", "12.00 W");
+	CHECK_NO_FIELD("Cable assembly length");
+	CHECK_FIELD("Connector", "0x0c (MPO Parallel Optic)");
+	CHECK_FIELD("Media interface technology", "0x04 (1310 nm DFB laser)");
+	CHECK_FIELD("Page 00h checksum", "OK");
+	return TEST_SUCCESS;
+}
+
+static int
+test_module_eeprom_cmis_flat(void)
+{
+	uint8_t data[RTE_TRANSCEIVER_CMIS_LEN];
+
+	fill_cmis(data);
+	data[0] = 0x1e;			/* QSFP+ with CMIS */
+	data[2] = 0x80;			/* flat memory */
+	data[3] = 0x0a;			/* ModuleFault */
+	data[39] = 0xff;
+	data[40] = 0xff;		/* invalid firmware */
+	data[41] = 1;			/* TEC runaway */
+	data[202] = 0xff;		/* cable longer than 6300 m */
+	data[203] = 0x25;		/* CS optical connector */
+	data[222] ^= 0xff;		/* break the checksum */
+
+	TEST_ASSERT_SUCCESS(parse(RTE_TRANSCEIVER_CMIS, data, sizeof(data)),
+		"Failed to parse flat CMIS data");
+	CHECK_FIELD("Identifier", "0x1e (QSFP+ with CMIS)");
+	CHECK_FIELD("Memory model", "Flat");
+	CHECK_FIELD("Module state", "ModuleFault");
+	CHECK_FIELD("Active firmware version", "invalid");
+	CHECK_FIELD("Module fault cause", "TEC runaway");
+	CHECK_FIELD("Cable assembly length", "> 6300 m");
+	CHECK_FIELD("Connector", "0x25 (CS optical connector)");
+	CHECK_FIELD("Page 00h checksum", "invalid");
+	return TEST_SUCCESS;
+}
+
 static int
 test_module_eeprom_invalid(void)
 {
@@ -604,6 +716,7 @@ test_module_eeprom_invalid(void)
 		RTE_TRANSCEIVER_SFF_8472,
 		RTE_TRANSCEIVER_SFF_8436,
 		RTE_TRANSCEIVER_SFF_8636,
+		RTE_TRANSCEIVER_CMIS,
 	};
 	unsigned int i;
 	int ret;
@@ -620,7 +733,7 @@ test_module_eeprom_invalid(void)
 
 	ret = parse(0, data, sizeof(data));
 	TEST_ASSERT_EQUAL(ret, -ENOTSUP, "Type 0: expected %d, got %d", -ENOTSUP, ret);
-	ret = parse(RTE_TRANSCEIVER_SFF_8436 + 1, data, sizeof(data));
+	ret = parse(RTE_TRANSCEIVER_CMIS + 1, data, sizeof(data));
 	TEST_ASSERT_EQUAL(ret, -ENOTSUP, "Unknown type: expected %d, got %d", -ENOTSUP, ret);
 	TEST_ASSERT_EQUAL(fields.count, 0, "Unknown type: callback called %u times",
 		fields.count);
@@ -655,6 +768,8 @@ static struct unit_test_suite module_eeprom_testsuite = {
 		TEST_CASE(test_module_eeprom_qsfp_8636_thresholds),
 		TEST_CASE(test_module_eeprom_qsfp_8636_signals_not_implemented),
 		TEST_CASE(test_module_eeprom_qsfp_8636_signals),
+		TEST_CASE(test_module_eeprom_cmis),
+		TEST_CASE(test_module_eeprom_cmis_flat),
 		TEST_CASE(test_module_eeprom_invalid),
 		TEST_CASES_END()
 	}

@@ -5,7 +5,7 @@ Transceiver Library
 ===================
 
 The transceiver library decodes the EEPROM of pluggable transceiver modules
-(SFP, QSFP) according to the SFF specifications,
+(SFP, QSFP, QSFP-DD, OSFP) according to the SFF and CMIS specifications,
 for example the vendor, the transceiver type and the digital diagnostics.
 
 The decoding does not depend on any device or driver,
@@ -27,8 +27,9 @@ Kernel ports
 Supported Specifications
 ------------------------
 
-The module type is one of the ``RTE_TRANSCEIVER_SFF_*`` values,
-which are the same as the ``RTE_ETH_MODULE_SFF_*`` values of ethdev.
+The module type is one of the ``RTE_TRANSCEIVER_*`` values.
+The SFF values are the same as the ``RTE_ETH_MODULE_SFF_*`` values of ethdev.
+``RTE_TRANSCEIVER_CMIS`` is not reported by ethdev yet.
 
 ``RTE_TRANSCEIVER_SFF_8079``
    SFP identification, page A0h (256 bytes).
@@ -46,6 +47,11 @@ which are the same as the ``RTE_ETH_MODULE_SFF_*`` values of ethdev.
    if page 03h is also provided (640 bytes).
    The channel status flags are latched and cleared on read by the module,
    so they report the events since the previous read of the module.
+
+``RTE_TRANSCEIVER_CMIS``
+   CMIS modules (QSFP-DD, OSFP and others), lower memory and page 00h (256 bytes):
+   identifier, revision, module state, temperature, voltage, vendor data and power.
+   Page 01h and the banked lane pages are not decoded.
 
 
 Usage

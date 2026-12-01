@@ -2,6 +2,7 @@
 # Copyright(c) 2026 Roman Khromenok
 
 sources = files(
+        'cmis.c',
         'rte_transceiver.c',
         'sff_8079.c',
         'sff_8472.c',

@@ -10,8 +10,8 @@
  *
  * Pluggable transceiver module EEPROM decoding.
  *
- * Decode the EEPROM of pluggable transceiver modules (SFP, QSFP)
- * according to the SFF specifications.
+ * Decode the EEPROM of pluggable transceiver modules (SFP, QSFP, QSFP-DD, OSFP)
+ * according to the SFF and CMIS specifications.
  * The decoding does not depend on any device or driver:
  * the EEPROM data may be read with rte_eth_dev_get_module_eeprom()
  * or from any other source using the same layout,
@@ -29,8 +29,9 @@ extern "C" {
 
 /*
  * Module EEPROM layouts.
- * The values are the same as the RTE_ETH_MODULE_SFF_* values
+ * The SFF values are the same as the RTE_ETH_MODULE_SFF_* values
  * reported by rte_eth_dev_get_module_info().
+ * RTE_TRANSCEIVER_CMIS is not reported by ethdev yet.
  */
 #define RTE_TRANSCEIVER_SFF_8079		0x1 /**< SFF-8079 (SFP), page A0h */
 #define RTE_TRANSCEIVER_SFF_8079_LEN		256 /**< SFF-8079 EEPROM length */
@@ -42,6 +43,8 @@ extern "C" {
 #define RTE_TRANSCEIVER_SFF_8436		0x4 /**< SFF-8436 (QSFP+) */
 #define RTE_TRANSCEIVER_SFF_8436_LEN		256 /**< SFF-8436 lower and page 00h length */
 #define RTE_TRANSCEIVER_SFF_8436_MAX_LEN	640 /**< SFF-8436 length with page 03h */
+#define RTE_TRANSCEIVER_CMIS			0x5 /**< CMIS, lower memory and page 00h */
+#define RTE_TRANSCEIVER_CMIS_LEN		256 /**< CMIS lower memory and page 00h length */
 
 /**
  * Callback invoked by rte_transceiver_decode() for each decoded field.
@@ -66,13 +69,13 @@ typedef void (*rte_transceiver_field_cb)(const char *name, const char *value,
  * @warning
  * @b EXPERIMENTAL: this API may change without prior notice.
  *
- * Decode pluggable module EEPROM data according to the SFF specifications.
+ * Decode pluggable module EEPROM data according to the SFF and CMIS specifications.
  *
  * The function does not access any device
  * and can be called without EAL initialization.
  *
  * @param type
- *   Module EEPROM layout, one of RTE_TRANSCEIVER_SFF_*.
+ *   Module EEPROM layout, one of RTE_TRANSCEIVER_SFF_* or RTE_TRANSCEIVER_CMIS.
  * @param data
  *   Module EEPROM data starting at offset 0.
  * @param length
@@ -81,6 +84,8 @@ typedef void (*rte_transceiver_field_cb)(const char *name, const char *value,
  *   RTE_TRANSCEIVER_SFF_8472_LEN bytes are provided.
  *   SFF-8436 and SFF-8636 thresholds and alarm flags are decoded
  *   only if at least RTE_TRANSCEIVER_SFF_8636_MAX_LEN bytes are provided.
+ *   CMIS decoding requires RTE_TRANSCEIVER_CMIS_LEN bytes
+ *   and covers the lower memory and page 00h.
  * @param cb
  *   Callback invoked for each decoded field.
  * @param arg

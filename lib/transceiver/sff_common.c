@@ -38,6 +38,11 @@ int sff_decode_module_eeprom(uint32_t type, const uint8_t *data, uint32_t length
 			return -EINVAL;
 		sff_8636_show_all(data, length, d);
 		break;
+	case RTE_TRANSCEIVER_CMIS:
+		if (length < RTE_TRANSCEIVER_CMIS_LEN)
+			return -EINVAL;
+		cmis_show_all(data, d);
+		break;
 	default:
 		return -ENOTSUP;
 	}
@@ -200,6 +205,51 @@ void sff_8024_show_identifier(const uint8_t *data, int id_offset, struct sff_out
 	case SFF_8024_ID_MICRO_QSFP:
 		strlcat(val_string, " (microQSFP)", sizeof(val_string));
 		break;
+	case SFF_8024_ID_QSFP_DD:
+		strlcat(val_string, " (QSFP-DD)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_OSFP:
+		strlcat(val_string, " (OSFP)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_SFP_DD:
+		strlcat(val_string, " (SFP-DD)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_DSFP:
+		strlcat(val_string, " (DSFP)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_MINILINK_4X:
+		strlcat(val_string, " (x4 MiniLink/OcuLink)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_MINILINK_8X:
+		strlcat(val_string, " (x8 MiniLink)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_QSFP_CMIS:
+		strlcat(val_string, " (QSFP+ with CMIS)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_SFP_DD_CMIS:
+		strlcat(val_string, " (SFP-DD with CMIS)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_SFP_CMIS:
+		strlcat(val_string, " (SFP+ with CMIS)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_OSFP_XD:
+		strlcat(val_string, " (OSFP-XD)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_OIF_ELSFP:
+		strlcat(val_string, " (OIF-ELSFP)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_CDFP_X4_PCIE:
+		strlcat(val_string, " (CDFP x4 PCIe)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_CDFP_X8_PCIE:
+		strlcat(val_string, " (CDFP x8 PCIe)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_CDFP_X16_PCIE:
+		strlcat(val_string, " (CDFP x16 PCIe)", sizeof(val_string));
+		break;
+	case SFF_8024_ID_XPO:
+		strlcat(val_string, " (XPO)", sizeof(val_string));
+		break;
 	default:
 		strlcat(val_string, " (reserved or unknown)", sizeof(val_string));
 		break;
@@ -270,6 +320,18 @@ void sff_8024_show_connector(const uint8_t *data, int ctor_offset, struct sff_ou
 		break;
 	case SFF_8024_CTOR_MXC_2x16:
 		strlcat(val_string, " (MXC 2x16)", sizeof(val_string));
+		break;
+	case SFF_8024_CTOR_CS:
+		strlcat(val_string, " (CS optical connector)", sizeof(val_string));
+		break;
+	case SFF_8024_CTOR_SN:
+		strlcat(val_string, " (SN optical connector)", sizeof(val_string));
+		break;
+	case SFF_8024_CTOR_MPO_2x12:
+		strlcat(val_string, " (MPO 2x12)", sizeof(val_string));
+		break;
+	case SFF_8024_CTOR_MPO_1x16:
+		strlcat(val_string, " (MPO 1x16)", sizeof(val_string));
 		break;
 	default:
 		strlcat(val_string, " (reserved or unknown)", sizeof(val_string));

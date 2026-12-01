@@ -61,6 +61,12 @@ New Features
   Added a library for decoding module EEPROM data with
   ``rte_transceiver_decode()``. The SFF decoders moved from ethdev.
 
+* **Added CMIS module EEPROM decoding.**
+
+  The transceiver library decodes the CMIS lower memory and page 00h
+  (identifier, module state, monitors, vendor data and power)
+  for ``RTE_TRANSCEIVER_CMIS``.
+
 
 Removed Items
 -------------

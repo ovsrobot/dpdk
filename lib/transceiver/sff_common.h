@@ -38,6 +38,9 @@ void sff_8472_show_all(const uint8_t *data, struct sff_output *d);
 /* SFF-8636 Optics diagnostics */
 void sff_8636_show_all(const uint8_t *data, uint32_t eeprom_len, struct sff_output *d);
 
+/* CMIS lower memory and page 00h */
+void cmis_show_all(const uint8_t *data, struct sff_output *d);
+
 /*
  * Decode module EEPROM of the given type (RTE_TRANSCEIVER_SFF_*).
  * Returns 0 on success, -EINVAL if the data is too short for the type,
@@ -71,7 +74,22 @@ int sff_decode_module_eeprom(uint32_t type, const uint8_t *data, uint32_t length
 #define SFF_8024_ID_HD8X_FANOUT			0x15
 #define SFF_8024_ID_CDFP_S3			0x16
 #define SFF_8024_ID_MICRO_QSFP			0x17
-#define SFF_8024_ID_LAST			SFF_8024_ID_MICRO_QSFP
+#define SFF_8024_ID_QSFP_DD			0x18
+#define SFF_8024_ID_OSFP			0x19
+#define SFF_8024_ID_SFP_DD			0x1A
+#define SFF_8024_ID_DSFP			0x1B
+#define SFF_8024_ID_MINILINK_4X			0x1C
+#define SFF_8024_ID_MINILINK_8X			0x1D
+#define SFF_8024_ID_QSFP_CMIS			0x1E
+#define SFF_8024_ID_SFP_DD_CMIS			0x1F
+#define SFF_8024_ID_SFP_CMIS			0x20
+#define SFF_8024_ID_OSFP_XD			0x21
+#define SFF_8024_ID_OIF_ELSFP			0x22
+#define SFF_8024_ID_CDFP_X4_PCIE		0x23
+#define SFF_8024_ID_CDFP_X8_PCIE		0x24
+#define SFF_8024_ID_CDFP_X16_PCIE		0x25
+#define SFF_8024_ID_XPO				0x26
+#define SFF_8024_ID_LAST			SFF_8024_ID_XPO
 #define SFF_8024_ID_UNALLOCATED_LAST		0x7F
 #define SFF_8024_ID_VENDOR_START		0x80
 #define SFF_8024_ID_VENDOR_LAST			0xFF
@@ -96,7 +114,11 @@ int sff_decode_module_eeprom(uint32_t type, const uint8_t *data, uint32_t length
 #define SFF_8024_CTOR_RJ45			0x22
 #define SFF_8024_CTOR_NO_SEPARABLE		0x23
 #define SFF_8024_CTOR_MXC_2x16			0x24
-#define SFF_8024_CTOR_LAST			SFF_8024_CTOR_MXC_2x16
+#define SFF_8024_CTOR_CS			0x25
+#define SFF_8024_CTOR_SN			0x26
+#define SFF_8024_CTOR_MPO_2x12			0x27
+#define SFF_8024_CTOR_MPO_1x16			0x28
+#define SFF_8024_CTOR_LAST			SFF_8024_CTOR_MPO_1x16
 #define SFF_8024_CTOR_UNALLOCATED_LAST		0x7F
 #define SFF_8024_CTOR_VENDOR_START		0x80
 #define SFF_8024_CTOR_VENDOR_LAST		0xFF
