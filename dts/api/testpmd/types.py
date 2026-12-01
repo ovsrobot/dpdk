@@ -166,6 +166,8 @@ class RSSOffloadTypesFlag(Flag):
     #:
     esp = auto()
     #:
+    ib_bth = auto()
+    #:
     ah = auto()
     #:
     l2tpv3 = auto()
