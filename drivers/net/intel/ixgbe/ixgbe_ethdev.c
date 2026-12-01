@@ -7714,7 +7714,8 @@ ixgbevf_dev_allmulticast_disable(struct rte_eth_dev *dev)
 	return ret;
 }
 
-static void ixgbevf_mbx_process(struct rte_eth_dev *dev)
+/* return true if the PF requested a VF reset */
+static bool ixgbevf_mbx_process(struct rte_eth_dev *dev)
 {
 	struct ixgbe_hw *hw = IXGBE_DEV_PRIVATE_TO_HW(dev->data->dev_private);
 	u32 in_msg = 0;
@@ -7726,10 +7727,11 @@ static void ixgbevf_mbx_process(struct rte_eth_dev *dev)
 	if (in_msg == IXGBE_PF_CONTROL_MSG) {
 		/* dummy mbx read to ack pf */
 		if (ixgbe_read_mbx(hw, &in_msg, 1, 0))
-			return;
-		rte_eth_dev_callback_process(dev, RTE_ETH_EVENT_INTR_RESET,
-					     NULL);
+			return false;
+		return true;
 	}
+
+	return false;
 }
 
 static int
@@ -7753,20 +7755,21 @@ ixgbevf_dev_interrupt_get_status(struct rte_eth_dev *dev)
 	return 0;
 }
 
-static int
+static bool
 ixgbevf_dev_interrupt_action(struct rte_eth_dev *dev)
 {
 	struct ixgbe_interrupt *intr =
 		IXGBE_DEV_PRIVATE_TO_INTR(dev->data->dev_private);
+	bool pf_reset = false;
 
 	if (intr->flags & IXGBE_FLAG_MAILBOX) {
-		ixgbevf_mbx_process(dev);
+		pf_reset = ixgbevf_mbx_process(dev);
 		intr->flags &= ~IXGBE_FLAG_MAILBOX;
 	}
 
 	ixgbevf_intr_enable(dev);
 
-	return 0;
+	return pf_reset;
 }
 
 static void
@@ -7775,7 +7778,10 @@ ixgbevf_dev_interrupt_handler(void *param)
 	struct rte_eth_dev *dev = (struct rte_eth_dev *)param;
 
 	ixgbevf_dev_interrupt_get_status(dev);
-	ixgbevf_dev_interrupt_action(dev);
+	/* the callback may close and free the port, so it must come last */
+	if (ixgbevf_dev_interrupt_action(dev))
+		rte_eth_dev_callback_process(dev, RTE_ETH_EVENT_INTR_RESET,
+					     NULL);
 }
 
 /**
