@@ -105,3 +105,81 @@ rte_thash_rss_ctx_free(struct rte_thash_rss_ctx *ctx)
 {
 	free(ctx);
 }
+
+RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_thash_rss_ipv4_l3, 27.03)
+int
+rte_thash_rss_ipv4_l3(const struct rte_thash_rss_ctx *ctx,
+	const struct rte_ipv4_hdr *ip, uint32_t *hash)
+{
+	if (ctx == NULL || ip == NULL || hash == NULL)
+		return -EINVAL;
+
+	*hash = ctx->ops->hash_8(ctx, (const uint8_t *)&ip->src_addr);
+	return 0;
+}
+
+RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_thash_rss_ipv6_l3, 27.03)
+int
+rte_thash_rss_ipv6_l3(const struct rte_thash_rss_ctx *ctx,
+	const struct rte_ipv6_hdr *ip, uint32_t *hash)
+{
+	if (ctx == NULL || ip == NULL || hash == NULL)
+		return -EINVAL;
+
+	*hash = ctx->ops->hash_32(ctx, (const uint8_t *)&ip->src_addr);
+	return 0;
+}
+
+static __rte_noinline uint32_t
+thash_ipv4_l4_gather(const struct rte_thash_rss_ctx *ctx,
+	const struct rte_ipv4_hdr *ip, const void *l4_hdr)
+{
+	uint8_t tuple[12];
+
+	memcpy(tuple, &ip->src_addr, 2 * sizeof(ip->src_addr));
+	memcpy(&tuple[8], l4_hdr, 4);
+	return ctx->ops->hash_12(ctx, tuple);
+}
+
+RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_thash_rss_ipv4_l4, 27.03)
+int
+rte_thash_rss_ipv4_l4(const struct rte_thash_rss_ctx *ctx,
+	const struct rte_ipv4_hdr *ip, const void *l4_hdr, uint32_t *hash)
+{
+	if (ctx == NULL || ip == NULL || l4_hdr == NULL || hash == NULL)
+		return -EINVAL;
+
+	if (l4_hdr == ip + 1)
+		*hash = ctx->ops->hash_12(ctx, (const uint8_t *)&ip->src_addr);
+	else
+		*hash = thash_ipv4_l4_gather(ctx, ip, l4_hdr);
+
+	return 0;
+}
+
+static __rte_noinline uint32_t
+thash_ipv6_l4_gather(const struct rte_thash_rss_ctx *ctx,
+	const struct rte_ipv6_hdr *ip, const void *l4_hdr)
+{
+	uint8_t tuple[36];
+
+	memcpy(tuple, &ip->src_addr, 2 * sizeof(ip->src_addr));
+	memcpy(&tuple[32], l4_hdr, 4);
+	return ctx->ops->hash_36(ctx, tuple);
+}
+
+RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_thash_rss_ipv6_l4, 27.03)
+int
+rte_thash_rss_ipv6_l4(const struct rte_thash_rss_ctx *ctx,
+	const struct rte_ipv6_hdr *ip, const void *l4_hdr, uint32_t *hash)
+{
+	if (ctx == NULL || ip == NULL || l4_hdr == NULL || hash == NULL)
+		return -EINVAL;
+
+	if (l4_hdr == ip + 1)
+		*hash = ctx->ops->hash_36(ctx, (const uint8_t *)&ip->src_addr);
+	else
+		*hash = thash_ipv6_l4_gather(ctx, ip, l4_hdr);
+
+	return 0;
+}

@@ -55,6 +55,12 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added software RSS hashing for IP packets.**
+
+   Added ``rte_thash_rss_*`` APIs to calculate RSS hashes for IPv4 and IPv6 addresses,
+   with optional TCP/UDP ports.
+   Runtime dispatch selects GFNI implementations when supported and uses scalar hashing otherwise.
+
 
 Removed Items
 -------------
