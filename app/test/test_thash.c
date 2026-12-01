@@ -2,6 +2,9 @@
  * Copyright(c) 2015-2019 Vladimir Medvedkin <medvedkinv@gmail.com>
  */
 
+#include <stdbool.h>
+#include <string.h>
+
 #include <rte_common.h>
 #include <rte_eal.h>
 #include <rte_errno.h>
@@ -9,7 +12,9 @@
 #include <rte_random.h>
 #include <rte_malloc.h>
 #include <rte_byteorder.h>
+#include <rte_vect.h>
 
+#include "generic/rte_vect.h"
 #include "test.h"
 
 #include <rte_thash.h>
@@ -400,6 +405,129 @@ test_rss_ctx_create_free(void)
 	rte_thash_rss_ctx_free(NULL);
 
 	return TEST_SUCCESS;
+}
+
+static int
+check_rss_packet_hashes(const struct rte_thash_rss_ctx *ctx)
+{
+	struct {
+		struct rte_ipv4_hdr ip;
+		uint8_t ports[4];
+	} v4_packet = {0};
+	struct {
+		struct rte_ipv6_hdr ip;
+		uint8_t ports[4];
+	} v6_packet = {0};
+	uint8_t split_ports[4];
+	uint32_t hash;
+
+	for (unsigned int i = 0; i < RTE_DIM(v4_tbl); i++) {
+		const rte_be16_t sport = rte_cpu_to_be_16(v4_tbl[i].src_port);
+		const rte_be16_t dport = rte_cpu_to_be_16(v4_tbl[i].dst_port);
+
+		v4_packet.ip.src_addr = rte_cpu_to_be_32(v4_tbl[i].src_ip);
+		v4_packet.ip.dst_addr = rte_cpu_to_be_32(v4_tbl[i].dst_ip);
+		memcpy(v4_packet.ports, &sport, sizeof(sport));
+		memcpy(v4_packet.ports + sizeof(sport), &dport, sizeof(dport));
+		memcpy(split_ports, v4_packet.ports, sizeof(split_ports));
+
+		TEST_ASSERT_SUCCESS(rte_thash_rss_ipv4_l3(ctx, &v4_packet.ip, &hash),
+			"IPv4 L3 hash failed at %u", i);
+		TEST_ASSERT_EQUAL(hash, v4_tbl[i].hash_l3, "IPv4 L3 hash mismatch at %u", i);
+		TEST_ASSERT_SUCCESS(rte_thash_rss_ipv4_l4(ctx, &v4_packet.ip,
+				v4_packet.ports, &hash), "IPv4 adjacent L4 hash failed at %u", i);
+		TEST_ASSERT_EQUAL(hash, v4_tbl[i].hash_l3l4,
+			"IPv4 adjacent L4 hash mismatch at %u", i);
+		TEST_ASSERT_SUCCESS(rte_thash_rss_ipv4_l4(ctx, &v4_packet.ip, split_ports, &hash),
+			"IPv4 split L4 hash failed at %u", i);
+		TEST_ASSERT_EQUAL(hash, v4_tbl[i].hash_l3l4,
+			"IPv4 split L4 hash mismatch at %u", i);
+	}
+
+	for (unsigned int i = 0; i < RTE_DIM(v6_tbl); i++) {
+		const rte_be16_t sport = rte_cpu_to_be_16(v6_tbl[i].src_port);
+		const rte_be16_t dport = rte_cpu_to_be_16(v6_tbl[i].dst_port);
+
+		v6_packet.ip.src_addr = v6_tbl[i].src_ip;
+		v6_packet.ip.dst_addr = v6_tbl[i].dst_ip;
+		memcpy(v6_packet.ports, &sport, sizeof(sport));
+		memcpy(v6_packet.ports + sizeof(sport), &dport, sizeof(dport));
+		memcpy(split_ports, v6_packet.ports, sizeof(split_ports));
+
+		TEST_ASSERT_SUCCESS(rte_thash_rss_ipv6_l3(ctx, &v6_packet.ip, &hash),
+			"IPv6 L3 hash failed at %u", i);
+		TEST_ASSERT_EQUAL(hash, v6_tbl[i].hash_l3, "IPv6 L3 hash mismatch at %u", i);
+		TEST_ASSERT_SUCCESS(rte_thash_rss_ipv6_l4(ctx, &v6_packet.ip,
+				v6_packet.ports, &hash), "IPv6 adjacent L4 hash failed at %u", i);
+		TEST_ASSERT_EQUAL(hash, v6_tbl[i].hash_l3l4,
+			"IPv6 adjacent L4 hash mismatch at %u", i);
+		TEST_ASSERT_SUCCESS(rte_thash_rss_ipv6_l4(ctx, &v6_packet.ip, split_ports, &hash),
+			"IPv6 split L4 hash failed at %u", i);
+		TEST_ASSERT_EQUAL(hash, v6_tbl[i].hash_l3l4,
+			"IPv6 split L4 hash mismatch at %u", i);
+	}
+
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv4_l3(NULL, &v4_packet.ip, &hash), -EINVAL,
+		"IPv4 L3 accepted NULL context");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv4_l3(ctx, NULL, &hash), -EINVAL,
+		"IPv4 L3 accepted NULL header");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv4_l3(ctx, &v4_packet.ip, NULL), -EINVAL,
+		"IPv4 L3 accepted NULL result");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv6_l3(NULL, &v6_packet.ip, &hash), -EINVAL,
+		"IPv6 L3 accepted NULL context");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv6_l3(ctx, NULL, &hash), -EINVAL,
+		"IPv6 L3 accepted NULL header");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv6_l3(ctx, &v6_packet.ip, NULL), -EINVAL,
+		"IPv6 L3 accepted NULL result");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv4_l4(NULL, &v4_packet.ip, split_ports, &hash),
+		-EINVAL, "IPv4 L4 accepted NULL context");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv4_l4(ctx, NULL, split_ports, &hash),
+		-EINVAL, "IPv4 L4 accepted NULL header");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv4_l4(ctx, &v4_packet.ip, NULL, &hash),
+		-EINVAL, "IPv4 L4 accepted NULL ports");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv4_l4(ctx, &v4_packet.ip, split_ports, NULL),
+		-EINVAL, "IPv4 L4 accepted NULL result");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv6_l4(NULL, &v6_packet.ip, split_ports, &hash),
+		-EINVAL, "IPv6 L4 accepted NULL context");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv6_l4(ctx, NULL, split_ports, &hash),
+		-EINVAL, "IPv6 L4 accepted NULL header");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv6_l4(ctx, &v6_packet.ip, NULL, &hash),
+		-EINVAL, "IPv6 L4 accepted NULL ports");
+	TEST_ASSERT_EQUAL(rte_thash_rss_ipv6_l4(ctx, &v6_packet.ip, split_ports, NULL),
+		-EINVAL, "IPv6 L4 accepted NULL result");
+
+	return TEST_SUCCESS;
+}
+
+static int
+test_rss_packet_hashes(void)
+{
+	const uint16_t original_bitwidth = rte_vect_get_max_simd_bitwidth();
+	const uint16_t bitwidths[] = { RTE_VECT_SIMD_DISABLED, RTE_VECT_SIMD_512 };
+	bool bitwidth_changed = false;
+	int ret = TEST_SUCCESS;
+
+	for (unsigned int i = 0; i < RTE_DIM(bitwidths); i++) {
+		const bool forced = rte_vect_set_max_simd_bitwidth(bitwidths[i]) != 0;
+		struct rte_thash_rss_ctx *ctx = rte_thash_rss_ctx_create(default_rss_key,
+				sizeof(default_rss_key), 0);
+
+		if (!forced)
+			bitwidth_changed = true;
+		if (ctx == NULL)
+			ret = -TEST_FAILED;
+		else {
+			ret = check_rss_packet_hashes(ctx);
+			rte_thash_rss_ctx_free(ctx);
+		}
+		if (ret != TEST_SUCCESS || forced)
+			break;
+		printf("Checked RSS packet hashes with SIMD bitwidth: %u\n", bitwidths[i]);
+	}
+
+	if (bitwidth_changed)
+		rte_vect_set_max_simd_bitwidth(original_bitwidth);
+	return ret;
 }
 
 static int
@@ -1075,6 +1203,7 @@ static struct unit_test_suite thash_tests = {
 	TEST_CASE(test_toeplitz_hash_gfni_bulk),
 	TEST_CASE(test_big_tuple_gfni),
 	TEST_CASE(test_rss_ctx_create_free),
+	TEST_CASE(test_rss_packet_hashes),
 	TEST_CASE(test_create_invalid),
 	TEST_CASE(test_multiple_create),
 	TEST_CASE(test_free_null),

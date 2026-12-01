@@ -53,11 +53,35 @@ thash_scalar_36B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple)
 	return thash_scalar((const uint8_t *)ctx->data.key, tuple, 36);
 }
 
+uint32_t
+thash_scalar_12B_split(const struct rte_thash_rss_ctx *ctx,
+	const uint8_t *addresses, const uint8_t *ports)
+{
+	uint8_t tuple[12];
+
+	memcpy(tuple, addresses, 8);
+	memcpy(&tuple[8], ports, 4);
+	return thash_scalar((const uint8_t *)ctx->data.key, tuple, 12);
+}
+
+uint32_t
+thash_scalar_36B_split(const struct rte_thash_rss_ctx *ctx,
+	const uint8_t *addresses, const uint8_t *ports)
+{
+	uint8_t tuple[36];
+
+	memcpy(tuple, addresses, 32);
+	memcpy(&tuple[32], ports, 4);
+	return thash_scalar((const uint8_t *)ctx->data.key, tuple, 36);
+}
+
 static const struct thash_rss_ops scalar_ops = {
 	.hash_8 = thash_scalar_8B,
 	.hash_12 = thash_scalar_12B,
 	.hash_32 = thash_scalar_32B,
 	.hash_36 = thash_scalar_36B,
+	.hash_12_split = thash_scalar_12B_split,
+	.hash_36_split = thash_scalar_36B_split,
 };
 
 #ifdef CC_THASH_GFNI_AVX512_SUPPORT
@@ -66,6 +90,8 @@ static const struct thash_rss_ops gfni_avx512_ops = {
 	.hash_12 = thash_gfni_avx512_12B,
 	.hash_32 = thash_gfni_avx512_32B,
 	.hash_36 = thash_gfni_avx512_36B,
+	.hash_12_split = thash_gfni_avx512_12B_split,
+	.hash_36_split = thash_gfni_avx512_36B_split,
 };
 #endif
 
@@ -130,17 +156,6 @@ rte_thash_rss_ipv6_l3(const struct rte_thash_rss_ctx *ctx,
 	return 0;
 }
 
-static __rte_noinline uint32_t
-thash_ipv4_l4_gather(const struct rte_thash_rss_ctx *ctx,
-	const struct rte_ipv4_hdr *ip, const void *l4_hdr)
-{
-	uint8_t tuple[12];
-
-	memcpy(tuple, &ip->src_addr, 2 * sizeof(ip->src_addr));
-	memcpy(&tuple[8], l4_hdr, 4);
-	return ctx->ops->hash_12(ctx, tuple);
-}
-
 RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_thash_rss_ipv4_l4, 27.03)
 int
 rte_thash_rss_ipv4_l4(const struct rte_thash_rss_ctx *ctx,
@@ -152,20 +167,9 @@ rte_thash_rss_ipv4_l4(const struct rte_thash_rss_ctx *ctx,
 	if (l4_hdr == ip + 1)
 		*hash = ctx->ops->hash_12(ctx, (const uint8_t *)&ip->src_addr);
 	else
-		*hash = thash_ipv4_l4_gather(ctx, ip, l4_hdr);
+		*hash = ctx->ops->hash_12_split(ctx, (const uint8_t *)&ip->src_addr, l4_hdr);
 
 	return 0;
-}
-
-static __rte_noinline uint32_t
-thash_ipv6_l4_gather(const struct rte_thash_rss_ctx *ctx,
-	const struct rte_ipv6_hdr *ip, const void *l4_hdr)
-{
-	uint8_t tuple[36];
-
-	memcpy(tuple, &ip->src_addr, 2 * sizeof(ip->src_addr));
-	memcpy(&tuple[32], l4_hdr, 4);
-	return ctx->ops->hash_36(ctx, tuple);
 }
 
 RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_thash_rss_ipv6_l4, 27.03)
@@ -179,7 +183,7 @@ rte_thash_rss_ipv6_l4(const struct rte_thash_rss_ctx *ctx,
 	if (l4_hdr == ip + 1)
 		*hash = ctx->ops->hash_36(ctx, (const uint8_t *)&ip->src_addr);
 	else
-		*hash = thash_ipv6_l4_gather(ctx, ip, l4_hdr);
+		*hash = ctx->ops->hash_36_split(ctx, (const uint8_t *)&ip->src_addr, l4_hdr);
 
 	return 0;
 }
