@@ -12,7 +12,6 @@
 
 #ifndef RTE_EXEC_ENV_WINDOWS
 #include <net/if.h>
-#include <sys/uio.h>
 #endif
 
 #include <bus_driver.h>
@@ -33,12 +32,17 @@
 /* conversion from DPDK speed to PCAPNG */
 #define PCAPNG_MBPS_SPEED 1000000ull
 
+/* stream buffer size used by rte_pcapng_fdopen() */
+#define PCAPNG_BUF_SIZE	(64 * 1024)
+
 /* upper bound for strings in pcapng option data */
 #define PCAPNG_STR_MAX	UINT16_MAX
 
 /* Format of the capture file handle */
 struct rte_pcapng {
-	int  outfd;		/* output file */
+	FILE *outf;		/* output file */
+	int fd;			/* from rte_pcapng_fdopen(), else -1 */
+	bool autoflush;		/* flush the stream after each write */
 	unsigned int ports;	/* number of interfaces added */
 	uint64_t start_time;	/* ns since 1/1/1970 when opened */
 
@@ -47,50 +51,6 @@ struct rte_pcapng {
 };
 
 #ifdef RTE_EXEC_ENV_WINDOWS
-/*
- * Windows does not have writev() call.
- * Emulate this by copying to a new buffer.
- * The copy is necessary since pcapng needs to be thread-safe
- * and do atomic write operations.
- */
-
-#define IOV_MAX 128
-struct iovec {
-	void   *iov_base;
-	size_t  iov_len;
-};
-
-static ssize_t writev(int fd, const struct iovec *iov, int iovcnt)
-{
-	size_t bytes = 0;
-	uint8_t *ptr;
-	void *tmp_buf;
-	ssize_t ret;
-	int i;
-
-	for (i = 0; i < iovcnt; i++)
-		bytes += iov[i].iov_len;
-
-	if (unlikely(bytes == 0))
-		return 0;
-
-	tmp_buf = malloc(bytes);
-	if (unlikely(tmp_buf == NULL)) {
-		errno = ENOMEM;
-		return -1;
-	}
-
-	ptr = tmp_buf;
-	for (i = 0; i < iovcnt; i++) {
-		rte_memcpy(ptr, iov[i].iov_base, iov[i].iov_len);
-		ptr += iov[i].iov_len;
-	}
-
-	ret = write(fd, tmp_buf, bytes);
-	free(tmp_buf);
-	return ret;
-}
-
 #define IF_NAMESIZE	16
 /* compatibility wrapper because name is optional */
 #define if_indextoname(ifindex, ifname) NULL
@@ -114,6 +74,22 @@ pcapng_add_option(struct pcapng_option *popt, uint16_t code,
 		memcpy(popt->data, data, len);
 
 	return (struct pcapng_option *)((uint8_t *)popt + pcapng_optlen(len));
+}
+
+/* Write a whole block to the file. */
+static int
+pcapng_write_block(rte_pcapng_t *self, const void *buf, size_t len)
+{
+	if (fwrite(buf, len, 1, self->outf) != 1) {
+		rte_errno = errno;
+		return -1;
+	}
+
+	if (self->autoflush && fflush(self->outf) != 0) {
+		rte_errno = errno;
+		return -1;
+	}
+	return 0;
 }
 
 /*
@@ -145,8 +121,10 @@ pcapng_section_block(rte_pcapng_t *self,
 	len += sizeof(uint32_t);
 
 	buf = malloc(len);
-	if (buf == NULL)
-		return -ENOMEM;
+	if (buf == NULL) {
+		rte_errno = ENOMEM;
+		return -1;
+	}
 
 	hdr = (struct pcapng_section_header *)buf;
 	*hdr = (struct pcapng_section_header) {
@@ -179,9 +157,9 @@ pcapng_section_block(rte_pcapng_t *self,
 	/* clone block_length after option */
 	memcpy(opt, &hdr->block_length, sizeof(uint32_t));
 
-	ret = write(self->outfd, buf, len);
+	ret = pcapng_write_block(self, buf, len);
 	free(buf);
-	return ret < 0 ? -errno : 0;
+	return ret;
 }
 
 /* Write an interface block for a DPDK port */
@@ -306,14 +284,15 @@ rte_pcapng_add_interface(rte_pcapng_t *self, uint16_t port, uint16_t link_type,
 	/* clone block_length after options */
 	memcpy(opt, &hdr->block_length, sizeof(uint32_t));
 
-	ret = write(self->outfd, buf, len);
+	ret = pcapng_write_block(self, buf, len);
 	free(buf);
+	if (ret < 0)
+		return -1;
 
 	/* remember the file index only after successful write */
-	if (ret > 0)
-		self->port_index[port] = self->ports++;
+	self->port_index[port] = self->ports++;
 
-	return ret;
+	return len;
 }
 
 /*
@@ -387,9 +366,9 @@ rte_pcapng_write_stats(rte_pcapng_t *self, uint16_t port_id,
 	/* clone block_length after option */
 	memcpy(opt, &len, sizeof(uint32_t));
 
-	ret = write(self->outfd, buf, len);
+	ret = pcapng_write_block(self, buf, len);
 	free(buf);
-	return ret;
+	return ret < 0 ? -1 : (ssize_t)len;
 }
 
 RTE_EXPORT_SYMBOL(rte_pcapng_mbuf_size)
@@ -659,11 +638,12 @@ ssize_t
 rte_pcapng_write_packets(rte_pcapng_t *self,
 			 struct rte_mbuf *pkts[], uint16_t nb_pkts)
 {
-	struct iovec iov[IOV_MAX];
-	unsigned int i, cnt = 0;
-	ssize_t ret, total = 0;
+	FILE *outf = self->outf;
+	ssize_t total = 0;
 
-	for (i = 0; i < nb_pkts; i++) {
+	flockfile(outf);
+
+	for (unsigned int i = 0; i < nb_pkts; i++) {
 		struct rte_mbuf *m = pkts[i];
 		struct pcapng_enhance_packet_block *epb;
 
@@ -672,14 +652,14 @@ rte_pcapng_write_packets(rte_pcapng_t *self,
 		if (unlikely(epb->block_type != PCAPNG_ENHANCED_PACKET_BLOCK ||
 			     epb->block_length != rte_pktmbuf_pkt_len(m))) {
 			rte_errno = EINVAL;
-			return -1;
+			goto fail;
 		}
 
 		/* check that this interface was added. */
 		epb->interface_id = self->port_index[m->port];
 		if (unlikely(epb->interface_id > RTE_MAX_ETHPORTS)) {
 			rte_errno = EINVAL;
-			return -1;
+			goto fail;
 		}
 
 		/*
@@ -687,45 +667,46 @@ rte_pcapng_write_packets(rte_pcapng_t *self,
 		 * Map that to PCAPNG interface in file.
 		 */
 		do {
-			iov[cnt].iov_base = rte_pktmbuf_mtod(m, void *);
-			iov[cnt].iov_len = rte_pktmbuf_data_len(m);
+			size_t len = rte_pktmbuf_data_len(m);
 
-			/* If current iov is maxed out then send it */
-			if (++cnt == IOV_MAX) {
-				ret = writev(self->outfd, iov, cnt);
-				if (unlikely(ret < 0)) {
-					rte_errno = errno;
-					return -1;
-				}
-				cnt = 0;
-				total += ret;
+			if (unlikely(fwrite_unlocked(rte_pktmbuf_mtod(m, void *),
+						     1, len, outf) != len)) {
+				rte_errno = errno;
+				goto fail;
 			}
+			total += len;
 		} while ((m = m->next));
 	}
 
-	if (likely(cnt > 0)) {
-		ret = writev(self->outfd, iov, cnt);
-		if (unlikely(ret < 0)) {
-			rte_errno = errno;
-			return -1;
-		}
-		total += ret;
+	/*
+	 * Buffered data may still be short of the device, so the flush is
+	 * where a write error such as ENOSPC is seen.
+	 */
+	if (self->autoflush && unlikely(fflush(outf) != 0)) {
+		rte_errno = errno;
+		goto fail;
 	}
+
+	funlockfile(outf);
 	return total;
+
+fail:
+	funlockfile(outf);
+	return -1;
 }
 
 /* Create new pcapng writer handle */
-RTE_EXPORT_SYMBOL(rte_pcapng_fdopen)
+RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_pcapng_fopen, 27.03)
 rte_pcapng_t *
-rte_pcapng_fdopen(int fd,
-		  const char *osname, const char *hardware,
-		  const char *appname, const char *comment)
+rte_pcapng_fopen(FILE *f,
+		 const char *osname, const char *hardware,
+		 const char *appname, const char *comment)
 {
 	unsigned int i;
 	rte_pcapng_t *self;
-	int ret;
 
-	if ((osname && strlen(osname) > PCAPNG_STR_MAX) ||
+	if (f == NULL ||
+	    (osname && strlen(osname) > PCAPNG_STR_MAX) ||
 	    (hardware && strlen(hardware) > PCAPNG_STR_MAX) ||
 	    (appname && strlen(appname) > PCAPNG_STR_MAX) ||
 	    (comment && strlen(comment) > PCAPNG_STR_MAX)) {
@@ -739,7 +720,9 @@ rte_pcapng_fdopen(int fd,
 		return NULL;
 	}
 
-	self->outfd = fd;
+	self->outf = f;
+	self->fd = -1;
+	self->autoflush = false;
 	self->ports = 0;
 
 	/* Timestamps come from the TSC; if Hz is zero it is unusable. */
@@ -753,11 +736,8 @@ rte_pcapng_fdopen(int fd,
 	for (i = 0; i < RTE_MAX_ETHPORTS; i++)
 		self->port_index[i] = UINT32_MAX;
 
-	ret = pcapng_section_block(self, osname, hardware, appname, comment);
-	if (ret < 0) {
-		rte_errno = -ret;
+	if (pcapng_section_block(self, osname, hardware, appname, comment) < 0)
 		goto fail;
-	}
 
 	return self;
 fail:
@@ -765,12 +745,59 @@ fail:
 	return NULL;
 }
 
+RTE_EXPORT_SYMBOL(rte_pcapng_fdopen)
+rte_pcapng_t *
+rte_pcapng_fdopen(int fd,
+		  const char *osname, const char *hardware,
+		  const char *appname, const char *comment)
+{
+	rte_pcapng_t *self;
+	FILE *f;
+	int nfd;
+
+	/*
+	 * On failure the caller still owns fd and will close it,
+	 * so give stdio a duplicate that can be closed here.
+	 */
+	nfd = dup(fd);
+	if (nfd < 0) {
+		rte_errno = errno;
+		return NULL;
+	}
+
+	f = fdopen(nfd, "wb");
+	if (f == NULL) {
+		rte_errno = errno;
+		close(nfd);
+		return NULL;
+	}
+
+	/*
+	 * Buffer a whole burst rather than writing per mbuf segment, and
+	 * keep the previous behavior that data is in the file when the
+	 * write call returns by flushing at the end of each call.
+	 */
+	setvbuf(f, NULL, _IOFBF, PCAPNG_BUF_SIZE);
+
+	self = rte_pcapng_fopen(f, osname, hardware, appname, comment);
+	if (self == NULL) {
+		fclose(f);
+		return NULL;
+	}
+
+	self->fd = fd;
+	self->autoflush = true;
+	return self;
+}
+
 RTE_EXPORT_SYMBOL(rte_pcapng_close)
 void
 rte_pcapng_close(rte_pcapng_t *self)
 {
 	if (self) {
-		close(self->outfd);
+		fclose(self->outf);
+		if (self->fd >= 0)
+			close(self->fd);
 		free(self);
 	}
 }

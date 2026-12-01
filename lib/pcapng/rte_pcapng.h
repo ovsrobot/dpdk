@@ -20,6 +20,7 @@
 #define _RTE_PCAPNG_H_
 
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/types.h>
 
 #include <rte_mempool.h>
@@ -39,8 +40,12 @@ typedef struct rte_pcapng rte_pcapng_t;
 /**
  * Write data to existing open file
  *
+ * The stream is flushed after each write, so data is in the file
+ * when the write call returns.
+ *
  * @param fd
- *   file descriptor
+ *   file descriptor, closed by rte_pcapng_close().
+ *   On failure it is left open and the caller must close it.
  * @param osname
  *   Optional description of the operating system.
  *   Examples: "Debian 11", "Windows Server 22"
@@ -61,7 +66,41 @@ rte_pcapng_fdopen(int fd,
 		  const char *appname, const char *comment);
 
 /**
+ * @warning
+ * @b EXPERIMENTAL: this API may change without prior notice.
+ *
+ * Write data to existing open file
+ *
+ * @param f
+ *   stdio file handle, closed by rte_pcapng_close().
+ *   On failure it is left open and the caller must close it.
+ * @param osname
+ *   Optional description of the operating system.
+ *   Examples: "Debian 11", "Windows Server 22"
+ * @param hardware
+ *   Optional description of the hardware used to create this file.
+ *   Examples: "x86 Virtual Machine"
+ * @param appname
+ *   Optional: application name recorded in the pcapng file.
+ *   Example: "dpdk-dumpcap 1.0 (DPDK 20.11)"
+ * @param comment
+ *   Optional comment to add to file header.
+ * @return
+ *   handle to library, or NULL in case of error (and rte_errno is set).
+ */
+__rte_experimental
+rte_pcapng_t *
+rte_pcapng_fopen(FILE *f,
+		 const char *osname, const char *hardware,
+		 const char *appname, const char *comment);
+
+/**
  * Close capture file
+ *
+ * The stream is closed, which flushes anything still buffered.
+ * Errors from that final flush are not reported, so an application
+ * that needs to detect a full or failing device should call fflush()
+ * on its own stream before closing.
  *
  * @param self
  *  handle to library
@@ -210,6 +249,15 @@ rte_pcapng_mbuf_size(uint32_t length);
  * @warning
  * Do not pass original mbufs from transmit or receive
  * or file will be invalid pcapng format.
+ *
+ * When opened with rte_pcapng_fdopen() the stream is flushed before
+ * returning, so the data is in the file.
+ * When opened with rte_pcapng_fopen() the stream's buffering is used,
+ * and the application can call fflush() when the data needs to
+ * be in the file, for example for a live reader.
+ *
+ * This function uses stdio locking, so multiple threads may write
+ * packets to the same handle.
  *
  * @param self
  *  The handle to the packet capture file

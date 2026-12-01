@@ -2,7 +2,9 @@
  * Copyright (c) 2021 Microsoft Corporation
  */
 
+#include <errno.h>
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -551,8 +553,39 @@ fail:
 	return -1;
 }
 
+/* Open capture file with either rte_pcapng_fdopen() or rte_pcapng_fopen() */
+static rte_pcapng_t *
+open_pcapng(int tmp_fd, bool use_stdio, const char *appname)
+{
+	rte_pcapng_t *pcapng;
+	FILE *f;
+
+	if (!use_stdio) {
+		pcapng = rte_pcapng_fdopen(tmp_fd, NULL, NULL, appname, NULL);
+		if (pcapng == NULL) {
+			printf("rte_pcapng_fdopen failed: %s\n", rte_strerror(rte_errno));
+			close(tmp_fd);
+		}
+		return pcapng;
+	}
+
+	f = fdopen(tmp_fd, "wb");
+	if (f == NULL) {
+		perror("fdopen() failure");
+		close(tmp_fd);
+		return NULL;
+	}
+
+	pcapng = rte_pcapng_fopen(f, NULL, NULL, appname, NULL);
+	if (pcapng == NULL) {
+		printf("rte_pcapng_fopen failed: %s\n", rte_strerror(rte_errno));
+		fclose(f);
+	}
+	return pcapng;
+}
+
 static int
-test_write_packets(void)
+write_packets(bool use_stdio)
 {
 	char file_name[PATH_MAX] = "/tmp/pcapng_test_XXXXXX.pcapng";
 	rte_pcapng_t *pcapng = NULL;
@@ -567,12 +600,9 @@ test_write_packets(void)
 	printf("pcapng: output file %s\n", file_name);
 
 	/* open a test capture file */
-	pcapng = rte_pcapng_fdopen(tmp_fd, NULL, NULL, "pcapng_test", NULL);
-	if (pcapng == NULL) {
-		printf("rte_pcapng_fdopen failed\n");
-		close(tmp_fd);
+	pcapng = open_pcapng(tmp_fd, use_stdio, "pcapng_test");
+	if (pcapng == NULL)
 		goto fail;
-	}
 
 	/* Add interface to the file */
 	ret = rte_pcapng_add_interface(pcapng, port_id, DLT_EN10MB,
@@ -613,6 +643,74 @@ test_write_packets(void)
 fail:
 	rte_pcapng_close(pcapng);
 	return -1;
+}
+
+static int
+test_write_packets(void)
+{
+	return write_packets(false);
+}
+
+static int
+test_write_packets_fopen(void)
+{
+	return write_packets(true);
+}
+
+/*
+ * When open fails the caller still owns the file descriptor
+ * or stdio handle, it must not be closed by the library.
+ */
+static int
+test_open_fail(void)
+{
+	char file_name[PATH_MAX] = "/tmp/pcapng_test_XXXXXX.pcapng";
+	const size_t len = UINT16_MAX + 1;
+	rte_pcapng_t *pcapng;
+	char *comment;
+	FILE *f;
+	int tmp_fd;
+
+	pcapng = rte_pcapng_fopen(NULL, NULL, NULL, "pcapng_fail", NULL);
+	TEST_ASSERT_NULL(pcapng, "rte_pcapng_fopen(NULL) should fail");
+	TEST_ASSERT_EQUAL(rte_errno, EINVAL, "expected EINVAL got %d", rte_errno);
+
+	/* comment longer than pcapng option allows */
+	comment = malloc(len + 1);
+	TEST_ASSERT_NOT_NULL(comment, "malloc failed");
+	memset(comment, 'x', len);
+	comment[len] = '\0';
+
+	tmp_fd = mkstemps(file_name, strlen(".pcapng"));
+	if (tmp_fd == -1) {
+		free(comment);
+		TEST_ASSERT(false, "mkstemps() failed");
+	}
+	remove(file_name);
+
+	pcapng = rte_pcapng_fdopen(tmp_fd, NULL, NULL, "pcapng_fail", comment);
+	if (pcapng != NULL) {
+		rte_pcapng_close(pcapng);
+		free(comment);
+		TEST_ASSERT(false, "rte_pcapng_fdopen with long comment should fail");
+	}
+
+	f = fdopen(tmp_fd, "wb");
+	if (f == NULL) {
+		close(tmp_fd);
+		free(comment);
+		TEST_ASSERT(false, "fd closed by failed rte_pcapng_fdopen");
+	}
+
+	pcapng = rte_pcapng_fopen(f, NULL, NULL, "pcapng_fail", comment);
+	free(comment);
+	if (pcapng != NULL) {
+		rte_pcapng_close(pcapng);
+		TEST_ASSERT(false, "rte_pcapng_fopen with long comment should fail");
+	}
+
+	TEST_ASSERT_SUCCESS(fclose(f), "FILE closed by failed rte_pcapng_fopen");
+	return TEST_SUCCESS;
 }
 
 static int
@@ -798,6 +896,8 @@ unit_test_suite test_pcapng_suite  = {
 	.unit_test_cases = {
 		TEST_CASE(test_add_interface),
 		TEST_CASE(test_write_packets),
+		TEST_CASE(test_write_packets_fopen),
+		TEST_CASE(test_open_fail),
 		TEST_CASE(test_write_before_open),
 		TEST_CASE(test_pcapng_timestamp),
 		TEST_CASES_END()
