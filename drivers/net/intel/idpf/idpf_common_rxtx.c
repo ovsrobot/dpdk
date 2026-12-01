@@ -259,8 +259,7 @@ idpf_qc_split_tx_release_mbufs(struct ci_tx_queue *txq)
 
 	/* Scalar completion tags can outlive descriptor reuse, so drain every slot. */
 	for (uint16_t i = 0; i < txq->nb_tx_desc; i++) {
-		if (txq->tx_pending_pkts[i] != NULL)
-			rte_pktmbuf_free(txq->tx_pending_pkts[i]);
+		rte_pktmbuf_free(txq->tx_pending_pkts[i]);
 		txq->tx_pending_pkts[i] = NULL;
 	}
 }
