@@ -5,11 +5,15 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include <rte_net.h>
 #include <rte_mbuf.h>
 #include <rte_ip.h>
+#include <rte_tcp.h>
+#include <rte_udp.h>
 
 #include "test.h"
 
@@ -325,6 +329,210 @@ fail:
 	return -1;
 }
 
+/*
+ * Fill a new mbuf with pktdata and set the TX offload fields for it.
+ * l4_flag is RTE_MBUF_F_TX_{TCP,UDP,SCTP}_CKSUM or 0.
+ */
+static struct rte_mbuf *
+cksum_offload_mbuf(struct rte_mempool *pool, const char *pktdata, size_t len,
+		   uint64_t l4_flag, bool ip_cksum)
+{
+	struct rte_net_hdr_lens hdr_lens;
+	struct rte_mbuf *m;
+	uint32_t ptype;
+	char *data;
+
+	m = rte_pktmbuf_alloc(pool);
+	if (m == NULL)
+		return NULL;
+	data = rte_pktmbuf_append(m, len);
+	if (data == NULL) {
+		rte_pktmbuf_free(m);
+		return NULL;
+	}
+	memcpy(data, pktdata, len);
+
+	ptype = rte_net_get_ptype(m, &hdr_lens, RTE_PTYPE_ALL_MASK);
+	m->l2_len = hdr_lens.l2_len;
+	m->l3_len = hdr_lens.l3_len;
+	m->ol_flags = l4_flag;
+	if (RTE_ETH_IS_IPV4_HDR(ptype)) {
+		m->ol_flags |= RTE_MBUF_F_TX_IPV4;
+		if (ip_cksum)
+			m->ol_flags |= RTE_MBUF_F_TX_IP_CKSUM;
+	} else {
+		m->ol_flags |= RTE_MBUF_F_TX_IPV6;
+	}
+	return m;
+}
+
+/* Offset of the L4 checksum field in m, or 0 if l4_flag has none */
+static size_t
+cksum_offload_l4_off(const struct rte_mbuf *m, uint64_t l4_flag)
+{
+	size_t off = m->l2_len + m->l3_len;
+
+	if (l4_flag == RTE_MBUF_F_TX_TCP_CKSUM)
+		return off + offsetof(struct rte_tcp_hdr, cksum);
+	if (l4_flag == RTE_MBUF_F_TX_UDP_CKSUM)
+		return off + offsetof(struct rte_udp_hdr, dgram_cksum);
+	return 0;
+}
+
+/* Overwrite the checksums the offload flags ask for with garbage */
+static void
+cksum_offload_corrupt(struct rte_mbuf *m, uint64_t l4_flag)
+{
+	size_t off = cksum_offload_l4_off(m, l4_flag);
+	uint16_t bad = 0xdead;
+
+	if (m->ol_flags & RTE_MBUF_F_TX_IP_CKSUM) {
+		struct rte_ipv4_hdr *ip = rte_pktmbuf_mtod_offset(m,
+				struct rte_ipv4_hdr *, m->l2_len);
+
+		ip->hdr_checksum = bad;
+	}
+	if (off != 0)
+		memcpy(rte_pktmbuf_mtod_offset(m, void *, off), &bad, sizeof(bad));
+}
+
+/* Compare the whole packet in m with expect */
+static int
+cksum_offload_equal(const struct rte_mbuf *m, const char *expect, size_t len)
+{
+	char buf[MBUF_DATA_SIZE];
+	const void *data;
+
+	if (rte_pktmbuf_pkt_len(m) != len || len > sizeof(buf))
+		return -1;
+	data = rte_pktmbuf_read(m, 0, len, buf);
+	return data != NULL && memcmp(data, expect, len) == 0 ? 0 : -1;
+}
+
+/*
+ * rte_net_ip_udptcp_cksum_mbuf() restores the original checksums of a
+ * packet whose checksums were corrupted, in place for a direct mbuf.
+ */
+static int
+test_cksum_offload(struct rte_mempool *pool, const char *pktdata, size_t len,
+		   uint64_t l4_flag)
+{
+	struct rte_mbuf *m, *r;
+
+	m = cksum_offload_mbuf(pool, pktdata, len, l4_flag, true);
+	if (m == NULL)
+		GOTO_FAIL("Cannot build mbuf");
+	cksum_offload_corrupt(m, l4_flag);
+
+	r = rte_net_ip_udptcp_cksum_mbuf(m);
+	if (r != m)
+		GOTO_FAIL("Expected in-place update of a direct mbuf");
+	if (cksum_offload_equal(r, pktdata, len) != 0)
+		GOTO_FAIL("Checksums not restored");
+
+	rte_pktmbuf_free(m);
+	return 0;
+fail:
+	rte_pktmbuf_free(m);
+	return -1;
+}
+
+/* Edge cases of rte_net_ip_udptcp_cksum_mbuf(), using the IPv4/TCP packet */
+static int
+test_cksum_offload_cases(struct rte_mempool *pool)
+{
+	const char *pkt = test_cksum_ipv4_tcp;
+	const size_t len = sizeof(test_cksum_ipv4_tcp);
+	struct rte_mbuf *m = NULL, *clone = NULL, *r, *seg2;
+	size_t l4_off;
+	char *data;
+
+	/* No offload flags: nothing changes */
+	m = cksum_offload_mbuf(pool, pkt, len, 0, false);
+	if (m == NULL)
+		GOTO_FAIL("Cannot build mbuf");
+	m->ol_flags = 0;
+	if (rte_net_ip_udptcp_cksum_mbuf(m) != m || cksum_offload_equal(m, pkt, len) != 0)
+		GOTO_FAIL("Packet changed without offload flags");
+	rte_pktmbuf_free(m);
+
+	/* IPv4 checksum only: the L4 checksum is left alone */
+	m = cksum_offload_mbuf(pool, pkt, len, 0, true);
+	if (m == NULL)
+		GOTO_FAIL("Cannot build mbuf");
+	l4_off = cksum_offload_l4_off(m, RTE_MBUF_F_TX_TCP_CKSUM);
+	cksum_offload_corrupt(m, RTE_MBUF_F_TX_TCP_CKSUM);
+	if (rte_net_ip_udptcp_cksum_mbuf(m) != m ||
+	    rte_ipv4_cksum(rte_pktmbuf_mtod_offset(m, void *, m->l2_len)) != 0 ||
+	    *rte_pktmbuf_mtod_offset(m, uint16_t *, l4_off) != 0xdead)
+		GOTO_FAIL("IP-only offload touched the L4 checksum or missed the IP one");
+	rte_pktmbuf_free(m);
+
+	/* SCTP checksum offload is not supported */
+	m = cksum_offload_mbuf(pool, pkt, len, RTE_MBUF_F_TX_SCTP_CKSUM, true);
+	if (m == NULL)
+		GOTO_FAIL("Cannot build mbuf");
+	if (rte_net_ip_udptcp_cksum_mbuf(m) != NULL)
+		GOTO_FAIL("Expected NULL for SCTP checksum offload");
+	rte_pktmbuf_free(m);
+
+	/* Headers shorter than L2 + L3 */
+	m = cksum_offload_mbuf(pool, pkt, len, RTE_MBUF_F_TX_TCP_CKSUM, true);
+	if (m == NULL)
+		GOTO_FAIL("Cannot build mbuf");
+	rte_pktmbuf_trim(m, len - (m->l2_len + m->l3_len - 1));
+	if (rte_net_ip_udptcp_cksum_mbuf(m) != NULL)
+		GOTO_FAIL("Expected NULL for truncated headers");
+	rte_pktmbuf_free(m);
+
+	/* Shared (indirect) mbuf: headers are copied, the original is untouched */
+	m = cksum_offload_mbuf(pool, pkt, len, RTE_MBUF_F_TX_TCP_CKSUM, true);
+	if (m == NULL)
+		GOTO_FAIL("Cannot build mbuf");
+	cksum_offload_corrupt(m, RTE_MBUF_F_TX_TCP_CKSUM);
+	clone = rte_pktmbuf_clone(m, pool);
+	if (clone == NULL)
+		GOTO_FAIL("Cannot clone mbuf");
+	clone->l2_len = m->l2_len;
+	clone->l3_len = m->l3_len;
+	clone->ol_flags |= m->ol_flags;
+	r = rte_net_ip_udptcp_cksum_mbuf(clone);
+	if (r == NULL || r == clone || cksum_offload_equal(r, pkt, len) != 0)
+		GOTO_FAIL("Shared mbuf: checksums not restored in a new header segment");
+	rte_pktmbuf_free(r);
+	clone = NULL;
+	if (cksum_offload_equal(m, pkt, len) == 0)
+		GOTO_FAIL("Shared mbuf: original data was modified");
+	rte_pktmbuf_free(m);
+
+	/* L4 header split across segments: linearized, then updated */
+	m = cksum_offload_mbuf(pool, pkt, len, RTE_MBUF_F_TX_TCP_CKSUM, true);
+	if (m == NULL)
+		GOTO_FAIL("Cannot build mbuf");
+	cksum_offload_corrupt(m, RTE_MBUF_F_TX_TCP_CKSUM);
+	seg2 = rte_pktmbuf_alloc(pool);
+	if (seg2 == NULL)
+		GOTO_FAIL("Cannot allocate mbuf");
+	data = rte_pktmbuf_append(seg2, len - (m->l2_len + m->l3_len + 4));
+	memcpy(data, rte_pktmbuf_mtod_offset(m, char *, m->l2_len + m->l3_len + 4),
+	       rte_pktmbuf_data_len(seg2));
+	rte_pktmbuf_trim(m, rte_pktmbuf_data_len(seg2));
+	if (rte_pktmbuf_chain(m, seg2) != 0) {
+		rte_pktmbuf_free(seg2);
+		GOTO_FAIL("Cannot chain mbuf");
+	}
+	r = rte_net_ip_udptcp_cksum_mbuf(m);
+	if (r != m || !rte_pktmbuf_is_contiguous(r) || cksum_offload_equal(r, pkt, len) != 0)
+		GOTO_FAIL("Split headers: not linearized or checksums not restored");
+	rte_pktmbuf_free(m);
+
+	return 0;
+fail:
+	rte_pktmbuf_free(clone);
+	rte_pktmbuf_free(m);
+	return -1;
+}
+
 static int
 test_cksum(void)
 {
@@ -363,6 +571,29 @@ test_cksum(void)
 			  test_cksum_ipv4_tcp_multi_segs_len,
 			  sizeof(test_cksum_ipv4_tcp_multi_segs_len)) < 0)
 		GOTO_FAIL("checksum error on mbuf chain check");
+
+	if (test_cksum_offload(pktmbuf_pool, test_cksum_ipv4_tcp,
+			       sizeof(test_cksum_ipv4_tcp), RTE_MBUF_F_TX_TCP_CKSUM) < 0)
+		GOTO_FAIL("checksum offload error on ipv4_tcp");
+
+	if (test_cksum_offload(pktmbuf_pool, test_cksum_ipv6_tcp,
+			       sizeof(test_cksum_ipv6_tcp), RTE_MBUF_F_TX_TCP_CKSUM) < 0)
+		GOTO_FAIL("checksum offload error on ipv6_tcp");
+
+	if (test_cksum_offload(pktmbuf_pool, test_cksum_ipv4_udp,
+			       sizeof(test_cksum_ipv4_udp), RTE_MBUF_F_TX_UDP_CKSUM) < 0)
+		GOTO_FAIL("checksum offload error on ipv4_udp");
+
+	if (test_cksum_offload(pktmbuf_pool, test_cksum_ipv6_udp,
+			       sizeof(test_cksum_ipv6_udp), RTE_MBUF_F_TX_UDP_CKSUM) < 0)
+		GOTO_FAIL("checksum offload error on ipv6_udp");
+
+	if (test_cksum_offload(pktmbuf_pool, test_cksum_ipv4_opts_udp,
+			       sizeof(test_cksum_ipv4_opts_udp), RTE_MBUF_F_TX_UDP_CKSUM) < 0)
+		GOTO_FAIL("checksum offload error on ipv4_opts_udp");
+
+	if (test_cksum_offload_cases(pktmbuf_pool) < 0)
+		GOTO_FAIL("checksum offload edge cases");
 
 	rte_mempool_free(pktmbuf_pool);
 
