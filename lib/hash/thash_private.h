@@ -13,4 +13,16 @@
 uint32_t
 thash_get_rand_poly(uint32_t poly_degree);
 
+uint32_t
+thash_gfni_avx512_8B(const uint64_t *mtrx, const uint8_t *tuple);
+
+uint32_t
+thash_gfni_avx512_12B(const uint64_t *mtrx, const uint8_t *tuple);
+
+uint32_t
+thash_gfni_avx512_32B(const uint64_t *mtrx, const uint8_t *tuple);
+
+uint32_t
+thash_gfni_avx512_36B(const uint64_t *mtrx, const uint8_t *tuple);
+
 #endif /* THASH_PRIVATE_H */

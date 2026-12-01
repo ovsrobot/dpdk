@@ -29,3 +29,11 @@ sources = files(
 deps += ['net']
 deps += ['ring']
 deps += ['rcu']
+
+if dpdk_conf.has('RTE_ARCH_X86') and cc_has_avx512
+        thash_gfni_cflags = ['-mgfni', '-mavx512vbmi']
+        if cc.has_multi_arguments(thash_gfni_cflags)
+                sources_avx512 += files('thash_gfni_avx512.c')
+                cflags_avx512 += thash_gfni_cflags
+        endif
+endif
