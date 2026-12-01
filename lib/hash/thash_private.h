@@ -25,4 +25,16 @@ thash_gfni_avx512_32B(const uint64_t *mtrx, const uint8_t *tuple);
 uint32_t
 thash_gfni_avx512_36B(const uint64_t *mtrx, const uint8_t *tuple);
 
+uint32_t
+thash_scalar_8B(const uint8_t *key, const uint8_t *tuple);
+
+uint32_t
+thash_scalar_12B(const uint8_t *key, const uint8_t *tuple);
+
+uint32_t
+thash_scalar_32B(const uint8_t *key, const uint8_t *tuple);
+
+uint32_t
+thash_scalar_36B(const uint8_t *key, const uint8_t *tuple);
+
 #endif /* THASH_PRIVATE_H */

@@ -24,6 +24,7 @@ sources = files(
         'rte_thash.c',
         'rte_thash_gfni.c',
         'rte_thash_gf2_poly_math.c',
+        'thash_rss.c',
 )
 
 deps += ['net']
