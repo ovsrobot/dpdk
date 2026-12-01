@@ -74,19 +74,28 @@ struct rte_thash_ctx {
 	uint8_t		hash_key[];
 };
 
+bool
+thash_gfni_avx512_usable(void)
+{
+#ifdef RTE_ARCH_X86
+	return rte_cpu_get_flag_enabled(RTE_CPUFLAG_GFNI) > 0 &&
+			rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512VBMI) > 0 &&
+			rte_vect_get_max_simd_bitwidth() >= RTE_VECT_SIMD_512;
+#else
+	return false;
+#endif
+}
+
 RTE_EXPORT_SYMBOL(rte_thash_gfni_supported)
 int
 rte_thash_gfni_supported(void)
 {
 #ifdef RTE_THASH_GFNI_DEFINED
-	if (rte_cpu_get_flag_enabled(RTE_CPUFLAG_GFNI) &&
-			(rte_vect_get_max_simd_bitwidth() >=
-			RTE_VECT_SIMD_512))
-		return 1;
-#endif
-
+	return thash_gfni_avx512_usable();
+#else
 	return 0;
-};
+#endif
+}
 
 RTE_EXPORT_SYMBOL(rte_thash_complete_matrix)
 void

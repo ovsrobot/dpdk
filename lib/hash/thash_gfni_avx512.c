@@ -11,25 +11,25 @@
 #endif
 
 uint32_t
-thash_gfni_avx512_8B(const uint64_t *mtrx, const uint8_t *tuple)
+thash_gfni_avx512_8B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple)
 {
-	return rte_thash_gfni(mtrx, tuple, 8);
+	return rte_thash_gfni(ctx->data.matrices, tuple, 8);
 }
 
 uint32_t
-thash_gfni_avx512_12B(const uint64_t *mtrx, const uint8_t *tuple)
+thash_gfni_avx512_12B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple)
 {
-	return rte_thash_gfni(mtrx, tuple, 12);
+	return rte_thash_gfni(ctx->data.matrices, tuple, 12);
 }
 
 uint32_t
-thash_gfni_avx512_32B(const uint64_t *mtrx, const uint8_t *tuple)
+thash_gfni_avx512_32B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple)
 {
-	return rte_thash_gfni(mtrx, tuple, 32);
+	return rte_thash_gfni(ctx->data.matrices, tuple, 32);
 }
 
 uint32_t
-thash_gfni_avx512_36B(const uint64_t *mtrx, const uint8_t *tuple)
+thash_gfni_avx512_36B(const struct rte_thash_rss_ctx *ctx, const uint8_t *tuple)
 {
-	return rte_thash_gfni(mtrx, tuple, 36);
+	return rte_thash_gfni(ctx->data.matrices, tuple, 36);
 }

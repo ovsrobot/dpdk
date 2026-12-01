@@ -8,6 +8,7 @@ headers = files(
         'rte_jhash.h',
         'rte_thash.h',
         'rte_thash_gfni.h',
+        'rte_thash_rss.h',
 )
 indirect_headers += files(
         'rte_crc_arm64.h',
@@ -36,5 +37,6 @@ if dpdk_conf.has('RTE_ARCH_X86') and cc_has_avx512
         if cc.has_multi_arguments(thash_gfni_cflags)
                 sources_avx512 += files('thash_gfni_avx512.c')
                 cflags_avx512 += thash_gfni_cflags
+                cflags += '-DCC_THASH_GFNI_AVX512_SUPPORT'
         endif
 endif

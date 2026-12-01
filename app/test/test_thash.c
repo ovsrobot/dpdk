@@ -4,6 +4,7 @@
 
 #include <rte_common.h>
 #include <rte_eal.h>
+#include <rte_errno.h>
 #include <rte_ip.h>
 #include <rte_random.h>
 #include <rte_malloc.h>
@@ -12,6 +13,7 @@
 #include "test.h"
 
 #include <rte_thash.h>
+#include <rte_thash_rss.h>
 
 #define HASH_MSK(reta_sz)	((1 << reta_sz) - 1)
 #define TUPLE_SZ	(RTE_THASH_V4_L4_LEN * 4)
@@ -362,6 +364,40 @@ test_big_tuple_gfni(void)
 
 	if (hash_1 != hash_2)
 		return -TEST_FAILED;
+
+	return TEST_SUCCESS;
+}
+
+static int
+test_rss_ctx_create_free(void)
+{
+	struct rte_thash_rss_ctx *ctx1;
+	struct rte_thash_rss_ctx *ctx2;
+
+	ctx1 = rte_thash_rss_ctx_create(NULL, sizeof(default_rss_key), 0);
+	TEST_ASSERT_NULL(ctx1, "Created context with NULL key");
+	TEST_ASSERT_EQUAL(rte_errno, EINVAL, "Wrong rte_errno for NULL key");
+
+	ctx1 = rte_thash_rss_ctx_create(default_rss_key, sizeof(default_rss_key) - 1, 0);
+	TEST_ASSERT_NULL(ctx1, "Created context with short key");
+	TEST_ASSERT_EQUAL(rte_errno, EINVAL, "Wrong rte_errno for short key");
+
+	ctx1 = rte_thash_rss_ctx_create(default_rss_key, sizeof(default_rss_key), 1);
+	TEST_ASSERT_NULL(ctx1, "Created context with non-zero flags");
+	TEST_ASSERT_EQUAL(rte_errno, EINVAL, "Wrong rte_errno for non-zero flags");
+
+	ctx1 = rte_thash_rss_ctx_create(default_rss_key, sizeof(default_rss_key), 0);
+	TEST_ASSERT_NOT_NULL(ctx1, "Failed to create context");
+
+	ctx2 = rte_thash_rss_ctx_create(big_rss_key, sizeof(big_rss_key), 0);
+	if (ctx2 == NULL)
+		rte_thash_rss_ctx_free(ctx1);
+	TEST_ASSERT_NOT_NULL(ctx2, "Failed to create context with long key");
+	TEST_ASSERT(ctx1 != ctx2, "Created contexts have the same address");
+
+	rte_thash_rss_ctx_free(ctx1);
+	rte_thash_rss_ctx_free(ctx2);
+	rte_thash_rss_ctx_free(NULL);
 
 	return TEST_SUCCESS;
 }
@@ -1038,6 +1074,7 @@ static struct unit_test_suite thash_tests = {
 	TEST_CASE(test_toeplitz_hash_rand_data),
 	TEST_CASE(test_toeplitz_hash_gfni_bulk),
 	TEST_CASE(test_big_tuple_gfni),
+	TEST_CASE(test_rss_ctx_create_free),
 	TEST_CASE(test_create_invalid),
 	TEST_CASE(test_multiple_create),
 	TEST_CASE(test_free_null),
