@@ -799,8 +799,7 @@ cn20k_tls_write_sa_create(struct roc_cpt *roc_cpt, struct roc_cpt_lf *lf,
 
 	rte_atomic_thread_fence(rte_memory_order_seq_cst);
 
-	if (tls->write_sa != NULL)
-		rte_free(tls->write_sa);
+	rte_free(tls->write_sa);
 	tls->write_sa = write_sa;
 sa_dptr_free:
 	plt_free(sa_dptr);
