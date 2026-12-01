@@ -415,8 +415,7 @@ otx_ep_cn20k_setup_mbox(struct otx_ep_device *otx_ep)
 	return 0;
 
 free_mbox:
-	if (mbox_info->bbuf_base)
-		rte_free(mbox_info->bbuf_base);
+	rte_free(mbox_info->bbuf_base);
 	rte_free(mbox_info);
 	otx_ep->mbox_info = NULL;
 	return ret;
@@ -430,8 +429,7 @@ otx_ep_cn20k_delete_mbox(struct otx_ep_device *otx_ep)
 	if (!mbox_info)
 		return;
 
-	if (mbox_info->bbuf_base)
-		rte_free(mbox_info->bbuf_base);
+	rte_free(mbox_info->bbuf_base);
 
 	rte_free(mbox_info);
 	otx_ep->mbox_info = NULL;
