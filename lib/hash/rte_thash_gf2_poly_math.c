@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2024 Intel Corporation
  */
-#include <eal_export.h>
 #include <rte_random.h>
 #include <rte_common.h>
 #include <rte_bitops.h>
 #include <rte_debug.h>
 #include <rte_thash.h>
 #include <rte_log.h>
+
+#include "thash_private.h"
 
 #define MAX_POLY_DEGREE 32
 #define MAX_TOEPLITZ_KEY_LENGTH 64
@@ -242,7 +243,6 @@ thash_test_poly_order(uint32_t poly, int degree)
 	return 0;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(thash_get_rand_poly)
 uint32_t
 thash_get_rand_poly(uint32_t poly_degree)
 {
