@@ -56,6 +56,12 @@ run_pdump_client_tests(void)
 	struct rte_eth_dev *eth_dev = NULL;
 	char poolname[] = "mbuf_pool_client";
 
+	ret = rte_pdump_init();
+	if (ret < 0) {
+		printf("rte_pdump_init failed\n");
+		return -1;
+	}
+
 	ret = test_get_mempool(&mp, poolname);
 	if (ret < 0)
 		return -1;
@@ -118,6 +124,11 @@ run_pdump_client_tests(void)
 		test_ring_free(ring_client);
 	if (mp != NULL)
 		test_mp_free(mp);
+
+	if (rte_pdump_uninit() < 0) {
+		printf("rte_pdump_uninit failed\n");
+		return -1;
+	}
 
 	return ret;
 }
@@ -192,7 +203,9 @@ run_pdump_server_tests(void)
 	snprintf(core_str, sizeof(core_str), "%u", rte_get_main_lcore());
 
 	ret = test_pdump_init();
-	ret |= launch_p(argv1);
+	/* process_dup() returns the raw wait() status, not a negative errno */
+	if (launch_p(argv1) != 0)
+		ret = -1;
 	ret |= test_pdump_uninit();
 	return ret;
 }
