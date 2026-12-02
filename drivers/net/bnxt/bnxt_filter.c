@@ -151,10 +151,9 @@ void bnxt_free_filter_mem(struct bnxt *bp)
 	bp->filter_info = NULL;
 
 	for (i = 0; i < bp->pf->max_vfs; i++) {
-		STAILQ_FOREACH(filter, &bp->pf->vf_info[i].filter, next) {
+		while ((filter = STAILQ_FIRST(&bp->pf->vf_info[i].filter))) {
+			STAILQ_REMOVE_HEAD(&bp->pf->vf_info[i].filter, next);
 			rte_free(filter);
-			STAILQ_REMOVE(&bp->pf->vf_info[i].filter, filter,
-				      bnxt_filter_info, next);
 		}
 	}
 }
