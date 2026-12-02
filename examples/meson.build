@@ -50,6 +50,7 @@ all_examples = [
         'service_cores',
         'skeleton',
         'timer',
+        'txpp',
         'vdpa',
         'vhost',
         'vhost_blk',
