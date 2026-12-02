@@ -68,6 +68,12 @@ New Features
   for example a hardware Rx timestamp.
   ``rte_pcapng_copy()`` is unchanged and still uses the TSC at copy time.
 
+* **Added pcapng API to capture to a stdio stream.**
+
+  Added the experimental ``rte_pcapng_fopen()`` function,
+  which takes an already open ``FILE *`` instead of a file descriptor.
+  This allows capturing to a pipe or a compressed stream.
+
 
 Removed Items
 -------------

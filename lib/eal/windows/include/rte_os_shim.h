@@ -34,6 +34,13 @@
 #define fileno(f) _fileno(f)
 #define isatty(fd) _isatty(fd)
 #define access(path, mode) _access(path, mode)
+#define dup(fd) _dup(fd)
+#define fdopen(fd, mode) _fdopen(fd, mode)
+
+/* Windows spells the stdio locking functions with a leading underscore. */
+#define flockfile(f) _lock_file(f)
+#define funlockfile(f) _unlock_file(f)
+#define fwrite_unlocked(ptr, size, n, f) _fwrite_nolock(ptr, size, n, f)
 
 #define IPVERSION	4
 
