@@ -6,6 +6,7 @@
 
 #include <eal_export.h>
 #include <rte_log.h>
+#include <rte_queue.h>
 
 #include "roc_api.h"
 #include "roc_priv.h"
@@ -16,7 +17,6 @@
 #include <stdlib.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
-#include <sys/queue.h>
 #include <unistd.h>
 
 /*

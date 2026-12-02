@@ -4,7 +4,7 @@
  */
 
 #include <errno.h>
-#include <sys/queue.h>
+#include <rte_queue.h>
 #include <bus_pci_driver.h>
 #include <rte_malloc.h>
 #include <rte_flow.h>

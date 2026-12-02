@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <inttypes.h>
-#include <sys/queue.h>
+#include <rte_queue.h>
 #include <stdbool.h>
 
 #include <rte_common.h>
@@ -330,7 +330,7 @@ LIST_HEAD(ice_list_head, ice_list_entry);
 #define LIST_HEAD_TYPE     ice_list_head
 #define INIT_LIST_HEAD(list_head)  LIST_INIT(list_head)
 #define LIST_DEL(entry)            LIST_REMOVE(entry, next)
-/* LIST_EMPTY(list_head)) the same in sys/queue.h */
+/* LIST_EMPTY(list_head)) the same in rte_queue.h */
 
 /*Note parameters are swapped*/
 #define LIST_FIRST_ENTRY(head, type, field) (type *)((head)->lh_first)

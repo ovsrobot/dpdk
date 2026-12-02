@@ -7,8 +7,8 @@
 #include <stdarg.h>
 #include <errno.h>
 #include <string.h>
-#include <sys/queue.h>
 
+#include <rte_queue.h>
 #include <rte_interrupts.h>
 #include <rte_log.h>
 #include <rte_debug.h>

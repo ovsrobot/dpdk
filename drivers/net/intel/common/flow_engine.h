@@ -8,11 +8,11 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/queue.h>
 
 #include <rte_bitops.h>
 #include <rte_errno.h>
 #include <rte_malloc.h>
+#include <rte_queue.h>
 
 #include <ethdev_driver.h>
 #include <rte_flow.h>
