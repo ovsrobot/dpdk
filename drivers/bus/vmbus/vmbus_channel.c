@@ -10,7 +10,7 @@
 
 #include <eal_export.h>
 #include <rte_eal.h>
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include <rte_log.h>
 #include <rte_malloc.h>
 #include <rte_atomic.h>

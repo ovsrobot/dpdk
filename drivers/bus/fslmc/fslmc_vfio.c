@@ -1683,7 +1683,7 @@ fslmc_vfio_process_group(void)
 	int ret;
 
 	/* Process MPORTAL - should be initialized first */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+	TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
 		dev = RTE_BUS_DEVICE(rte_dev, *dev);
 		if (dev->dev_type != DPAA2_MPORTAL)
 			continue;
@@ -1697,7 +1697,7 @@ fslmc_vfio_process_group(void)
 	}
 
 	/* Remove any remaining MPORTAL devices */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+	TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
 		dev = RTE_BUS_DEVICE(rte_dev, *dev);
 		if (dev->dev_type == DPAA2_MPORTAL)
 			fslmc_remove_control_device(dev);
@@ -1706,7 +1706,7 @@ fslmc_vfio_process_group(void)
 	/* Process DPRC device next as it updates endpoint of
 	 * other devices.
 	 */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+	TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
 		dev = RTE_BUS_DEVICE(rte_dev, *dev);
 		if (dev->dev_type != DPAA2_DPRC)
 			continue;
@@ -1719,7 +1719,7 @@ fslmc_vfio_process_group(void)
 	}
 
 	/* Process remaining control devices */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+	TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
 		dev = RTE_BUS_DEVICE(rte_dev, *dev);
 		switch (dev->dev_type) {
 		case DPAA2_CON:

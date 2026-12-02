@@ -26,7 +26,6 @@
 #include <rte_interrupts.h>
 #include <dev_driver.h>
 #include <bus_driver.h>
-#include <rte_tailq.h>
 #include <rte_devargs.h>
 #include <rte_mbuf.h>
 #include <rte_mbuf_dyn.h>

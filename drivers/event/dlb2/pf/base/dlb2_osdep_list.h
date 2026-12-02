@@ -5,7 +5,7 @@
 #ifndef __DLB2_OSDEP_LIST_H
 #define __DLB2_OSDEP_LIST_H
 
-#include <rte_tailq.h>
+#include <rte_queue.h>
 
 struct dlb2_list_entry {
 	TAILQ_ENTRY(dlb2_list_entry) node;

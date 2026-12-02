@@ -3,6 +3,7 @@
  * All Rights Reserved.
  */
 
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -12,7 +13,6 @@
 
 #include <rte_eal.h>
 #include <rte_uuid.h>
-#include <rte_tailq.h>
 #include <rte_log.h>
 #include <rte_devargs.h>
 #include <rte_memory.h>

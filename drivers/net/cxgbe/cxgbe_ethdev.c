@@ -23,7 +23,6 @@
 #include <bus_pci_driver.h>
 #include <rte_branch_prediction.h>
 #include <rte_memory.h>
-#include <rte_tailq.h>
 #include <rte_eal.h>
 #include <rte_alarm.h>
 #include <rte_ether.h>

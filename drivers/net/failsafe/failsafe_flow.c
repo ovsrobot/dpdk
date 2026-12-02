@@ -9,7 +9,6 @@
 
 #include <rte_errno.h>
 #include <rte_malloc.h>
-#include <rte_tailq.h>
 #include <rte_flow.h>
 #include <rte_flow_driver.h>
 
@@ -186,7 +185,7 @@ fs_flow_flush(struct rte_eth_dev *dev,
 			return ret;
 		}
 	}
-	RTE_TAILQ_FOREACH_SAFE(flow, &PRIV(dev)->flow_list, next, tmp) {
+	TAILQ_FOREACH_SAFE(flow, &PRIV(dev)->flow_list, next, tmp) {
 		TAILQ_REMOVE(&PRIV(dev)->flow_list, flow, next);
 		fs_flow_release(&flow);
 	}

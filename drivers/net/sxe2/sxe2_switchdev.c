@@ -3,7 +3,7 @@
  */
 
 #include <rte_os.h>
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include "sxe2_osal.h"
 #include "sxe2_mac.h"
 #include "sxe2_common_log.h"

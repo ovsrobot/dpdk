@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright (c) 2022 NVIDIA Corporation & Affiliates
  */
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
@@ -9,7 +10,6 @@
 #include <rte_errno.h>
 #include <rte_io.h>
 #include <rte_alarm.h>
-#include <rte_tailq.h>
 #include <rte_ring_elem.h>
 #include <rte_ring_peek.h>
 

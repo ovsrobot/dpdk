@@ -8,7 +8,7 @@
 
 #include <rte_common.h>
 #include <rte_flow.h>
-#include <rte_tailq.h>
+#include <rte_queue.h>
 
 #include "efx.h"
 

@@ -17,7 +17,6 @@
 #include <ethdev_driver.h>
 #include <rte_flow.h>
 #include <flow_graph.h>
-#include <rte_tailq.h>
 #include <rte_rwlock.h>
 #include <rte_hexdump.h>
 
@@ -741,7 +740,7 @@ ci_flow_engine_conf_clear(struct ci_flow_engine_conf *engine_conf)
 {
 	struct ci_flow *flow, *tmp;
 
-	RTE_TAILQ_FOREACH_SAFE(flow, &engine_conf->flows, node, tmp) {
+	TAILQ_FOREACH_SAFE(flow, &engine_conf->flows, node, tmp) {
 		struct ci_flow_engine_ref engine_ref;
 		struct rte_flow_error error = {0};
 		int unregister_ret;
@@ -1254,7 +1253,7 @@ ci_flow_flush(struct ci_flow_engine_conf *engine_conf,
 
 	rte_rwlock_write_lock(&engine_conf->config_lock);
 
-	RTE_TAILQ_FOREACH_SAFE(flow, &engine_conf->flows, node, tmp) {
+	TAILQ_FOREACH_SAFE(flow, &engine_conf->flows, node, tmp) {
 		struct ci_flow_engine_ref engine_ref;
 		struct rte_flow_error flow_error = {0};
 		int uninstall_ret;

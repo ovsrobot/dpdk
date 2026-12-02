@@ -31,7 +31,6 @@
 #include <ethdev_pci.h>
 #include <bus_pci_driver.h>
 #include <rte_io.h>
-#include <rte_tailq.h>
 #include <rte_lcore.h>
 #include <rte_common.h>
 #include <rte_thread.h>

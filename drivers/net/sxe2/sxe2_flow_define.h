@@ -4,7 +4,7 @@
 
 #ifndef __SXE2_FLOW_DEFINE_H__
 #define __SXE2_FLOW_DEFINE_H__
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include <rte_eal.h>
 #include <rte_flow_driver.h>
 

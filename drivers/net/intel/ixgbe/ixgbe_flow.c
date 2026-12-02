@@ -2,7 +2,6 @@
  * Copyright(c) 2010-2016 Intel Corporation
  */
 
-#include <rte_queue.h>
 #include <stdio.h>
 #include <errno.h>
 #include <stdint.h>
@@ -11,10 +10,11 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include <inttypes.h>
+
 #include <rte_byteorder.h>
 #include <rte_common.h>
 #include <rte_cycles.h>
-
+#include <rte_queue.h>
 #include <rte_interrupts.h>
 #include <rte_log.h>
 #include <rte_debug.h>
@@ -24,7 +24,6 @@
 #include <rte_eal.h>
 #include <rte_alarm.h>
 #include <rte_ether.h>
-#include <rte_tailq.h>
 #include <ethdev_driver.h>
 #include <rte_malloc.h>
 #include <rte_random.h>

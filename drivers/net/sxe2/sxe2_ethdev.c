@@ -2,13 +2,13 @@
  * Copyright (C), 2025, Wuxi Stars Micro System Technologies Co., Ltd.
  */
 
+#include <stdio.h>
 #include <rte_string_fns.h>
 #include <ethdev_pci.h>
 #include <ctype.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <rte_tailq.h>
 #include <rte_version.h>
 #include <bus_pci_driver.h>
 #include <dev_driver.h>

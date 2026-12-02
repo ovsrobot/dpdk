@@ -2,7 +2,6 @@
  * Copyright(c) 2016-2017 Intel Corporation
  */
 
-#include <rte_queue.h>
 #include <stdio.h>
 #include <errno.h>
 #include <stdint.h>
@@ -11,12 +10,12 @@
 #include <stdarg.h>
 #include <stdlib.h>
 
+#include <rte_queue.h>
 #include <rte_debug.h>
 #include <rte_ether.h>
 #include <ethdev_driver.h>
 #include <rte_log.h>
 #include <rte_malloc.h>
-#include <rte_tailq.h>
 #include <rte_hexdump.h>
 #include <rte_flow_driver.h>
 #include <rte_bitmap.h>

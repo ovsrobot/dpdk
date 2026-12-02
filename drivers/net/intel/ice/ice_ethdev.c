@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include <math.h>
 
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include <rte_os_shim.h>
 
 #include "eal_firmware.h"
@@ -1401,7 +1401,7 @@ ice_remove_all_mac_vlan_filters(struct ice_vsi *vsi)
 	if (!vsi || !vsi->mac_num)
 		return -EINVAL;
 
-	RTE_TAILQ_FOREACH_SAFE(m_f, &vsi->mac_list, next, temp) {
+	TAILQ_FOREACH_SAFE(m_f, &vsi->mac_list, next, temp) {
 		ret = ice_remove_mac_filter(vsi, &m_f->mac_info.mac_addr);
 		if (ret != ICE_SUCCESS) {
 			ret = -EINVAL;
@@ -1412,7 +1412,7 @@ ice_remove_all_mac_vlan_filters(struct ice_vsi *vsi)
 	if (vsi->vlan_num == 0)
 		return 0;
 
-	RTE_TAILQ_FOREACH_SAFE(v_f, &vsi->vlan_list, next, temp) {
+	TAILQ_FOREACH_SAFE(v_f, &vsi->vlan_list, next, temp) {
 		ret = ice_remove_vlan_filter(vsi, &v_f->vlan_info.vlan);
 		if (ret != ICE_SUCCESS) {
 			ret = -EINVAL;
@@ -2944,9 +2944,9 @@ ice_release_vsi(struct ice_vsi *vsi)
 	ice_remove_all_mac_vlan_filters(vsi);
 
 	/* filters whose HW removal failed or was skipped are still listed */
-	RTE_TAILQ_FOREACH_SAFE(m_f, &vsi->mac_list, next, temp)
+	TAILQ_FOREACH_SAFE(m_f, &vsi->mac_list, next, temp)
 		rte_free(m_f);
-	RTE_TAILQ_FOREACH_SAFE(v_f, &vsi->vlan_list, next, temp)
+	TAILQ_FOREACH_SAFE(v_f, &vsi->vlan_list, next, temp)
 		rte_free(v_f);
 
 	memset(&vsi_ctx, 0, sizeof(vsi_ctx));

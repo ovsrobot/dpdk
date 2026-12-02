@@ -17,7 +17,7 @@
 #include <rte_mtr_driver.h>
 #include <rte_security.h>
 #include <rte_security_driver.h>
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include <rte_time.h>
 #include <rte_tm_driver.h>
 

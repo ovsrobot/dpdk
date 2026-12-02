@@ -9,7 +9,6 @@
 #include <rte_malloc.h>
 #include <rte_flow.h>
 #include <rte_flow_driver.h>
-#include <rte_tailq.h>
 #include <rte_alarm.h>
 #include <rte_cycles.h>
 

@@ -24,6 +24,7 @@
 #include <rte_eal_paging.h>
 #include <rte_errno.h>
 #include <rte_malloc.h>
+#include <rte_tailq.h>
 #include <dev_vfio.h>
 
 #include "bus_cdx_driver.h"

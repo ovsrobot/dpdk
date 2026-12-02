@@ -3,7 +3,7 @@
  */
 
 #include <rte_os.h>
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include <rte_malloc.h>
 #include "sxe2_ethdev.h"
 #include "sxe2_vsi.h"
@@ -275,7 +275,7 @@ l_free:
 		goto l_end;
 	}
 	adapter->vsi_ctxt.main_vsi = NULL;
-	RTE_TAILQ_FOREACH_SAFE(var, &adapter->vsi_ctxt.other_vsi_list, next, tvar) {
+	TAILQ_FOREACH_SAFE(var, &adapter->vsi_ctxt.other_vsi_list, next, tvar) {
 		ret = sxe2_vsi_destroy(adapter, var);
 		if (ret && ret != -EPERM) {
 			PMD_LOG_ERR(DRV, "Failed to del vsi from fw, ret=%d", ret);

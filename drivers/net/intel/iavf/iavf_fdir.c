@@ -13,7 +13,6 @@
 #include <rte_ether.h>
 #include <ethdev_driver.h>
 #include <rte_malloc.h>
-#include <rte_tailq.h>
 
 #include "iavf.h"
 #include "iavf_generic_flow.h"

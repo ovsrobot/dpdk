@@ -13,7 +13,6 @@
 #include <eal_export.h>
 #include <rte_log.h>
 #include <rte_eal.h>
-#include <rte_tailq.h>
 #include <rte_devargs.h>
 #include <rte_lcore.h>
 #include <rte_malloc.h>

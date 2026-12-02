@@ -6,7 +6,7 @@
 #define HNS3_TM_H
 
 #include <stdint.h>
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include <rte_tm_driver.h>
 
 struct hns3_port_limit_rate_cmd {

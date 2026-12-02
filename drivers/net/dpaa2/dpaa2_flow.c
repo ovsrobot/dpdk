@@ -15,7 +15,6 @@
 #include <rte_log.h>
 #include <rte_malloc.h>
 #include <rte_flow_driver.h>
-#include <rte_tailq.h>
 
 #include <fsl_dpni.h>
 #include <fsl_dpkg.h>

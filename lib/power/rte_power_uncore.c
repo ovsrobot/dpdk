@@ -4,6 +4,7 @@
  */
 #include <errno.h>
 
+#include <rte_queue.h>
 #include <eal_export.h>
 #include <rte_spinlock.h>
 #include <rte_debug.h>
@@ -15,7 +16,7 @@ static enum rte_uncore_power_mgmt_env global_uncore_env = RTE_UNCORE_PM_ENV_NOT_
 static struct rte_power_uncore_ops *global_uncore_ops;
 
 static rte_spinlock_t global_env_cfg_lock = RTE_SPINLOCK_INITIALIZER;
-static RTE_TAILQ_HEAD(, rte_power_uncore_ops) uncore_ops_list =
+static TAILQ_HEAD(, rte_power_uncore_ops) uncore_ops_list =
 			TAILQ_HEAD_INITIALIZER(uncore_ops_list);
 
 const char *uncore_env_str[] = {
@@ -67,7 +68,7 @@ power_uncore_probe_driver(void)
 
 	global_uncore_ops = NULL;
 	/* Use package-0 and die-0 to probe uncore driver. */
-	RTE_TAILQ_FOREACH(ops, &uncore_ops_list, next) {
+	TAILQ_FOREACH(ops, &uncore_ops_list, next) {
 		ret = ops->init(0, 0);
 		if (ret == 0) {
 			ops->exit(0, 0);
@@ -105,7 +106,7 @@ rte_power_set_uncore_env(enum rte_uncore_power_mgmt_env env)
 	}
 
 	if (env < RTE_DIM(uncore_env_str)) {
-		RTE_TAILQ_FOREACH(ops, &uncore_ops_list, next)
+		TAILQ_FOREACH(ops, &uncore_ops_list, next)
 			if (strncmp(ops->name, uncore_env_str[env],
 				RTE_POWER_UNCORE_DRIVER_NAMESZ) == 0) {
 				global_uncore_env = env;

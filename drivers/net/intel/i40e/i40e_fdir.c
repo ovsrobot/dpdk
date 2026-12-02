@@ -1118,7 +1118,7 @@ i40e_fdir_tmpl_store_free(struct i40e_fdir_info *fdir_info)
 	uint32_t i;
 
 	/* rules in this list point into filter array so no free() needed */
-	RTE_TAILQ_FOREACH_SAFE(tmpl, &tmpls->list, rules, tmp)
+	TAILQ_FOREACH_SAFE(tmpl, &tmpls->list, rules, tmp)
 		TAILQ_REMOVE(&tmpls->list, tmpl, rules);
 
 	if (tmpls->filter_array != NULL) {

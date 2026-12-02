@@ -2,6 +2,7 @@
  * Copyright(c) 2022 Intel Corporation
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -9,7 +10,6 @@
 #include <eal_export.h>
 #include <rte_string_fns.h>
 #include <rte_malloc.h>
-#include <rte_tailq.h>
 
 #include "ice_ethdev.h"
 #include "ice_rxtx.h"

@@ -12,7 +12,7 @@
 
 #include <stdbool.h>
 
-#include <rte_tailq.h>
+#include <rte_queue.h>
 #include <rte_flow_driver.h>
 
 #include "efx.h"

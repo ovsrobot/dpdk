@@ -12,7 +12,7 @@
 #include <sys/uio.h>
 
 #include <rte_eal.h>
-#include <rte_tailq.h>
+#include <rte_debug.h>
 #include <rte_log.h>
 #include <rte_malloc.h>
 #include <rte_stdatomic.h>

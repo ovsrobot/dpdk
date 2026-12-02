@@ -378,7 +378,7 @@ fslmc_filter_control_devices(void)
 	struct rte_device *tmp_dev;
 
 	/* Track MPORTAL/DPIO blocklists */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+	TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
 		dev = RTE_BUS_DEVICE(rte_dev, *dev);
 		if (dev->dev_type != DPAA2_MPORTAL && dev->dev_type != DPAA2_IO)
 			continue;
@@ -419,7 +419,7 @@ fslmc_filter_control_devices(void)
 		else
 			keep_index = dpmcp_count - 1;
 
-		RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+		TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
 			dev = RTE_BUS_DEVICE(rte_dev, *dev);
 			if (dev->dev_type != DPAA2_MPORTAL)
 				continue;
@@ -437,7 +437,7 @@ fslmc_filter_control_devices(void)
 		int last_index = dpio_count - 1;
 		int current_device = 0;
 
-		RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+		TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
 			dev = RTE_BUS_DEVICE(rte_dev, *dev);
 			if (dev->dev_type != DPAA2_IO)
 				continue;

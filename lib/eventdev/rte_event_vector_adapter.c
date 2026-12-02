@@ -7,7 +7,7 @@
 #include <rte_malloc.h>
 #include <rte_mcslock.h>
 #include <rte_service_component.h>
-#include <rte_tailq.h>
+#include <rte_queue.h>
 
 #include <eal_export.h>
 
@@ -506,7 +506,7 @@ struct sw_vector_adapter_data {
 	struct rte_event_vector_adapter *adapter;
 	struct rte_event_vector_adapter_stats stats;
 	struct sw_vector_adapter_service_data *service_data;
-	RTE_TAILQ_ENTRY(sw_vector_adapter_data) next;
+	TAILQ_ENTRY(sw_vector_adapter_data) next;
 };
 
 struct sw_vector_adapter_service_data {

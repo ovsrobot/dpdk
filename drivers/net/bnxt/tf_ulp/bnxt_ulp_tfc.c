@@ -7,7 +7,6 @@
 #include <rte_malloc.h>
 #include <rte_flow.h>
 #include <rte_flow_driver.h>
-#include <rte_tailq.h>
 #include <rte_spinlock.h>
 #include <rte_mtr.h>
 #include <rte_version.h>
