@@ -1285,6 +1285,7 @@ rte_eth_from_packet(struct rte_vdev_device *dev,
 	unsigned k_idx;
 	unsigned int blockcount;
 	unsigned int blocksize;
+	unsigned int frames_per_block;
 	unsigned int framesize = DFLT_FRAME_SIZE;
 	unsigned int framecount = DFLT_FRAME_COUNT;
 	unsigned int qpairs = 1;
@@ -1371,12 +1372,18 @@ rte_eth_from_packet(struct rte_vdev_device *dev,
 		return -1;
 	}
 
-	blockcount = framecount / (blocksize / framesize);
-	if (!blockcount) {
+	/* Constraints the kernel enforces in packet_set_ring() */
+	frames_per_block = blocksize / framesize;
+	if (blocksize % getpagesize() != 0 || blocksize > (unsigned int)INT_MAX ||
+	    framesize < TPACKET2_HDRLEN || framesize % TPACKET_ALIGNMENT != 0 ||
+	    framecount % frames_per_block != 0) {
 		PMD_LOG(ERR,
-			"%s: invalid AF_PACKET MMAP parameters", name);
+			"%s: invalid AF_PACKET MMAP parameters: blocksz must be a multiple of the page size up to INT_MAX, "
+			"framesz a multiple of %d and at least %zu, and framecnt a multiple of blocksz/framesz",
+			name, TPACKET_ALIGNMENT, TPACKET2_HDRLEN);
 		return -1;
 	}
+	blockcount = framecount / frames_per_block;
 
 	PMD_LOG(DEBUG, "%s: AF_PACKET MMAP parameters:", name);
 	PMD_LOG(DEBUG, "%s:\tblock size %d", name, blocksize);
