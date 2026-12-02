@@ -286,7 +286,7 @@ zsda_crypto_dev_create(struct zsda_pci_device *zsda_pci_dev)
 
 	if (cryptodev == NULL) {
 		ZSDA_LOG(ERR, "Failed! rte_cryptodev_pmd_create");
-		goto error;
+		goto cryptodev_create_error;
 	}
 
 	dev_info->crypto_rte_dev.name = cryptodev->data->name;
@@ -319,7 +319,7 @@ zsda_crypto_dev_create(struct zsda_pci_device *zsda_pci_dev)
 
 	if (crypto_dev_priv->capa_mz == NULL) {
 		ZSDA_LOG(ERR, "Failed! crypto_dev_priv->capa_mz");
-		goto error;
+		goto capa_mz_error;
 	}
 
 	memcpy(crypto_dev_priv->capa_mz->addr, capabilities, capa_size);
@@ -329,9 +329,10 @@ zsda_crypto_dev_create(struct zsda_pci_device *zsda_pci_dev)
 
 	return ZSDA_SUCCESS;
 
-error:
-
+capa_mz_error:
 	rte_cryptodev_pmd_destroy(cryptodev);
+
+cryptodev_create_error:
 	memset(&dev_info->crypto_rte_dev, 0, sizeof(dev_info->crypto_rte_dev));
 
 	return -EFAULT;
