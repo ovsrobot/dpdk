@@ -3138,7 +3138,8 @@ ice_write_ts_desc(struct ci_tx_queue *txq,
 		/* Further ahead the timestamp would read as expired */
 		if (txtime > txq->tsq->now + ICE_TXTIME_HORIZON_NS)
 			txtime = txq->tsq->now + ICE_TXTIME_HORIZON_NS;
-		tstamp = (uint32_t)(txtime % NS_PER_S) >> ICE_TXTIME_CTX_RESOLUTION_128NS;
+		/* The hardware compares against the free running PHC, not ns in second */
+		tstamp = (uint32_t)(txtime >> ICE_TXTIME_CTX_RESOLUTION_128NS);
 		tstamp &= ICE_TXTIME_STAMP_M >> rte_bsf32(ICE_TXTIME_STAMP_M);
 		if (tstamp == 0)
 			tstamp = 1;
