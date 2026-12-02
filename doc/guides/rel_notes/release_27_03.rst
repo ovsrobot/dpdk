@@ -55,6 +55,11 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Updated ZTE zxdh ethernet driver.**
+
+  * Added PCI device IDs for the E310S, E312SD, E316L and E318
+    Ethernet controllers, covering PF and VF functions.
+
 
 Removed Items
 -------------
