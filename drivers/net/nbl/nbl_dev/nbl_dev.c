@@ -13,11 +13,16 @@ static int nbl_dev_port_configure(struct nbl_adapter *adapter)
 
 int nbl_dev_configure(struct rte_eth_dev *eth_dev)
 {
-	struct rte_eth_dev_data *dev_data = eth_dev->data;
-	struct nbl_adapter *adapter = ETH_DEV_TO_NBL_DEV_PF_PRIV(eth_dev);
+	struct rte_eth_dev_data *dev_data;
+	struct nbl_adapter *adapter;
 	int ret;
 
-	if (dev_data == NULL || adapter == NULL)
+	dev_data = eth_dev->data;
+	if (dev_data == NULL)
+		return -EINVAL;
+
+	adapter = ETH_DEV_TO_NBL_DEV_PF_PRIV(eth_dev);
+	if (adapter == NULL)
 		return -EINVAL;
 
 	NBL_LOG(DEBUG, "Begin to configure the device, state: %d", adapter->state);
