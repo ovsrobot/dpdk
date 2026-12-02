@@ -12,6 +12,7 @@
 #include <inttypes.h>
 #include <rte_byteorder.h>
 #include <rte_common.h>
+#include <rte_queue.h>
 #include <rte_os_shim.h>
 
 #include <rte_debug.h>
@@ -51,13 +52,6 @@ struct iavf_event_handler {
 static struct iavf_event_handler event_handler = {
 	.fd = {-1, -1},
 };
-
-#ifndef TAILQ_FOREACH_SAFE
-#define TAILQ_FOREACH_SAFE(var, head, field, tvar) \
-	for ((var) = TAILQ_FIRST((head)); \
-		(var) && ((tvar) = TAILQ_NEXT((var), field), 1); \
-	(var) = (tvar))
-#endif
 
 static void
 iavf_dev_reset_event_handle(struct iavf_event_element *elem)
