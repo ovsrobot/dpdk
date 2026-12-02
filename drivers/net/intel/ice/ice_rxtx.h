@@ -42,6 +42,7 @@
 #define ICE_TXTIME_DRAIN_POLL_US	100
 /* Furthest launch time accepted, inside the ~33.5 ms future half of the window */
 #define ICE_TXTIME_HORIZON_NS		30000000ULL
+#define ICE_TXTIME_ROUND_NS		(1 << (ICE_TXTIME_CTX_RESOLUTION_128NS - 1))
 #define ICE_REQ_DESC_MULTIPLE	32
 
 #define ICE_RX_MAX_BURST CI_RX_MAX_BURST
