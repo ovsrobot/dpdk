@@ -1189,6 +1189,23 @@ ice_tx_queue_stop(struct rte_eth_dev *dev, uint16_t tx_queue_id)
 
 	if (txq->tsq != NULL && txq->tsq->ts_flag > 0) {
 		struct ice_aqc_ena_dis_txtime_qgrp txtime_pg;
+		uint16_t head = 0, pending = 0;
+		uint32_t wait_us;
+
+		/* Disabling with launch times still pending wedges the Tx time engine */
+		for (wait_us = 0; wait_us < ICE_TXTIME_DRAIN_TIMEOUT_US;
+		     wait_us += ICE_TXTIME_DRAIN_POLL_US) {
+			head = (ICE_READ_REG(hw, QTX_COMM_HEAD(txq->reg_idx)) &
+				QTX_COMM_HEAD_HEAD_M) % txq->nb_tx_desc;
+			pending = (txq->tx_tail + txq->nb_tx_desc - head) % txq->nb_tx_desc;
+			/* In Tx time mode the head stops on the last sent descriptor */
+			if (pending <= 1)
+				break;
+			rte_delay_us(ICE_TXTIME_DRAIN_POLL_US);
+		}
+		if (wait_us >= ICE_TXTIME_DRAIN_TIMEOUT_US)
+			PMD_DRV_LOG(WARNING, "Tx queue %u: Tx time queue drain timed out, %u descriptors pending",
+				    tx_queue_id, pending);
 
 		status = ice_aq_ena_dis_txtimeq(hw, q_ids[0], 1, 0, &txtime_pg, NULL);
 		if (status != ICE_SUCCESS) {
