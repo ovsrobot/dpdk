@@ -16,6 +16,7 @@
 #include <rte_string_fns.h>
 #include <rte_memzone.h>
 #include <rte_mbuf.h>
+#include <rte_mbuf_dyn.h>
 #include <rte_malloc.h>
 #include <rte_ether.h>
 #include <ethdev_driver.h>
@@ -26,6 +27,7 @@
 #include <rte_net.h>
 #include <rte_vect.h>
 #include <rte_bitops.h>
+#include <rte_cycles.h>
 #include <rte_vxlan.h>
 #include <rte_gtp.h>
 #include <rte_geneve.h>
@@ -864,6 +866,64 @@ iavf_dev_tx_queue_setup(struct rte_eth_dev *dev,
 	dev->data->tx_queues[queue_idx] = txq;
 	txq->qtx_tail = hw->hw_addr + IAVF_QTX_TAIL1(queue_idx);
 
+	/* Earliest TxTime First (SO_TXTIME) offload: allocate a timestamp ring
+	 * alongside the Tx descriptor ring. HW reads the per-packet transmit
+	 * time from this ring to schedule the packet.
+	 */
+	if (offloads & RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP) {
+		struct iavf_txtime *tsq;
+		const struct rte_memzone *ts_mz;
+		uint32_t ts_ring_size;
+
+		if (!(IAVF_VF_CAP2(vf, VIRTCHNL_VF_OFFLOAD_TXTIME))) {
+			PMD_INIT_LOG(ERR, "Tx Time offload is not supported by the PF");
+			iavf_dev_tx_queue_release(dev, queue_idx);
+			dev->data->tx_queues[queue_idx] = NULL;
+			return -ENOTSUP;
+		}
+
+		tsq = rte_zmalloc_socket("iavf txtime queue", sizeof(*tsq),
+					 RTE_CACHE_LINE_SIZE, socket_id);
+		if (!tsq) {
+			PMD_INIT_LOG(ERR, "Failed to allocate memory for Tx time queue");
+			iavf_dev_tx_queue_release(dev, queue_idx);
+			dev->data->tx_queues[queue_idx] = NULL;
+			return -ENOMEM;
+		}
+		txq->iavf_tsq = tsq;
+
+		if (rte_mbuf_dyn_tx_timestamp_register(&tsq->ts_offset,
+						       &tsq->ts_flag)) {
+			PMD_INIT_LOG(ERR, "Cannot register Tx mbuf field/flag for timestamp");
+			iavf_dev_tx_queue_release(dev, queue_idx);
+			dev->data->tx_queues[queue_idx] = NULL;
+			return -EINVAL;
+		}
+
+		/* Extra descriptors are needed to handle ring wrap-around. */
+		tsq->nb_ts_desc = nb_desc + VIRTCHNL_MAX_TXTIME_FETCH_TX_DESC;
+		ts_ring_size = sizeof(struct iavf_ts_desc) * tsq->nb_ts_desc;
+		ts_ring_size = RTE_ALIGN(ts_ring_size, IAVF_DMA_MEM_ALIGN);
+		ts_mz = rte_eth_dma_zone_reserve(dev, "iavf_tstamp_ring", queue_idx,
+						 ts_ring_size, IAVF_RING_BASE_ALIGN,
+						 socket_id);
+		if (!ts_mz) {
+			PMD_INIT_LOG(ERR, "Failed to reserve DMA memory for Tx timestamp ring");
+			iavf_dev_tx_queue_release(dev, queue_idx);
+			dev->data->tx_queues[queue_idx] = NULL;
+			return -ENOMEM;
+		}
+		tsq->ts_mz = ts_mz;
+		tsq->ts_ring = ts_mz->addr;
+		tsq->ts_tail = 0;
+
+		/* Tx Time uses a dedicated timestamp-ring doorbell register. The
+		 * normal qtx_tail is kept so queue init writes the standard tail;
+		 * the TS doorbell is only rung from the xmit path.
+		 */
+		tsq->tail = hw->hw_addr + IAVF_GLQTX_TXTIME_DBELL_LSB(queue_idx);
+	}
+
 	if (vf->vf_res->vf_cap_flags & VIRTCHNL_VF_OFFLOAD_QOS &&
 	    vf->tm_conf.committed) {
 		int tc;
@@ -955,6 +1015,16 @@ iavf_dev_tx_queue_start(struct rte_eth_dev *dev, uint16_t tx_queue_id)
 		return -EINVAL;
 
 	txq = dev->data->tx_queues[tx_queue_id];
+
+	/* For a Tx Time queue, start from a clean timestamp ring and tail so a
+	 * stale state left by a previous, non-drained run is not fetched by
+	 * hardware once the queue is re-enabled.
+	 */
+	if (txq->iavf_tsq != NULL) {
+		memset((void *)(uintptr_t)txq->iavf_tsq->ts_ring, 0,
+		       txq->iavf_tsq->nb_ts_desc * sizeof(struct iavf_ts_desc));
+		txq->iavf_tsq->ts_tail = 0;
+	}
 
 	/* Init the RX tail register. */
 	IAVF_PCI_REG_WRITE(txq->qtx_tail, 0);
@@ -1068,6 +1138,11 @@ iavf_dev_tx_queue_release(struct rte_eth_dev *dev, uint16_t qid)
 	ci_txq_release_all_mbufs(q, q->use_ctx);
 	rte_free(q->sw_ring);
 	rte_free(q->rs_last_id);
+	if (q->iavf_tsq) {
+		rte_memzone_free(q->iavf_tsq->ts_mz);
+		rte_free(q->iavf_tsq);
+		q->iavf_tsq = NULL;
+	}
 	rte_memzone_free(q->mz);
 	rte_free(q);
 }
@@ -2591,6 +2666,62 @@ iavf_get_context_desc(uint64_t ol_flags, const struct rte_mbuf *mbuf,
 	return 1; /* One context descriptor needed */
 }
 
+/* Tx Time (SO_TXTIME / ETF) timestamp-queue callbacks for ci_xmit_pkts */
+static uint16_t
+iavf_get_ts_tail(struct ci_tx_queue *txq)
+{
+	return txq->iavf_tsq->ts_tail;
+}
+
+static uint16_t
+iavf_write_ts_desc(struct ci_tx_queue *txq, struct rte_mbuf *tx_pkt,
+		   uint16_t tx_id, uint16_t ts_id)
+{
+	struct iavf_txtime *tsq = txq->iavf_tsq;
+	uint64_t txtime = *RTE_MBUF_DYNFIELD(tx_pkt, tsq->ts_offset, uint64_t *);
+	const uint32_t desc_tx_id = (tx_id == 0) ? txq->nb_tx_desc : tx_id;
+	uint32_t tstamp = 0;
+	rte_le32_t ts_desc;
+
+	/* Timestamp 0 means not paced: send unscheduled and long late packets now */
+	if ((tx_pkt->ol_flags & tsq->ts_flag) &&
+	    (tsq->now == 0 || txtime + IAVF_TXTIME_HORIZON_NS >= tsq->now)) {
+		/* The clock estimate is coarse, only keep far times in the window */
+		if (tsq->now != 0 && txtime > tsq->now + IAVF_TXTIME_HORIZON_NS)
+			txtime = tsq->now + IAVF_TXTIME_HORIZON_NS;
+		/* The hardware compares against the free running PHC, not ns in second */
+		tstamp = (uint32_t)((txtime + IAVF_TXTIME_ROUND_NS) >>
+				    IAVF_TXTIME_RESOLUTION_128NS);
+		tstamp &= IAVF_TXTIME_STAMP_M >> IAVF_TXTIME_STAMP_S;
+		if (tstamp == 0)
+			tstamp = 1;
+	}
+	ts_desc = rte_cpu_to_le_32((desc_tx_id & IAVF_TXTIME_TX_DESC_IDX_M) |
+			((tstamp << IAVF_TXTIME_STAMP_S) & IAVF_TXTIME_STAMP_M));
+
+	tsq->ts_ring[ts_id].tx_desc_idx_tstamp = ts_desc;
+	ts_id++;
+
+	/* To prevent an MDD, when wrapping the timestamp ring create additional
+	 * TS descriptors equal to the number of fetch TS descriptors. HW merges
+	 * TS descriptors with the same timestamp value into a single descriptor.
+	 */
+	if (ts_id == tsq->nb_ts_desc) {
+		uint16_t fetch = tsq->nb_ts_desc - txq->nb_tx_desc;
+		ts_id = 0;
+		for (; ts_id < fetch; ts_id++)
+			tsq->ts_ring[ts_id].tx_desc_idx_tstamp = ts_desc;
+	}
+	return ts_id;
+}
+
+static void
+iavf_write_ts_tail(struct ci_tx_queue *txq, uint16_t ts_id)
+{
+	IAVF_PCI_REG_WRITE(txq->iavf_tsq->tail, ts_id);
+	txq->iavf_tsq->ts_tail = ts_id;
+}
+
 /* TX function */
 uint16_t
 iavf_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, uint16_t nb_pkts)
@@ -2605,7 +2736,19 @@ iavf_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, uint16_t nb_pkts)
 		.calc_segment_len = iavf_calc_ipsec_segment_len,
 	};
 
-	/* IAVF does not support timestamp queues, so pass NULL for ts_fns */
+	/* If Tx Time offload is enabled, drive the timestamp ring doorbell. */
+	if (txq->iavf_tsq != NULL && txq->iavf_tsq->ts_flag > 0) {
+		const struct ci_timestamp_queue_fns ts_fns = {
+			.get_ts_tail = iavf_get_ts_tail,
+			.write_ts_desc = iavf_write_ts_desc,
+			.write_ts_tail = iavf_write_ts_tail,
+		};
+
+		txq->iavf_tsq->now = iavf_txtime_clock_now(txq->iavf_vsi->adapter);
+		return ci_xmit_pkts(txq, tx_pkts, nb_pkts, vlan_pos, vlan_pos,
+				    iavf_get_context_desc, &ipsec_ops, &ts_fns);
+	}
+
 	return ci_xmit_pkts(txq, tx_pkts, nb_pkts, vlan_pos, vlan_pos,
 			    iavf_get_context_desc, &ipsec_ops, NULL);
 }

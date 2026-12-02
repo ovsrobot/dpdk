@@ -8,7 +8,9 @@
 #include <sys/queue.h>
 
 #include <ethdev_driver.h>
+#include <rte_cycles.h>
 #include <rte_kvargs.h>
+#include <rte_seqlock.h>
 #include <rte_tm_driver.h>
 
 #include <iavf_prototype.h>
@@ -80,6 +82,9 @@
 
 #define IAVF_ALARM_INTERVAL 50000 /* us */
 #define IAVF_PHC_SYNC_ALARM_INTERVAL_US 200000
+/* Tx time clock anchor refresh period and age beyond which it is unused */
+#define IAVF_TXTIME_CLOCK_REFRESH_US 1000000
+#define IAVF_TXTIME_CLOCK_MAX_AGE_US 2000000
 
 /* The overhead from MTU to max frame size.
  * Considering QinQ packet, the VLAN tag needs to be counted twice.
@@ -297,6 +302,8 @@ struct iavf_info {
 	bool start_pending;
 
 	uint32_t ptp_caps;
+	uint64_t vf_cap_flags2; /* extended caps negotiated via GET_VF_CAPS2 */
+	bool stop_txtime; /* request a no-TXTIME reconfigure on teardown */
 	rte_spinlock_t phc_time_aq_lock;
 };
 
@@ -381,6 +388,13 @@ enum iavf_tx_func_type {
 #define IAVF_MBUF_CHECK_F_TX_SEGMENT     (1ULL << 2)
 #define IAVF_MBUF_CHECK_F_TX_OFFLOAD     (1ULL << 3)
 
+/* PHC time paired with the TSC at the middle of the PF request reading it */
+struct iavf_txtime_clock {
+	rte_seqlock_t lock;
+	uint64_t phc;
+	uint64_t tsc;
+};
+
 /* Structure to store private data for each VF instance. */
 struct iavf_adapter {
 	struct iavf_hw hw;
@@ -399,6 +413,7 @@ struct iavf_adapter {
 	rte_spinlock_t phc_sync_lock;
 	uint8_t phc_sync_ticks;
 	bool phc_sync_paused;
+	struct iavf_txtime_clock txtime_clk;
 	struct iavf_devargs devargs;
 	bool mac_primary_set;
 	bool adminq_polling; /* Interrupt setup fell back to alarm polling. */
@@ -420,6 +435,33 @@ iavf_get_eth_dev(struct iavf_adapter *adapter)
 	(&((struct iavf_adapter *)adapter)->hw)
 #define IAVF_DEV_PRIVATE_TO_IAVF_SECURITY_CTX(adapter) \
 	(((struct iavf_adapter *)adapter)->security_ctx)
+
+/* Test an extended VF capability (bit position, e.g. VIRTCHNL_VF_OFFLOAD_TXTIME)
+ * negotiated via VIRTCHNL_OP_GET_VF_CAPS2.
+ */
+#define IAVF_VF_CAP2(vf, bit) (((vf)->vf_cap_flags2 & RTE_BIT64(bit)) != 0)
+
+/* PHC time extrapolated with the TSC from the last PF read, 0 if unknown */
+static inline uint64_t
+iavf_txtime_clock_now(struct iavf_adapter *adapter)
+{
+	uint64_t hz = rte_get_tsc_hz();
+	uint64_t phc, tsc, elapsed;
+	uint32_t sn;
+
+	do {
+		sn = rte_seqlock_read_begin(&adapter->txtime_clk.lock);
+		phc = adapter->txtime_clk.phc;
+		tsc = adapter->txtime_clk.tsc;
+	} while (rte_seqlock_read_retry(&adapter->txtime_clk.lock, sn));
+
+	if (tsc == 0)
+		return 0;
+	elapsed = rte_rdtsc() - tsc;
+	if (elapsed > hz / US_PER_S * IAVF_TXTIME_CLOCK_MAX_AGE_US)
+		return 0;
+	return phc + elapsed * NS_PER_S / hz;
+}
 
 /* IAVF_VSI_TO */
 #define IAVF_VSI_TO_HW(vsi) \
@@ -529,6 +571,7 @@ int iavf_ipsec_crypto_request(struct iavf_adapter *adapter,
 		uint8_t *resp_msg, size_t resp_msg_len);
 extern const struct rte_tm_ops iavf_tm_ops;
 int iavf_get_ptp_cap(struct iavf_adapter *adapter);
+int iavf_get_vf_caps2(struct iavf_adapter *adapter);
 int iavf_get_phc_time(struct ci_rx_queue *rxq);
 int iavf_flow_sub(struct iavf_adapter *adapter,
 		  struct iavf_fsub_conf *filter);
