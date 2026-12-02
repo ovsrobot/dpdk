@@ -65,7 +65,7 @@ main_loop(struct cperf_verify_ctx *ctx, enum rte_comp_xform_type type)
 	int allocated = 0;
 	uint32_t out_seg_sz;
 	uint8_t dict[MAX_DICT_SIZE] = {0};
-	uint16_t window_size = (1ULL << test_data->window_sz);
+	uint16_t window_size;
 	uint8_t *udc_header = NULL;
 
 	if (test_data == NULL || !test_data->burst_sz) {
@@ -73,6 +73,8 @@ main_loop(struct cperf_verify_ctx *ctx, enum rte_comp_xform_type type)
 			"Unknown burst size\n");
 		return -1;
 	}
+
+	window_size = (1ULL << test_data->window_sz);
 
 	if (test_data->dictionary_data) {
 		if (test_data->dictionary_data_sz >= window_size) {
