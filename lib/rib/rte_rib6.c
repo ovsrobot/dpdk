@@ -432,6 +432,15 @@ rte_rib6_node_has_children(const struct rte_rib6_node *node)
 	return node->left != NULL || node->right != NULL;
 }
 
+RTE_EXPORT_INTERNAL_SYMBOL(rte_rib6_node_has_sibling)
+bool
+rte_rib6_node_has_sibling(const struct rte_rib6_node *node)
+{
+	const struct rte_rib6_node *parent = node->parent;
+
+	return parent != NULL && parent->left != NULL && parent->right != NULL;
+}
+
 RTE_EXPORT_INTERNAL_SYMBOL(rte_rib6_get_parent)
 struct rte_rib6_node *
 rte_rib6_get_parent(const struct rte_rib6_node *node)
