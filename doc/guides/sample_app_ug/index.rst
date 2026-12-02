@@ -50,6 +50,7 @@ Sample Applications User Guides
     vm_power_management
     ptpclient
     ptp_tap_relay_sw
+    txpp
     ipsec_secgw
     bbdev_app
     ntb

@@ -55,6 +55,11 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added Tx packet pacing sample application.**
+
+  Added the ``txpp`` sample application to measure the precision
+  of the send-on-timestamp (Tx packet pacing) offload.
+
 
 Removed Items
 -------------
