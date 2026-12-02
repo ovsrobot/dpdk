@@ -625,6 +625,12 @@ as to be placed in packet header.
 The timestamps should be copied to packet mbufs
 and manually adjust packet header length accordingly.
 
+The hardware can schedule a packet at most about 33 ms ahead.
+Packets with a launch time more than 30 ms in the future
+are sent 30 ms after they are queued,
+and packets without a launch time or with a launch time in the past
+are sent immediately.
+
 Generic Flow Support
 ~~~~~~~~~~~~~~~~~~~~
 

@@ -3105,6 +3105,23 @@ ice_get_ts_tail(struct ci_tx_queue *txq)
 	return txq->tsq->ts_tail;
 }
 
+static uint64_t
+ice_txtime_now(struct ci_tx_queue *txq)
+{
+	struct ice_hw *hw = ICE_VSI_TO_HW(txq->ice_vsi);
+	uint8_t tmr_idx = hw->func_caps.ts_func_info.tmr_index_assoc;
+	uint32_t hi, lo, lo2;
+
+	lo = ICE_READ_REG(hw, GLTSYN_TIME_L(tmr_idx));
+	hi = ICE_READ_REG(hw, GLTSYN_TIME_H(tmr_idx));
+	lo2 = ICE_READ_REG(hw, GLTSYN_TIME_L(tmr_idx));
+	if (lo2 < lo) {
+		lo = ICE_READ_REG(hw, GLTSYN_TIME_L(tmr_idx));
+		hi = ICE_READ_REG(hw, GLTSYN_TIME_H(tmr_idx));
+	}
+	return ((uint64_t)hi << 32) | lo;
+}
+
 static uint16_t
 ice_write_ts_desc(struct ci_tx_queue *txq,
 		  struct rte_mbuf *tx_pkt,
@@ -3112,9 +3129,22 @@ ice_write_ts_desc(struct ci_tx_queue *txq,
 		  uint16_t ts_id)
 {
 	uint64_t txtime = *RTE_MBUF_DYNFIELD(tx_pkt, txq->tsq->ts_offset, uint64_t *);
-	uint32_t tstamp = (uint32_t)(txtime % NS_PER_S) >> ICE_TXTIME_CTX_RESOLUTION_128NS;
+	uint32_t tstamp = 0;
 	const uint32_t desc_tx_id = (tx_id == 0) ? txq->nb_tx_desc : tx_id;
-	__le32 ts_desc = rte_cpu_to_le_32(FIELD_PREP(ICE_TXTIME_TX_DESC_IDX_M, desc_tx_id) |
+	__le32 ts_desc;
+
+	/* Timestamp 0 means not paced: send unscheduled and late packets now */
+	if ((tx_pkt->ol_flags & txq->tsq->ts_flag) && txtime > txq->tsq->now) {
+		/* Further ahead the timestamp would read as expired */
+		if (txtime > txq->tsq->now + ICE_TXTIME_HORIZON_NS)
+			txtime = txq->tsq->now + ICE_TXTIME_HORIZON_NS;
+		tstamp = (uint32_t)(txtime % NS_PER_S) >> ICE_TXTIME_CTX_RESOLUTION_128NS;
+		tstamp &= ICE_TXTIME_STAMP_M >> rte_bsf32(ICE_TXTIME_STAMP_M);
+		if (tstamp == 0)
+			tstamp = 1;
+	}
+
+	ts_desc = rte_cpu_to_le_32(FIELD_PREP(ICE_TXTIME_TX_DESC_IDX_M, desc_tx_id) |
 			FIELD_PREP(ICE_TXTIME_STAMP_M, tstamp));
 
 	txq->tsq->ice_ts_ring[ts_id].tx_desc_idx_tstamp = ts_desc;
@@ -3153,9 +3183,11 @@ ice_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, uint16_t nb_pkts)
 	};
 	struct ci_tx_queue *txq = (struct ci_tx_queue *)tx_queue;
 
-	if (txq->tsq != NULL && txq->tsq->ts_flag > 0)
-		return ci_xmit_pkts(txq, tx_pkts, nb_pkts, CI_TAG_IN_DATA_DESC, CI_TAG_IN_CTX_DESC,
-				get_context_desc, NULL, &ts_fns);
+	if (txq->tsq != NULL && txq->tsq->ts_flag > 0) {
+		txq->tsq->now = ice_txtime_now(txq);
+		return ci_xmit_pkts(txq, tx_pkts, nb_pkts, CI_TAG_IN_DATA_DESC,
+				CI_TAG_IN_CTX_DESC, get_context_desc, NULL, &ts_fns);
+	}
 
 	/* QinQ always places the outer tag in the ctx desc, inner in the data desc. */
 	return ci_xmit_pkts(txq, tx_pkts, nb_pkts, CI_TAG_IN_DATA_DESC, CI_TAG_IN_CTX_DESC,

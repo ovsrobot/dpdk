@@ -40,6 +40,8 @@
 /* Longer than the 19-bit, 128 ns Tx time horizon (~67 ms) */
 #define ICE_TXTIME_DRAIN_TIMEOUT_US	100000
 #define ICE_TXTIME_DRAIN_POLL_US	100
+/* Furthest launch time accepted, inside the ~33.5 ms future half of the window */
+#define ICE_TXTIME_HORIZON_NS		30000000ULL
 #define ICE_REQ_DESC_MULTIPLE	32
 
 #define ICE_RX_MAX_BURST CI_RX_MAX_BURST
@@ -162,6 +164,7 @@ struct ice_txtime {
 	uint16_t ts_tail; /* current value of tail register */
 	int ts_offset; /* dynamic mbuf Tx timestamp field offset */
 	uint64_t ts_flag; /* dynamic mbuf Tx timestamp flag */
+	uint64_t now; /* PHC time sampled at the start of a Tx burst */
 	const struct rte_memzone *ts_mz;
 };
 
