@@ -52,6 +52,27 @@ struct rte_devargs;
 int rte_pci_map_device(struct rte_pci_device *dev);
 
 /**
+ * Map a selected set of PCI BARs.
+ *
+ * Bit N of bar_mask selects BAR N (0-5). A zero mask maps every valid BAR,
+ * which is what rte_pci_map_device() does. The driver calls this from probe()
+ * and must not set RTE_PCI_DRV_NEED_MAPPING, or the bus maps every BAR first.
+ *
+ * @param dev
+ *   PCI device to map.
+ * @param bar_mask
+ *   Bitmask of BARs to map.
+ * @return
+ *   0 on success, -EINVAL if bar_mask selects a BAR above BAR5,
+ *   negative on mapping failure, and positive if no supported
+ *   kernel driver is found. On Windows the BARs are already mapped
+ *   at probe, so the mask is recorded and the existing netuio
+ *   result is returned.
+ */
+__rte_internal
+int rte_pci_map_device_bars(struct rte_pci_device *dev, uint8_t bar_mask);
+
+/**
  * Unmap this device
  *
  * @param dev

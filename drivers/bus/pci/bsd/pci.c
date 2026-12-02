@@ -48,10 +48,8 @@
  * PCI probing under BSD.
  */
 
-/* Map pci device */
-RTE_EXPORT_SYMBOL(rte_pci_map_device)
-int
-rte_pci_map_device(struct rte_pci_device *dev)
+static int
+pci_map_device(struct rte_pci_device *dev)
 {
 	int ret = -1;
 
@@ -68,6 +66,25 @@ rte_pci_map_device(struct rte_pci_device *dev)
 	}
 
 	return ret;
+}
+
+/* Map pci device */
+RTE_EXPORT_SYMBOL(rte_pci_map_device)
+int
+rte_pci_map_device(struct rte_pci_device *dev)
+{
+	return rte_pci_map_device_bars(dev, 0);
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_pci_map_device_bars)
+int
+rte_pci_map_device_bars(struct rte_pci_device *dev, uint8_t bar_mask)
+{
+	if (bar_mask > PCI_BAR_MASK_ALL)
+		return -EINVAL;
+
+	RTE_PCI_DEVICE_INTERNAL(dev)->bar_mask = bar_mask;
+	return pci_map_device(dev);
 }
 
 /* Unmap pci device */
