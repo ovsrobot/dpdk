@@ -132,6 +132,15 @@ extern "C" {
 #endif
 
 /**
+ * Macro to mark a type that is not subject to type-based aliasing rules
+ */
+#ifdef RTE_TOOLCHAIN_MSVC
+#define __rte_may_alias
+#else
+#define __rte_may_alias __attribute__((__may_alias__))
+#endif
+
+/**
  * Force type alignment
  *
  * This macro should be used when alignment of a struct or union type
@@ -151,15 +160,16 @@ extern "C" {
 
 /**
  * Integer types with no alignment requirement.
+ * They may alias other types, e.g. to read a header written field by field.
  */
 #ifdef RTE_TOOLCHAIN_MSVC
 typedef __unaligned uint64_t unaligned_uint64_t;
 typedef __unaligned uint32_t unaligned_uint32_t;
 typedef __unaligned uint16_t unaligned_uint16_t;
 #else
-typedef uint64_t unaligned_uint64_t __rte_aligned(1);
-typedef uint32_t unaligned_uint32_t __rte_aligned(1);
-typedef uint16_t unaligned_uint16_t __rte_aligned(1);
+typedef uint64_t unaligned_uint64_t __rte_aligned(1) __rte_may_alias;
+typedef uint32_t unaligned_uint32_t __rte_aligned(1) __rte_may_alias;
+typedef uint16_t unaligned_uint16_t __rte_aligned(1) __rte_may_alias;
 #endif
 
 /**
@@ -175,15 +185,6 @@ typedef uint16_t unaligned_uint16_t __rte_aligned(1);
 #else
 #define __rte_packed_begin
 #define __rte_packed_end __attribute__((__packed__))
-#endif
-
-/**
- * Macro to mark a type that is not subject to type-based aliasing rules
- */
-#ifdef RTE_TOOLCHAIN_MSVC
-#define __rte_may_alias
-#else
-#define __rte_may_alias __attribute__((__may_alias__))
 #endif
 
 /******* Macro to mark functions and fields scheduled for removal *****/
