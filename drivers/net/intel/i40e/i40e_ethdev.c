@@ -10815,6 +10815,8 @@ i40e_update_customized_pctype(struct rte_eth_dev *dev, uint8_t *pkg,
 				break;
 			}
 		}
+		if (!name[0])
+			continue;
 		name[strlen(name) - 1] = '\0';
 		PMD_DRV_LOG(INFO, "name = %s", name);
 		if (!strcmp(name, "GTPC"))
