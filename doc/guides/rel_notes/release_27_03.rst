@@ -55,6 +55,10 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added Hisilicon uncore power driver.**
+
+  Added the ``hisi_uncore`` driver for managing uncore frequency on
+  Hisilicon platforms via the Linux devfreq sysfs interface.
 
 Removed Items
 -------------
