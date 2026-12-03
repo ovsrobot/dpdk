@@ -427,10 +427,18 @@ modern_setup_queue(struct virtio_hw *hw, struct virtqueue *vq)
 	uint16_t notify_off;
 
 	desc_addr = vq->vq_ring_mem;
-	avail_addr = desc_addr + vq->vq_nentries * sizeof(struct vring_desc);
-	used_addr = RTE_ALIGN_CEIL(avail_addr + offsetof(struct vring_avail,
-							 ring[vq->vq_nentries]),
-				   VIRTIO_VRING_ALIGN);
+	if (virtio_with_packed_queue(hw)) {
+		const struct vring_packed *vr = &vq->vq_packed.ring;
+		uintptr_t base = (uintptr_t)vr->desc;
+
+		avail_addr = desc_addr + ((uintptr_t)vr->driver - base);
+		used_addr = desc_addr + ((uintptr_t)vr->device - base);
+	} else {
+		avail_addr = desc_addr + vq->vq_nentries * sizeof(struct vring_desc);
+		used_addr = RTE_ALIGN_CEIL(avail_addr + offsetof(struct vring_avail,
+								 ring[vq->vq_nentries]),
+					   VIRTIO_VRING_ALIGN);
+	}
 
 	rte_write16(vq->vq_queue_index, &dev->common_cfg->queue_select);
 
