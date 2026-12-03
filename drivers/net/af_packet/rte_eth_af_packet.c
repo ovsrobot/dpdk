@@ -20,6 +20,10 @@
 #include <bus_vdev_driver.h>
 
 #include <ctype.h>
+#ifdef RTE_HAS_LIBURING
+#include <liburing.h>
+#endif
+
 #include <errno.h>
 #include <limits.h>
 #include <linux/if_ether.h>
@@ -53,9 +57,21 @@
 #define ETH_AF_PACKET_QDISC_BYPASS_ARG	"qdisc_bypass"
 #define ETH_AF_PACKET_FANOUT_MODE_ARG	"fanout_mode"
 #define ETH_AF_PACKET_IGNORE_OUTGOING_ARG	"ignore_outgoing"
+#define ETH_AF_PACKET_TX_IO_URING_ENABLED_ARG	"tx_io_uring_enabled"
+#define ETH_AF_PACKET_TX_IO_URING_SQ_SIZE_ARG	"tx_io_uring_sq_size"
+#define ETH_AF_PACKET_TX_IO_URING_SQ_THREAD_IDLE_ARG	"tx_io_uring_sq_thread_idle"
+#define ETH_AF_PACKET_TX_IO_URING_Q_CPU_ARG	"tx_io_uring_q_cpu"
+#define ETH_AF_PACKET_TX_IO_URING_THREADS_ARG	"tx_io_uring_threads"
 
 #define DFLT_FRAME_SIZE		(1 << 11)
 #define DFLT_FRAME_COUNT	(1 << 9)
+#define DFLT_TX_IO_URING_ENABLED	false
+#define DFLT_TX_IO_URING_SQ_SIZE	1024
+#define ETH_AF_PACKET_URING_SQ_SIZE_MAX	32768
+#define DFLT_TX_IO_URING_SQ_THREAD_IDLE_MS	500
+
+/* io_uring registered file descriptor index for the socket fd */
+#define ETH_AF_PACKET_URING_SOCKFD_INDEX	0
 
 /* Rx data starts at tp_mac, past the header aligned as in the kernel's tpacket_rcv() */
 #define ETH_AF_PACKET_RX_FRAME_OVERHEAD \
@@ -100,6 +116,14 @@ struct __rte_cache_aligned pkt_tx_queue {
 	volatile unsigned long tx_pkts;
 	volatile unsigned long err_pkts;
 	volatile unsigned long tx_bytes;
+
+#ifdef RTE_HAS_LIBURING
+	bool uring_enabled;
+	uint8_t uring_sqe_flags;
+	uint32_t uring_sq_size;
+	uint32_t uring_sqe_since_cq_advance;
+	struct io_uring uring_ring;
+#endif
 };
 
 struct pmd_internals {
@@ -117,6 +141,16 @@ struct pmd_internals {
 	uint8_t timestamp_offloading;
 };
 
+/* io_uring Tx kick devargs */
+struct af_packet_io_uring_args {
+	bool enabled;
+	uint32_t sq_size;
+	uint32_t sq_thread_idle_ms;
+	uint32_t threads;	/* SQPOLL threads shared by the queues, 0 for one per queue */
+	uint32_t nb_q_cpu;
+	uint32_t *q_cpu;	/* CPU of each SQPOLL thread, from tx_io_uring_q_cpu */
+};
+
 static const char *valid_arguments[] = {
 	ETH_AF_PACKET_IFACE_ARG,
 	ETH_AF_PACKET_NUM_Q_ARG,
@@ -126,6 +160,11 @@ static const char *valid_arguments[] = {
 	ETH_AF_PACKET_QDISC_BYPASS_ARG,
 	ETH_AF_PACKET_FANOUT_MODE_ARG,
 	ETH_AF_PACKET_IGNORE_OUTGOING_ARG,
+	ETH_AF_PACKET_TX_IO_URING_ENABLED_ARG,
+	ETH_AF_PACKET_TX_IO_URING_SQ_SIZE_ARG,
+	ETH_AF_PACKET_TX_IO_URING_SQ_THREAD_IDLE_ARG,
+	ETH_AF_PACKET_TX_IO_URING_Q_CPU_ARG,
+	ETH_AF_PACKET_TX_IO_URING_THREADS_ARG,
 	NULL
 };
 
@@ -198,6 +237,88 @@ tpacket_write_status(struct tpacket2_hdr *ppd, uint32_t status)
 	rte_atomic_store_explicit((uint32_t __rte_atomic *)&ppd->tp_status, status,
 			rte_memory_order_release);
 }
+
+#ifdef RTE_HAS_LIBURING
+/*
+ * Create the io_uring that kicks Tx queue q. With args->threads, queue q
+ * shares the SQPOLL thread of queue q % threads, which was set up first.
+ */
+static int
+af_packet_io_uring_tx_queue_init(struct pmd_internals *internals, unsigned int q,
+				 const struct af_packet_io_uring_args *args)
+{
+	struct pkt_tx_queue *tx_queue = &internals->tx_queue[q];
+	struct io_uring_params params = {
+		.sq_thread_idle = args->sq_thread_idle_ms,
+		.flags = IORING_SETUP_SQPOLL,
+	};
+	struct io_uring_probe *probe;
+	bool send_ok;
+	int rc;
+
+	if (!args->enabled)
+		return 0;
+
+	if (args->threads != 0 && q >= args->threads) {
+		/* The ring's memory and lifetime stay per queue */
+		params.flags |= IORING_SETUP_ATTACH_WQ;
+		params.wq_fd = internals->tx_queue[q % args->threads].uring_ring.ring_fd;
+	} else if (q < args->nb_q_cpu) {
+		params.flags |= IORING_SETUP_SQ_AFF;
+		params.sq_thread_cpu = args->q_cpu[q];
+	}
+
+	rc = io_uring_queue_init_params(args->sq_size, &tx_queue->uring_ring, &params);
+	if (rc < 0) {
+		PMD_LOG(ERR, "tx_queue %u: io_uring setup failed: %s", q, strerror(-rc));
+		return rc;
+	}
+
+	/* The kick needs IORING_OP_SEND (Linux 5.6); skipping its CQEs (5.17) is optional */
+	probe = io_uring_get_probe_ring(&tx_queue->uring_ring);
+	send_ok = probe != NULL && io_uring_opcode_supported(probe, IORING_OP_SEND);
+	if (probe != NULL)
+		io_uring_free_probe(probe);
+	if (!send_ok) {
+		PMD_LOG(ERR, "tx_queue %u: kernel lacks io_uring send", q);
+		rc = -ENOTSUP;
+		goto fail;
+	}
+
+	/* Register the sockfd at index ETH_AF_PACKET_URING_SOCKFD_INDEX */
+	rc = io_uring_register_files(&tx_queue->uring_ring, &tx_queue->sockfd, 1);
+	if (rc < 0) {
+		PMD_LOG(ERR, "tx_queue %u: io_uring file registration failed: %s",
+			q, strerror(-rc));
+		goto fail;
+	}
+
+	tx_queue->uring_sqe_flags = IOSQE_FIXED_FILE;
+	if (params.features & IORING_FEAT_CQE_SKIP)
+		tx_queue->uring_sqe_flags |= IOSQE_CQE_SKIP_SUCCESS;
+	tx_queue->uring_sq_size = params.sq_entries;
+	tx_queue->uring_sqe_since_cq_advance = 0;
+	tx_queue->uring_enabled = true;
+	PMD_LOG(DEBUG, "tx_queue %u: io_uring SQPOLL%s, flags 0x%x",
+		q, (params.flags & IORING_SETUP_ATTACH_WQ) ? " shared" : "", params.flags);
+	return 0;
+fail:
+	io_uring_queue_exit(&tx_queue->uring_ring);
+	return rc;
+}
+#else
+static int
+af_packet_io_uring_tx_queue_init(struct pmd_internals *internals __rte_unused,
+				 unsigned int q __rte_unused,
+				 const struct af_packet_io_uring_args *args)
+{
+	if (!args->enabled)
+		return 0;
+	PMD_LOG(ERR, "%s=1 needs liburing, which this build lacks",
+		ETH_AF_PACKET_TX_IO_URING_ENABLED_ARG);
+	return -ENOTSUP;
+}
+#endif /* RTE_HAS_LIBURING */
 
 static uint16_t
 eth_af_packet_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
@@ -423,6 +544,58 @@ af_packet_tx_cksum(uint8_t *data, const struct rte_mbuf *m)
 }
 
 /*
+ * Kick the kernel to process frames in SEND_REQUEST. Returns false if the
+ * kernel rejected a synchronous kick with an error other than ENOBUFS/EAGAIN.
+ */
+static inline bool
+eth_af_packet_tx_kick(struct pkt_tx_queue *pkt_q)
+{
+#ifdef RTE_HAS_LIBURING
+	if (pkt_q->uring_enabled) {
+		/*
+		 * Reap CQEs once per sq_size kicks; the CQ (2 * sq_size) can't overflow.
+		 * Count failed kicks in err_pkts so a dead Tx path shows; they are
+		 * kicks, not packets, and the frames stay queued for the next kick.
+		 */
+		if (++pkt_q->uring_sqe_since_cq_advance >= pkt_q->uring_sq_size) {
+			struct io_uring_cqe *cqe;
+			unsigned int head, n = 0;
+
+			io_uring_for_each_cqe(&pkt_q->uring_ring, head, cqe) {
+				if (cqe->res < 0 && cqe->res != -EAGAIN && cqe->res != -ENOBUFS)
+					pkt_q->err_pkts++;
+				n++;
+			}
+			io_uring_cq_advance(&pkt_q->uring_ring, n);
+			pkt_q->uring_sqe_since_cq_advance = 0;
+		}
+
+		struct io_uring_sqe *sqe = io_uring_get_sqe(&pkt_q->uring_ring);
+		if (likely(sqe != NULL)) {
+			/* Use registered fd (see io_uring_register_files call during setup) */
+			io_uring_prep_send(sqe, ETH_AF_PACKET_URING_SOCKFD_INDEX, NULL, 0,
+					MSG_DONTWAIT);
+			io_uring_sqe_set_flags(sqe, pkt_q->uring_sqe_flags);
+			io_uring_sqe_set_data(sqe, NULL);
+
+			/* With SQPOLL this only enters the kernel to wake a sleeping SQ thread;
+			 * its full barrier orders the tail store before the NEED_WAKEUP check.
+			 */
+			io_uring_submit(&pkt_q->uring_ring);
+			return true;
+		}
+		/*
+		 * SQ full: the kernel publishes the SQ head only after issuing a whole
+		 * batch, so a pending kick may already have scanned the ring. Kick
+		 * synchronously so frames queued since then aren't left behind.
+		 */
+	}
+#endif
+	return sendto(pkt_q->sockfd, NULL, 0, MSG_DONTWAIT, NULL, 0) != -1 ||
+		errno == ENOBUFS || errno == EAGAIN;
+}
+
+/*
  * Callback to handle sending packets through a real NIC.
  */
 static uint16_t
@@ -490,14 +663,12 @@ eth_af_packet_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 	rte_pktmbuf_free_bulk(bufs, i);
 
 	/* kick-off transmits, even if nothing new was queued */
-	if (unlikely(sendto(pkt_q->sockfd, NULL, 0, MSG_DONTWAIT, NULL, 0) == -1 &&
-		     errno != ENOBUFS && errno != EAGAIN)) {
+	if (unlikely(!eth_af_packet_tx_kick(pkt_q))) {
 		/*
 		 * In case of a ENOBUFS/EAGAIN error all of the enqueued
 		 * packets will be considered successful even though only some
 		 * are sent.
 		 */
-
 		num_tx = 0;
 		num_tx_bytes = 0;
 	}
@@ -707,6 +878,15 @@ eth_dev_close(struct rte_eth_dev *dev)
 
 		internals->rx_queue[q].sockfd = -1;
 		internals->tx_queue[q].sockfd = -1;
+
+#ifdef RTE_HAS_LIBURING
+		if (internals->tx_queue[q].uring_enabled) {
+			/* Ring exit is async; drop its socket reference now so the socket closes */
+			io_uring_unregister_files(&internals->tx_queue[q].uring_ring);
+			io_uring_queue_exit(&internals->tx_queue[q].uring_ring);
+			internals->tx_queue[q].uring_enabled = false;
+		}
+#endif
 
 		munmap(internals->rx_queue[q].map,
 			2 * req->tp_block_size * req->tp_block_nr);
@@ -996,6 +1176,7 @@ rte_pmd_init_internals(struct rte_vdev_device *dev,
 		       unsigned int qdisc_bypass,
 		       const char *fanout_mode,
 		       unsigned int ignore_outgoing,
+		       const struct af_packet_io_uring_args *uring_args,
 		       struct pmd_internals **internals,
 		       struct rte_eth_dev **eth_dev,
 		       struct rte_kvargs *kvlist)
@@ -1247,6 +1428,9 @@ rte_pmd_init_internals(struct rte_vdev_device *dev,
 				goto error;
 			}
 		}
+
+		if (af_packet_io_uring_tx_queue_init(*internals, q, uring_args) < 0)
+			goto error;
 	}
 
 	/* reserve an ethdev entry */
@@ -1280,6 +1464,13 @@ error:
 	if (qsockfd != -1)
 		close(qsockfd);
 	for (q = 0; q < nb_queues; q++) {
+#ifdef RTE_HAS_LIBURING
+		if ((*internals)->tx_queue[q].uring_enabled) {
+			io_uring_unregister_files(&(*internals)->tx_queue[q].uring_ring);
+			io_uring_queue_exit(&(*internals)->tx_queue[q].uring_ring);
+			(*internals)->tx_queue[q].uring_enabled = false;
+		}
+#endif
 		if ((*internals)->rx_queue[q].map != MAP_FAILED)
 			munmap((*internals)->rx_queue[q].map,
 			       2 * req->tp_block_size * req->tp_block_nr);
@@ -1353,6 +1544,14 @@ rte_eth_from_packet(struct rte_vdev_device *dev,
 	unsigned int qdisc_bypass = 1;
 	const char *fanout_mode = NULL;
 	unsigned int ignore_outgoing = 0;
+	struct af_packet_io_uring_args uring_args = {
+		.enabled = DFLT_TX_IO_URING_ENABLED,
+		.sq_size = DFLT_TX_IO_URING_SQ_SIZE,
+		.sq_thread_idle_ms = DFLT_TX_IO_URING_SQ_THREAD_IDLE_MS,
+	};
+	bool uring_opts = false;
+	unsigned int uval, i;
+	int ret;
 
 	/* do some parameter checking */
 	if (*sockfd < 0)
@@ -1424,6 +1623,47 @@ rte_eth_from_packet(struct rte_vdev_device *dev,
 				return -1;
 			continue;
 		}
+		if (strstr(pair->key, ETH_AF_PACKET_TX_IO_URING_ENABLED_ARG) != NULL) {
+			if (parse_uint(pair->key, pair->value, &uval, 1) < 0)
+				return -1;
+			uring_args.enabled = uval != 0;
+			continue;
+		}
+		if (strstr(pair->key, ETH_AF_PACKET_TX_IO_URING_SQ_SIZE_ARG) != NULL) {
+			if (parse_uint(pair->key, pair->value, &uval,
+				       ETH_AF_PACKET_URING_SQ_SIZE_MAX) < 0)
+				return -1;
+			if (uval == 0) {
+				PMD_LOG(ERR, "%s: %s must be > 0", name,
+					ETH_AF_PACKET_TX_IO_URING_SQ_SIZE_ARG);
+				return -1;
+			}
+			uring_args.sq_size = uval;
+			uring_opts = true;
+			continue;
+		}
+		if (strstr(pair->key, ETH_AF_PACKET_TX_IO_URING_SQ_THREAD_IDLE_ARG) != NULL) {
+			if (parse_uint(pair->key, pair->value, &uval, UINT32_MAX) < 0)
+				return -1;
+			uring_args.sq_thread_idle_ms = uval;
+			uring_opts = true;
+			continue;
+		}
+		if (strstr(pair->key, ETH_AF_PACKET_TX_IO_URING_Q_CPU_ARG) != NULL) {
+			/* values are stored below, once their number is checked */
+			if (parse_uint(pair->key, pair->value, &uval, UINT32_MAX) < 0)
+				return -1;
+			uring_args.nb_q_cpu++;
+			uring_opts = true;
+			continue;
+		}
+		if (strstr(pair->key, ETH_AF_PACKET_TX_IO_URING_THREADS_ARG) != NULL) {
+			if (parse_uint(pair->key, pair->value, &uval, RTE_MAX_QUEUES_PER_PORT) < 0)
+				return -1;
+			uring_args.threads = uval;
+			uring_opts = true;
+			continue;
+		}
 	}
 
 	if (framesize > blocksize) {
@@ -1457,14 +1697,55 @@ rte_eth_from_packet(struct rte_vdev_device *dev,
 		PMD_LOG(DEBUG, "%s:\tfanout mode %s", name, "default PACKET_FANOUT_HASH");
 	PMD_LOG(DEBUG, "%s:\tignore outgoing %u", name, ignore_outgoing);
 
-	if (rte_pmd_init_internals(dev, *sockfd, qpairs,
-				   blocksize, blockcount,
-				   framesize, framecount,
-				   qdisc_bypass,
-				   fanout_mode,
-				   ignore_outgoing,
-				   &internals, &eth_dev,
-				   kvlist) < 0)
+
+	/* io_uring devargs that can't all be honored fail the probe */
+	if (uring_opts && !uring_args.enabled) {
+		PMD_LOG(ERR, "%s: tx_io_uring_* devargs need %s=1",
+			name, ETH_AF_PACKET_TX_IO_URING_ENABLED_ARG);
+		return -1;
+	}
+	if (uring_args.threads > qpairs) {
+		PMD_LOG(ERR, "%s: %s=%u exceeds %s=%u", name,
+			ETH_AF_PACKET_TX_IO_URING_THREADS_ARG, uring_args.threads,
+			ETH_AF_PACKET_NUM_Q_ARG, qpairs);
+		return -1;
+	}
+	if (uring_args.nb_q_cpu > (uring_args.threads != 0 ? uring_args.threads : qpairs)) {
+		PMD_LOG(ERR, "%s: %u %s values for fewer SQPOLL threads", name,
+			uring_args.nb_q_cpu, ETH_AF_PACKET_TX_IO_URING_Q_CPU_ARG);
+		return -1;
+	}
+	if (uring_args.nb_q_cpu != 0) {
+		uring_args.q_cpu = rte_malloc(name,
+			uring_args.nb_q_cpu * sizeof(*uring_args.q_cpu), 0);
+		if (uring_args.q_cpu == NULL)
+			return -1;
+		for (k_idx = 0, i = 0; k_idx < kvlist->count; k_idx++) {
+			pair = &kvlist->pairs[k_idx];
+			if (strstr(pair->key, ETH_AF_PACKET_TX_IO_URING_Q_CPU_ARG) != NULL &&
+			    parse_uint(pair->key, pair->value, &uval, UINT32_MAX) == 0)
+				uring_args.q_cpu[i++] = uval;
+		}
+	}
+	if (uring_args.enabled) {
+		PMD_LOG(DEBUG, "%s:\tio_uring sq size %u, sq thread idle %u ms, threads %u",
+			name, uring_args.sq_size, uring_args.sq_thread_idle_ms,
+			uring_args.threads);
+		for (i = 0; i < uring_args.nb_q_cpu; i++)
+			PMD_LOG(DEBUG, "%s:\tio_uring q_cpu[%u] %u", name, i, uring_args.q_cpu[i]);
+	}
+
+	ret = rte_pmd_init_internals(dev, *sockfd, qpairs,
+				     blocksize, blockcount,
+				     framesize, framecount,
+				     qdisc_bypass,
+				     fanout_mode,
+				     ignore_outgoing,
+				     &uring_args,
+				     &internals, &eth_dev,
+				     kvlist);
+	rte_free(uring_args.q_cpu);
+	if (ret < 0)
 		return -1;
 
 	eth_dev->rx_pkt_burst = eth_af_packet_rx;
@@ -1561,4 +1842,9 @@ RTE_PMD_REGISTER_PARAM_STRING(net_af_packet,
 	"framecnt=<int> "
 	"qdisc_bypass=<0|1> "
 	"fanout_mode=<hash|lb|cpu|rollover|rnd|qm> "
-	"ignore_outgoing=<0|1>");
+	"ignore_outgoing=<0|1> "
+	"tx_io_uring_enabled=<0|1> "
+	"tx_io_uring_sq_size=<int> "
+	"tx_io_uring_sq_thread_idle=<int> "
+	"tx_io_uring_q_cpu=<int> "
+	"tx_io_uring_threads=<int>");
