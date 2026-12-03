@@ -85,6 +85,8 @@ For libraries the additional dependencies include:
 
 *   libelf: to compile and use the bpf library.
 
+*   liburing (2.4 or later): for io_uring, used by the af_packet poll-mode driver.
+
 For poll-mode drivers, the additional dependencies for each driver can be
 found in that driver's documentation in the relevant DPDK guide document,
 e.g. :doc:`/nics/index`
