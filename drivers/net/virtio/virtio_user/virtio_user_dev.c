@@ -583,6 +583,27 @@ virtio_user_fill_intr_handle(struct virtio_user_dev *dev)
 }
 
 static void
+virtio_user_free_intr_handle(struct rte_eth_dev *eth_dev)
+{
+	struct rte_intr_handle *intr_handle = eth_dev->intr_handle;
+	int i, nb_intr;
+
+	if (intr_handle == NULL)
+		return;
+
+	/* fd is not owned by the driver, only clear reference here. */
+	rte_intr_fd_set(intr_handle, -1);
+
+	/* Clear event FD references before freeing the interrupt handle. */
+	nb_intr = rte_intr_nb_intr_get(intr_handle);
+	for (i = 0; i < nb_intr; i++)
+		rte_intr_efds_index_set(intr_handle, i, -1);
+
+	rte_intr_instance_free(intr_handle);
+	eth_dev->intr_handle = NULL;
+}
+
+static void
 virtio_user_mem_event_cb(enum rte_mem_event type __rte_unused,
 			 const void *addr,
 			 size_t len __rte_unused,
@@ -893,6 +914,7 @@ virtio_user_dev_init(struct virtio_user_dev *dev, char *path, uint16_t queues,
 	return 0;
 
 notify_uninit:
+	virtio_user_free_intr_handle(&rte_eth_devices[dev->hw.port_id]);
 	virtio_user_dev_uninit_notify(dev);
 free_vrings:
 	virtio_user_free_vrings(dev);
@@ -907,10 +929,7 @@ virtio_user_dev_uninit(struct virtio_user_dev *dev)
 {
 	struct rte_eth_dev *eth_dev = &rte_eth_devices[dev->hw.port_id];
 
-	/* fd is not owned by the driver, only clear reference here. */
-	rte_intr_fd_set(eth_dev->intr_handle, -1);
-	rte_intr_instance_free(eth_dev->intr_handle);
-	eth_dev->intr_handle = NULL;
+	virtio_user_free_intr_handle(eth_dev);
 
 	virtio_user_stop_device(dev);
 
