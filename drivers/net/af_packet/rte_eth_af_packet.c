@@ -1285,6 +1285,7 @@ rte_eth_from_packet(struct rte_vdev_device *dev,
 	unsigned k_idx;
 	unsigned int blockcount;
 	unsigned int blocksize;
+	unsigned int frames_per_block;
 	unsigned int framesize = DFLT_FRAME_SIZE;
 	unsigned int framecount = DFLT_FRAME_COUNT;
 	unsigned int qpairs = 1;
@@ -1371,19 +1372,18 @@ rte_eth_from_packet(struct rte_vdev_device *dev,
 		return -1;
 	}
 
-	/* A frame must hold a minimum Ethernet frame after the Rx offset */
-	if (framesize < ETH_AF_PACKET_RX_FRAME_OVERHEAD + RTE_ETHER_MIN_LEN) {
-		PMD_LOG(ERR, "%s: framesz %u below minimum %zu", name, framesize,
-			ETH_AF_PACKET_RX_FRAME_OVERHEAD + RTE_ETHER_MIN_LEN);
-		return -1;
-	}
-
-	blockcount = framecount / (blocksize / framesize);
-	if (!blockcount) {
+	/* Constraints the kernel enforces in packet_set_ring(), and room for a minimum Rx frame */
+	frames_per_block = blocksize / framesize;
+	if (blocksize % getpagesize() != 0 || blocksize > (unsigned int)INT_MAX ||
+	    framesize < ETH_AF_PACKET_RX_FRAME_OVERHEAD + RTE_ETHER_MIN_LEN ||
+	    framesize % TPACKET_ALIGNMENT != 0 ||
+	    framecount % frames_per_block != 0) {
 		PMD_LOG(ERR,
-			"%s: invalid AF_PACKET MMAP parameters", name);
+			"%s: invalid AF_PACKET MMAP parameters: blocksz=%u framesz=%u framecnt=%u",
+			name, blocksize, framesize, framecount);
 		return -1;
 	}
+	blockcount = framecount / frames_per_block;
 
 	PMD_LOG(DEBUG, "%s: AF_PACKET MMAP parameters:", name);
 	PMD_LOG(DEBUG, "%s:\tblock size %d", name, blocksize);
