@@ -55,6 +55,11 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added option to set flow control in testpmd.**
+
+  Added an option ``flow-ctrl none|rx|tx|full`` to configure Ethernet link
+  flow control.
+
 
 Removed Items
 -------------
