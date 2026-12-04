@@ -60,6 +60,10 @@ New Features
   Added an option ``flow-ctrl none|rx|tx|full`` to configure Ethernet link
   flow control.
 
+* **Added forwarding duration option to testpmd.**
+
+  Added an option ``run-time N`` to stop forwarding after N seconds.
+
 
 Removed Items
 -------------
