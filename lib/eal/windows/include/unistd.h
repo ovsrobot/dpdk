@@ -5,12 +5,13 @@
 #ifndef _UNISTD_H_
 #define _UNISTD_H_
 /**
- * This file is added to support common code in eal_common_lcore.c
- * as Microsoft libc does not contain unistd.h. This may be removed
- * in future releases.
+ * This file provides the parts of unistd.h that are used by DPDK
+ * but missing from Microsoft libc.
  */
 
 #include <io.h>
+
+#include <rte_cycles.h>
 
 /*
  * Windows appears to be missing STD*_FILENO macros, so define here.
@@ -29,5 +30,20 @@
 #define	W_OK		0x02	/* test for write permission */
 #define	R_OK		0x04	/* test for read permission */
 #endif
+
+/*
+ * Microsoft libc has no sleep().  Nothing on Windows interrupts the
+ * wait, so unlike POSIX this always sleeps the full time and returns 0
+ * rather than the number of seconds left.  Loop a second at a time to
+ * avoid overflowing the microsecond argument.
+ */
+static inline unsigned int
+sleep(unsigned int seconds)
+{
+	while (seconds-- > 0)
+		rte_delay_us_sleep(US_PER_S);
+
+	return 0;
+}
 
 #endif /* _UNISTD_H_ */
