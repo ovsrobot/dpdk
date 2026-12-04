@@ -162,6 +162,7 @@ iavf_dev_enter_reset(struct rte_eth_dev *dev, bool drain_tx)
 	 * posted on this path.
 	 */
 	rte_atomic_fetch_add_explicit(&vf->reset_events_pending, 1, rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&vf->reinit_needed, true, rte_memory_order_release);
 	if (!rte_atomic_compare_exchange_strong_explicit(&vf->vf_reset, &expected, true,
 			rte_memory_order_release, rte_memory_order_acquire)) {
 		rte_atomic_fetch_sub_explicit(&vf->reset_events_pending, 1,

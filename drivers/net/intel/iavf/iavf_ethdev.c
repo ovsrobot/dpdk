@@ -3203,6 +3203,13 @@ init_vf_err:
 	return ret;
 }
 
+static bool
+iavf_adminq_down(struct iavf_info *vf)
+{
+	return vf->pf_reset_in_progress ||
+		rte_atomic_load_explicit(&vf->reinit_needed, rte_memory_order_acquire);
+}
+
 static int
 iavf_dev_close(struct rte_eth_dev *dev)
 {
@@ -3212,6 +3219,7 @@ iavf_dev_close(struct rte_eth_dev *dev)
 	struct iavf_adapter *adapter =
 		IAVF_DEV_PRIVATE_TO_ADAPTER(dev->data->dev_private);
 	struct iavf_info *vf = IAVF_DEV_PRIVATE_TO_VF(dev->data->dev_private);
+	bool adminq_down;
 	int ret;
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
@@ -3224,11 +3232,9 @@ iavf_dev_close(struct rte_eth_dev *dev)
 
 	ret = iavf_dev_stop(dev);
 
-	/*
-	 * Prevent sending close-time virtchnl messages to the AdminQ
-	 * during PF-initiated reset recovery.
-	 */
-	if (!vf->pf_reset_in_progress) {
+	/* Prevent sending close-time virtchnl messages when the AdminQ is down. */
+	adminq_down = iavf_adminq_down(vf);
+	if (!adminq_down) {
 
 		/*
 		 * Release redundant queue resource when close the dev
@@ -3257,19 +3263,16 @@ iavf_dev_close(struct rte_eth_dev *dev)
 	/* free iAVF security device context all related resources */
 	iavf_security_ctx_destroy(adapter);
 
-	/* Skip the virtchnl-emitting teardown on a PF-initiated reset */
-	if (!vf->pf_reset_in_progress) {
+	/* Skip the virtchnl-emitting teardown after a reset */
+	if (!adminq_down) {
 		/* remove RSS configuration */
 		iavf_hash_uninit(adapter);
 		iavf_flow_flush(dev, NULL);
 	}
 	iavf_flow_uninit(adapter);
 
-	/*
-	 * Prevent sending VIRTCHNL_OP_RESET_VF during PF-initiated
-	 * reset recovery.
-	 */
-	if (!vf->pf_reset_in_progress)
+	/* Prevent sending VIRTCHNL_OP_RESET_VF when the AdminQ is down. */
+	if (!adminq_down)
 		iavf_vf_reset(hw);
 	/*
 	 * If a reset is pending, wait for the PF to disable the VF's admin
@@ -3322,9 +3325,10 @@ iavf_dev_close(struct rte_eth_dev *dev)
 	 * effect.
 	 */
 out:
-	if (rte_atomic_load_explicit(&vf->vf_reset, rte_memory_order_acquire) &&
-	    !rte_pci_set_bus_master(pci_dev, true)) {
+	/* Check again if the AdminQ is down before enabling bus mastering. */
+	if (iavf_adminq_down(vf) && !rte_pci_set_bus_master(pci_dev, true)) {
 		rte_atomic_store_explicit(&vf->vf_reset, false, rte_memory_order_release);
+		rte_atomic_store_explicit(&vf->reinit_needed, false, rte_memory_order_release);
 		iavf_set_no_poll(adapter, false);
 	}
 

@@ -1106,7 +1106,8 @@ iavf_stop_queues(struct rte_eth_dev *dev)
 	int ret;
 
 	/* adminq will be disabled when vf is resetting. */
-	if (rte_atomic_load_explicit(&vf->in_reset_recovery, rte_memory_order_relaxed)) {
+	if (rte_atomic_load_explicit(&vf->in_reset_recovery, rte_memory_order_relaxed) ||
+	    rte_atomic_load_explicit(&vf->reinit_needed, rte_memory_order_acquire)) {
 		iavf_reset_queues(dev);
 		return;
 	}

@@ -292,6 +292,7 @@ struct iavf_info {
 
 	RTE_ATOMIC(bool)in_reset_recovery;
 	RTE_ATOMIC(uint32_t)reset_events_pending;
+	RTE_ATOMIC(bool)reinit_needed; /* VF was reset and needs re-init */
 	bool reset_pending;
 	bool pf_reset_in_progress;
 	bool start_pending;
