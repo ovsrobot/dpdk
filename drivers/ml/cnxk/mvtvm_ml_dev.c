@@ -42,10 +42,10 @@ parse_uint_arg(const char *key __rte_unused, const char *value, void *extra_args
 	errno = 0;
 
 	i = strtol(value, &end, 10);
-	if (*end != 0 || errno != 0 || i < 0)
+	if (*end != 0 || errno != 0 || i < 0 || i > UINT16_MAX)
 		return -EINVAL;
 
-	*((uint32_t *)extra_args) = i;
+	*((uint16_t *)extra_args) = i;
 
 	return 0;
 }
