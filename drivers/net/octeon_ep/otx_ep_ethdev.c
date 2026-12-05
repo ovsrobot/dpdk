@@ -33,41 +33,32 @@ static const struct rte_eth_desc_lim otx_ep_tx_desc_lim = {
 };
 
 static int
-parse_flag(const char *key, const char *value, void *extra_args)
-{
-	RTE_SET_USED(key);
-
-	*(uint8_t *)extra_args = atoi(value);
-
-	return 0;
-}
-
-static int
 otx_ethdev_parse_devargs(struct rte_devargs *devargs, struct otx_ep_device *otx_epvf)
 {
 	uint8_t max_rings = CN20K_MAX_RINGS_PER_VF;
 	struct rte_kvargs *kvlist;
-	uint8_t ism_enable = 0;
+	bool ism_enable = false;
+	int ret;
 
 	if (devargs == NULL)
 		goto null_devargs;
 
 	kvlist = rte_kvargs_parse(devargs->args, NULL);
 	if (kvlist == NULL)
-		goto exit;
+		return -EINVAL;
 
-	rte_kvargs_process(kvlist, OTX_ISM_ENABLE, &parse_flag, &ism_enable);
-	rte_kvargs_process(kvlist, OTX_MAX_RINGS, &parse_flag, &max_rings);
+	ret = rte_kvargs_process_opt(kvlist, OTX_ISM_ENABLE, rte_kvargs_handle_bool, &ism_enable);
+	ret |= rte_kvargs_process(kvlist, OTX_MAX_RINGS, rte_kvargs_handle_u8, &max_rings);
 	rte_kvargs_free(kvlist);
+
+	if (ret != 0)
+		return -EINVAL;
 
 null_devargs:
 	otx_epvf->ism_ena = !!ism_enable;
 	otx_epvf->sriov_info.rings_per_vf = max_rings;
 
 	return 0;
-
-exit:
-	return -EINVAL;
 }
 
 static void
