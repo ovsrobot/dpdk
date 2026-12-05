@@ -221,6 +221,27 @@ parse_u16_arg(const char *key, const char *value, void *extra_args)
 	return 0;
 }
 
+/* Parse the socket id, which is an int and may be SOCKET_ID_ANY. */
+static inline int
+parse_socket_id_arg(const char *key, const char *value, void *extra_args)
+{
+	int *i = extra_args;
+	long result;
+	char *end;
+
+	if ((value == NULL) || (extra_args == NULL))
+		return -EINVAL;
+	errno = 0;
+	result = strtol(value, &end, 0);
+	if (*end != '\0' || errno != 0 ||
+			result < -1 || result >= RTE_MAX_NUMA_NODES) {
+		rte_bbdev_log(ERR, "Invalid value %s for %s", value, key);
+		return -ERANGE;
+	}
+	*i = (int)result;
+	return 0;
+}
+
 /* Parse parameters used to create device */
 static int
 parse_bbdev_null_params(struct bbdev_null_params *params,
@@ -242,7 +263,7 @@ parse_bbdev_null_params(struct bbdev_null_params *params,
 			goto exit;
 
 		ret = rte_kvargs_process(kvlist, bbdev_null_valid_params[1],
-					&parse_u16_arg, &params->socket_id);
+					&parse_socket_id_arg, &params->socket_id);
 		if (ret < 0)
 			goto exit;
 
