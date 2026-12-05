@@ -55,6 +55,15 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added conversion helpers to kvargs.**
+
+  Added ``arg_handler_t`` compatible helpers which convert a device argument
+  and check its range, so that a malformed or out of range value is reported
+  and rejected instead of being truncated, wrapped around or taken as zero.
+  See ``rte_kvargs.h`` for the full list.
+
+  * Added handlers storing into the integer types and ``bool``.
+
 
 Removed Items
 -------------
