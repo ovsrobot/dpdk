@@ -380,7 +380,7 @@ follows
 
     .. code-block:: console
 
-       --allow ea:00.0,vector_opts_enabled=<y/Y>
+       --allow ea:00.0,vector_opts_enabled=<0|1>
 
 Maximum CQ Depth
 ~~~~~~~~~~~~~~~~
@@ -433,13 +433,12 @@ reduce the likelihood of sequential ports mapping to the same QID(s).
 Hence, DLB uses an initial allocation of Port IDs to maximize the
 average distance between an ID and its immediate neighbors. (i.e.the
 distance from 1 to 0 and to 2, the distance from 2 to 1 and to 3, etc.).
-Initial port allocation option can be passed through devarg. If y (or Y)
-inial port allocation will be used, otherwise initial port allocation
-won't be used.
+Initial port allocation option can be passed through devarg. If set,
+initial port allocation will be used, otherwise it won't be used.
 
     .. code-block:: console
 
-       --allow ea:00.0,default_port_allocation=<y/Y>
+       --allow ea:00.0,default_port_allocation=<0|1>
 
 QE Weight
 ~~~~~~~~~
@@ -459,7 +458,7 @@ Example command to enable QE Weight feature:
 
     .. code-block:: console
 
-       --allow ea:00.0,enable_cq_weight=<y/Y>
+       --allow ea:00.0,enable_cq_weight=<0|1>
 
 Credit Handling Scenario Improvements
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
