@@ -64,6 +64,7 @@ New Features
 
   * Added handlers storing into the integer types and ``bool``.
   * Added a handler for a NUMA socket id.
+  * Added handlers for a hexadecimal mask, with an optional ``0x``.
 
 
 Removed Items
