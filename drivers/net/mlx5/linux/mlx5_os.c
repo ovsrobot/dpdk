@@ -1664,8 +1664,7 @@ err_secondary:
 		} else {
 			priv->sampler_en = 0;
 			if (!hca_attr->log_max_ft_sampler_num)
-				DRV_LOG(WARNING,
-					"No available register for sampler.");
+				DRV_LOG(DEBUG, "Sampler not supported by device");
 			else
 				DRV_LOG(DEBUG, "DV flow is not supported!");
 		}
