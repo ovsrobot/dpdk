@@ -87,6 +87,8 @@ void igb_pf_host_init(struct rte_eth_dev *eth_dev)
 	if (*vfinfo == NULL)
 		rte_panic("Cannot allocate memory for private VF data\n");
 
+	rte_spinlock_init(&E1000_DEV_PRIVATE(eth_dev->data->dev_private)->mta_lock);
+
 	RTE_ETH_DEV_SRIOV(eth_dev).active = RTE_ETH_8_POOLS;
 	RTE_ETH_DEV_SRIOV(eth_dev).nb_q_per_pool = nb_queue;
 	RTE_ETH_DEV_SRIOV(eth_dev).def_vmdq_idx = vf_num;
@@ -230,8 +232,56 @@ set_rx_mode(struct rte_eth_dev *dev)
 }
 
 static inline void
+igb_mta_set_hash(uint32_t *mta, uint32_t hash)
+{
+	mta[(hash >> 5) & (MAX_MTA_REG - 1)] |= 1U << (hash & 0x1F);
+}
+
+/* Rebuild the MTA shared by the PF and all VFs from their lists; call with mta_lock held */
+static void
+igb_pf_restore_mta(struct rte_eth_dev *dev)
+{
+	struct e1000_hw *hw = E1000_DEV_PRIVATE_TO_HW(dev->data->dev_private);
+	struct e1000_vf_info *vfinfo =
+		*(E1000_DEV_PRIVATE_TO_P_VFDATA(dev->data->dev_private));
+	uint32_t mta[MAX_MTA_REG];
+	uint16_t vf;
+	int i;
+
+	memcpy(mta, hw->mac.mta_shadow, sizeof(mta));
+
+	for (vf = 0; vf < dev_num_vf(dev); vf++) {
+		for (i = 0; i < vfinfo[vf].num_vf_mc_hashes; i++)
+			igb_mta_set_hash(mta, vfinfo[vf].vf_mc_hashes[i]);
+	}
+
+	for (i = hw->mac.mta_reg_count - 1; i >= 0; i--)
+		E1000_WRITE_REG_ARRAY(hw, E1000_MTA, i, mta[i]);
+	E1000_WRITE_FLUSH(hw);
+}
+
+void
+igb_pf_set_mc_addr_list(struct rte_eth_dev *dev,
+			struct rte_ether_addr *mc_addr_set, uint32_t nb_mc_addr)
+{
+	struct e1000_adapter *adapter = E1000_DEV_PRIVATE(dev->data->dev_private);
+	struct e1000_hw *hw = &adapter->hw;
+	uint32_t i;
+
+	rte_spinlock_lock(&adapter->mta_lock);
+	/* as e1000_update_mc_addr_list(), but in one MTA write that keeps the VF hashes */
+	memset(hw->mac.mta_shadow, 0, sizeof(hw->mac.mta_shadow));
+	for (i = 0; i < nb_mc_addr; i++)
+		igb_mta_set_hash(hw->mac.mta_shadow,
+			e1000_hash_mc_addr_generic(hw, mc_addr_set[i].addr_bytes));
+	igb_pf_restore_mta(dev);
+	rte_spinlock_unlock(&adapter->mta_lock);
+}
+
+static inline void
 igb_vf_reset_event(struct rte_eth_dev *dev, uint16_t vf)
 {
+	struct e1000_adapter *adapter = E1000_DEV_PRIVATE(dev->data->dev_private);
 	struct e1000_hw *hw =
 		E1000_DEV_PRIVATE_TO_HW(dev->data->dev_private);
 	struct e1000_vf_info *vfinfo =
@@ -245,7 +295,10 @@ igb_vf_reset_event(struct rte_eth_dev *dev, uint16_t vf)
 	E1000_WRITE_REG(hw, E1000_VMVIR(vf), 0);
 
 	/* reset multicast table array for vf */
+	rte_spinlock_lock(&adapter->mta_lock);
 	vfinfo[vf].num_vf_mc_hashes = 0;
+	igb_pf_restore_mta(dev);
+	rte_spinlock_unlock(&adapter->mta_lock);
 
 	/* reset rx mode */
 	set_rx_mode(dev);
@@ -319,44 +372,40 @@ igb_vf_set_mac_addr(struct rte_eth_dev *dev, uint32_t vf, uint32_t *msgbuf)
 }
 
 static int
-igb_vf_set_multicast(struct rte_eth_dev *dev, __rte_unused uint32_t vf, uint32_t *msgbuf)
+igb_vf_set_multicast(struct rte_eth_dev *dev, uint32_t vf, uint32_t *msgbuf)
 {
+	struct e1000_adapter *adapter = E1000_DEV_PRIVATE(dev->data->dev_private);
 	int i;
-	uint32_t vector_bit;
-	uint32_t vector_reg;
-	uint32_t mta_reg;
 	int entries = (msgbuf[0] & E1000_VT_MSGINFO_MASK) >>
 		E1000_VT_MSGINFO_SHIFT;
 	uint16_t *hash_list = (uint16_t *)&msgbuf[1];
-	struct e1000_hw *hw = E1000_DEV_PRIVATE_TO_HW(dev->data->dev_private);
 	struct e1000_vf_info *vfinfo =
 		*(E1000_DEV_PRIVATE_TO_P_VFDATA(dev->data->dev_private));
 
 	/* only so many hash values supported */
 	entries = RTE_MIN(entries, E1000_MAX_VF_MC_ENTRIES);
 
+	rte_spinlock_lock(&adapter->mta_lock);
+
 	/*
 	 * salt away the number of multi cast addresses assigned
 	 * to this VF for later use to restore when the PF multi cast
 	 * list changes
 	 */
-	vfinfo->num_vf_mc_hashes = (uint16_t)entries;
+	vfinfo[vf].num_vf_mc_hashes = (uint16_t)entries;
 
 	/*
 	 * VFs are limited to using the MTA hash table for their multicast
 	 * addresses
 	 */
 	for (i = 0; i < entries; i++) {
-		vfinfo->vf_mc_hashes[i] = hash_list[i];
+		vfinfo[vf].vf_mc_hashes[i] = hash_list[i];
 	}
 
-	for (i = 0; i < vfinfo->num_vf_mc_hashes; i++) {
-		vector_reg = (vfinfo->vf_mc_hashes[i] >> 5) & 0x7F;
-		vector_bit = vfinfo->vf_mc_hashes[i] & 0x1F;
-		mta_reg = E1000_READ_REG_ARRAY(hw, E1000_MTA, vector_reg);
-		mta_reg |= (1 << vector_bit);
-		E1000_WRITE_REG_ARRAY(hw, E1000_MTA, vector_reg, mta_reg);
-	}
+	/* the message carries the full list: replace what this VF had */
+	igb_pf_restore_mta(dev);
+
+	rte_spinlock_unlock(&adapter->mta_lock);
 
 	return 0;
 }

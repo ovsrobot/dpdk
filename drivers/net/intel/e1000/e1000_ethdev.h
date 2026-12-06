@@ -11,6 +11,7 @@
 #include <rte_flow.h>
 #include <rte_time.h>
 #include <rte_pci.h>
+#include <rte_spinlock.h>
 
 #define E1000_INTEL_VENDOR_ID 0x8086
 
@@ -281,6 +282,8 @@ struct e1000_adapter {
 	struct e1000_interrupt  intr;
 	struct e1000_vfta       shadow_vfta;
 	struct e1000_vf_info    *vfdata;
+	/* protects the MTA, mta_shadow and VF multicast lists against the mailbox handler */
+	rte_spinlock_t          mta_lock;
 	struct e1000_filter_info filter;
 	bool stopped;
 	struct rte_timecounter  systime_tc;
@@ -462,6 +465,9 @@ void igb_pf_host_init(struct rte_eth_dev *eth_dev);
 void igb_pf_mbx_process(struct rte_eth_dev *eth_dev);
 
 int igb_pf_host_configure(struct rte_eth_dev *eth_dev);
+
+void igb_pf_set_mc_addr_list(struct rte_eth_dev *dev,
+	struct rte_ether_addr *mc_addr_set, uint32_t nb_mc_addr);
 
 void igb_rxq_info_get(struct rte_eth_dev *dev, uint16_t queue_id,
 	struct rte_eth_rxq_info *qinfo);
