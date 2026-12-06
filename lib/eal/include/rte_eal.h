@@ -273,6 +273,8 @@ rte_mp_sendmsg(struct rte_mp_msg *msg);
  *
  * @note IPC may be unsupported in certain circumstances, so caller should check
  *    for ENOTSUP error.
+ *    A secondary also gets ENOTSUP if the primary has no action
+ *    registered for the request.
  *
  * @param req
  *   The req argument contains the customized request message.
