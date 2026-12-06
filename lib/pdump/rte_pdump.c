@@ -261,7 +261,7 @@ pdump_tx(uint16_t port, uint16_t queue,
  */
 static int
 pdump_check_queues(uint16_t port, uint16_t queue, uint16_t end_q,
-		   bool rx, uint16_t operation)
+		   bool rx, uint16_t operation, const struct rte_ring *ring)
 {
 	struct rte_eth_dev *dev = &rte_eth_devices[port];
 	bool all = queue == RTE_PDUMP_ALL_QUEUES;
@@ -297,7 +297,11 @@ pdump_check_queues(uint16_t port, uint16_t queue, uint16_t end_q,
 			return -EEXIST;
 		}
 		if (operation == DISABLE && cbs->cb == NULL) {
-			if (all)
+			/*
+			 * An undo carries the ring of the failed request and
+			 * only has to remove what that request installed.
+			 */
+			if (all || ring != NULL)
 				continue;
 			PDUMP_LOG_LINE(ERR,
 				"no existing %s callback for port=%u queue=%u",
@@ -486,7 +490,7 @@ set_pdump_rxtx_cbs(const struct pdump_request *p)
 		PDUMP_LOG_LINE(ERR,
 			  "failed to get port id for device id=%s",
 			  p->device);
-		ret = -EINVAL;
+		ret = -ENODEV;
 		goto free_filter;
 	}
 
@@ -534,13 +538,13 @@ set_pdump_rxtx_cbs(const struct pdump_request *p)
 	/* check all queues before changing any */
 	nb_queues = 0;
 	if (flags & RTE_PDUMP_FLAG_RX) {
-		ret = pdump_check_queues(port, queue, nb_rx_q, true, operation);
+		ret = pdump_check_queues(port, queue, nb_rx_q, true, operation, ring);
 		if (ret < 0)
 			goto free_filter;
 		nb_queues += ret;
 	}
 	if (flags & RTE_PDUMP_FLAG_TX) {
-		ret = pdump_check_queues(port, queue, nb_tx_q, false, operation);
+		ret = pdump_check_queues(port, queue, nb_tx_q, false, operation, ring);
 		if (ret < 0)
 			goto free_filter;
 		nb_queues += ret;
@@ -602,12 +606,13 @@ free_filter:
 	return ret;
 }
 
-static void
+static int
 pdump_request_to_secondary(const struct pdump_request *req)
 {
 	struct rte_mp_msg mp_req = { };
 	struct rte_mp_reply mp_reply;
 	struct timespec ts = {.tv_sec = MP_TIMEOUT_S, .tv_nsec = 0};
+	int ret = 0, i;
 
 	PDUMP_LOG_LINE(DEBUG, "forward req %s to secondary", pdump_opname(req->op));
 
@@ -615,14 +620,34 @@ pdump_request_to_secondary(const struct pdump_request *req)
 	strlcpy(mp_req.name, PDUMP_MP, sizeof(mp_req.name));
 	mp_req.len_param = sizeof(*req);
 
-	if (rte_mp_request_sync(&mp_req, &mp_reply, &ts) != 0)
-		PDUMP_LOG_LINE(ERR, "rte_mp_request_sync failed");
+	if (rte_mp_request_sync(&mp_req, &mp_reply, &ts) != 0) {
+		PDUMP_LOG_LINE(ERR, "rte_mp_request_sync failed: %s",
+			       rte_strerror(rte_errno));
+		return -rte_errno;
+	}
 
-	else if (mp_reply.nb_sent != mp_reply.nb_received)
-		PDUMP_LOG_LINE(ERR, "not all secondary's replied (sent %u recv %u)",
-			       mp_reply.nb_sent, mp_reply.nb_received);
+	/*
+	 * A secondary that failed has already undone its own callbacks.
+	 * A process without pdump registered is skipped by the IPC layer
+	 * rather than counted as a reply, so every reply here is from a
+	 * process that ran the request.
+	 */
+	for (i = 0; i < mp_reply.nb_received; i++) {
+		const struct pdump_response *resp =
+			(const struct pdump_response *)mp_reply.msgs[i].param;
+
+		if (resp->err_value != 0) {
+			PDUMP_LOG_LINE(ERR, "secondary failed to %s: %s",
+				       pdump_opname(req->op),
+				       rte_strerror(-resp->err_value));
+			if (ret == 0)
+				ret = resp->err_value;
+		}
+	}
 
 	free(mp_reply.msgs);
+
+	return ret;
 }
 
 /* Allocate temporary storage for passing state to the alarm thread for deferred handling */
@@ -682,6 +707,17 @@ pdump_handle_primary_request(const struct rte_mp_msg *mp_msg, const void *peer)
 
 		/* Can just do it now, no need for interrupt thread */
 		ret = set_pdump_rxtx_cbs(req);
+
+		/*
+		 * Not every secondary owns every port. A process that does
+		 * not have this one has nothing to install and must not fail
+		 * the request for the processes that do.
+		 */
+		if (ret == -ENODEV) {
+			PDUMP_LOG_LINE(DEBUG, "port %s not present, nothing to do",
+				       req->device);
+			ret = 0;
+		}
 	}
 
 	return pdump_send_response(req, ret, peer);
@@ -701,10 +737,30 @@ __pdump_request(void *param)
 	PDUMP_LOG_LINE(DEBUG, "primary pdump %s", pdump_opname(req->op));
 
 	ret = set_pdump_rxtx_cbs(req);
+	if (ret != 0)
+		goto respond;
 
 	/* Primary process is responsible for broadcasting request to all secondaries */
-	if (ret == 0)
-		pdump_request_to_secondary(req);
+	ret = pdump_request_to_secondary(req);
+
+	if (req->op != ENABLE) {
+		/*
+		 * The primary already removed its callbacks. A secondary
+		 * started after the enable never had any, so its failure
+		 * does not mean the capture is still live.
+		 */
+		ret = 0;
+	} else if (ret != 0) {
+		/* Undo the processes that did enable, the rest have nothing */
+		struct pdump_request undo = *req;
+
+		undo.op = DISABLE;
+		undo.prm = NULL;	/* no filter needed to remove callbacks */
+		set_pdump_rxtx_cbs(&undo);
+		pdump_request_to_secondary(&undo);
+	}
+
+respond:
 
 	pdump_send_response(req, ret, bundle->peer);
 	free(bundle);
@@ -883,7 +939,8 @@ pdump_prepare_client_request(const char *device, uint16_t queue,
 	int ret = -1;
 	struct rte_mp_msg mp_req, *mp_rep;
 	struct rte_mp_reply mp_reply;
-	struct timespec ts = {.tv_sec = MP_TIMEOUT_S, .tv_nsec = 0};
+	/* the primary may broadcast an enable and then an undo */
+	struct timespec ts = {.tv_sec = 2 * MP_TIMEOUT_S + 1, .tv_nsec = 0};
 	struct pdump_request *req = (struct pdump_request *)mp_req.param;
 	struct pdump_response *resp;
 
