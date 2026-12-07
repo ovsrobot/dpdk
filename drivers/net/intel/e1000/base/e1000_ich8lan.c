@@ -3287,8 +3287,11 @@ STATIC s32 e1000_set_d0_lplu_state_ich8lan(struct e1000_hw *hw, bool active)
 		/* Call gig speed drop workaround on LPLU before accessing
 		 * any PHY registers
 		 */
-		if (hw->mac.type == e1000_ich8lan)
-			e1000_gig_downshift_workaround_ich8lan(hw);
+		if (hw->mac.type == e1000_ich8lan) {
+			ret_val = e1000_gig_downshift_workaround_ich8lan(hw);
+			if (ret_val)
+				return ret_val;
+		}
 
 		/* When LPLU is enabled, we should disable SmartSpeed */
 		ret_val = phy->ops.read_reg(hw,
@@ -3421,8 +3424,11 @@ STATIC s32 e1000_set_d3_lplu_state_ich8lan(struct e1000_hw *hw, bool active)
 		/* Call gig speed drop workaround on LPLU before accessing
 		 * any PHY registers
 		 */
-		if (hw->mac.type == e1000_ich8lan)
-			e1000_gig_downshift_workaround_ich8lan(hw);
+		if (hw->mac.type == e1000_ich8lan) {
+			ret_val = e1000_gig_downshift_workaround_ich8lan(hw);
+			if (ret_val)
+				return ret_val;
+		}
 
 		/* When LPLU is enabled, we should disable SmartSpeed */
 		ret_val = phy->ops.read_reg(hw,
@@ -5586,7 +5592,9 @@ STATIC s32 e1000_kmrn_lock_loss_workaround_ich8lan(struct e1000_hw *hw)
 	/* Call gig speed drop workaround on Gig disable before accessing
 	 * any PHY registers
 	 */
-	e1000_gig_downshift_workaround_ich8lan(hw);
+	ret_val = e1000_gig_downshift_workaround_ich8lan(hw);
+	if (ret_val)
+		return ret_val;
 
 	/* unable to acquire PCS lock */
 	return -E1000_ERR_PHY;
@@ -5649,8 +5657,9 @@ void e1000_igp3_phy_powerdown_workaround_ich8lan(struct e1000_hw *hw)
 		/* Call gig speed drop workaround on Gig disable before
 		 * accessing any PHY registers
 		 */
-		if (hw->mac.type == e1000_ich8lan)
-			e1000_gig_downshift_workaround_ich8lan(hw);
+		if (hw->mac.type == e1000_ich8lan &&
+		    e1000_gig_downshift_workaround_ich8lan(hw))
+			return;
 
 		/* Write VR power-down enable */
 		hw->phy.ops.read_reg(hw, IGP3_VR_CTRL, &data);
@@ -5681,7 +5690,7 @@ void e1000_igp3_phy_powerdown_workaround_ich8lan(struct e1000_hw *hw)
  *    2) Clear Kumeran Near-end loopback
  *  Should only be called for ICH8[m] devices with any 1G Phy.
  **/
-void e1000_gig_downshift_workaround_ich8lan(struct e1000_hw *hw)
+s32 e1000_gig_downshift_workaround_ich8lan(struct e1000_hw *hw)
 {
 	s32 ret_val;
 	u16 reg_data = 0;
@@ -5690,21 +5699,21 @@ void e1000_gig_downshift_workaround_ich8lan(struct e1000_hw *hw)
 
 	if ((hw->mac.type != e1000_ich8lan) ||
 	    (hw->phy.type == e1000_phy_ife))
-		return;
+		return E1000_SUCCESS;
 
 	ret_val = e1000_read_kmrn_reg_generic(hw, E1000_KMRNCTRLSTA_DIAG_OFFSET,
 					      &reg_data);
 	if (ret_val)
-		return;
+		return ret_val;
 	reg_data |= E1000_KMRNCTRLSTA_DIAG_NELPBK;
 	ret_val = e1000_write_kmrn_reg_generic(hw,
 					       E1000_KMRNCTRLSTA_DIAG_OFFSET,
 					       reg_data);
 	if (ret_val)
-		return;
+		return ret_val;
 	reg_data &= ~E1000_KMRNCTRLSTA_DIAG_NELPBK;
-	e1000_write_kmrn_reg_generic(hw, E1000_KMRNCTRLSTA_DIAG_OFFSET,
-				     reg_data);
+	return e1000_write_kmrn_reg_generic(hw, E1000_KMRNCTRLSTA_DIAG_OFFSET,
+					    reg_data);
 }
 
 /**
@@ -5825,8 +5834,9 @@ release:
 out:
 	E1000_WRITE_REG(hw, E1000_PHY_CTRL, phy_ctrl);
 
-	if (hw->mac.type == e1000_ich8lan)
-		e1000_gig_downshift_workaround_ich8lan(hw);
+	if (hw->mac.type == e1000_ich8lan &&
+	    e1000_gig_downshift_workaround_ich8lan(hw))
+		DEBUGOUT("Gig downshift workaround failed\n");
 
 	if (hw->mac.type >= e1000_pchlan) {
 		e1000_oem_bits_config_ich8lan(hw, false);
