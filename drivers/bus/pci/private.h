@@ -104,6 +104,31 @@ struct mapped_pci_resource {
 TAILQ_HEAD(mapped_pci_res_list, mapped_pci_resource);
 
 /**
+ * Operations to access a PCI device through the kernel driver it is bound to (VFIO, UIO, netuio).
+ * A NULL member means the operation is a no-op for this mechanism.
+ */
+struct pci_driver_ops {
+	/** Map the device resources in virtual memory. */
+	int (*map)(struct rte_pci_device *dev);
+	/** Unmap the device resources. */
+	void (*unmap)(struct rte_pci_device *dev);
+};
+
+/**
+ * Get the operations of the mechanism managing a device.
+ *
+ * @param dev
+ *   PCI device.
+ *
+ * @return
+ *   Pointer to the operations of the mechanism managing the device, or NULL if the device is not
+ *   managed by a supported kernel driver and should be skipped.
+ *   A platform may instead return ops whose callbacks fail, to reject the device rather than
+ *   skip it, as Windows does for devices not bound to netuio.
+ */
+const struct pci_driver_ops *pci_driver_ops_get(const struct rte_pci_device *dev);
+
+/**
  * Map a particular resource from a file.
  *
  * @param requested_addr
@@ -133,22 +158,8 @@ void *pci_map_resource(void *requested_addr, int fd, off_t offset,
  */
 void pci_unmap_resource(void *requested_addr, size_t size);
 
-/**
- * Map the PCI resource of a PCI device in virtual memory
- *
- * This function is private to EAL.
- *
- * @return
- *   0 on success, negative on error
- */
-int pci_uio_map_resource(struct rte_pci_device *dev);
-
-/**
- * Unmap the PCI resource of a PCI device
- *
- * This function is private to EAL.
- */
-void pci_uio_unmap_resource(struct rte_pci_device *dev);
+/* uio device ops */
+extern const struct pci_driver_ops pci_uio_ops;
 
 /**
  * Allocate uio resource for PCI device

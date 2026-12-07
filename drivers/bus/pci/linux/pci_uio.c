@@ -216,6 +216,10 @@ pci_uio_alloc_resource(struct rte_pci_device *dev,
 
 	loc = &dev->addr;
 
+	/* uio devices can only be used with physical addresses */
+	if (!rte_eal_using_phys_addrs())
+		return -1;
+
 	/* find uio resource */
 	uio_num = pci_get_uio_dev(dev, dirname, sizeof(dirname), 1);
 	if (uio_num < 0) {

@@ -37,31 +37,32 @@ DEFINE_DEVPROPKEY(DEVPKEY_Device_Numa_Node, 0x540b947e, 0x8b40, 0x45bc,
  * but need to be defined for compilation purposes
  */
 
-/* Map pci device */
-RTE_EXPORT_SYMBOL(rte_pci_map_device)
-int
-rte_pci_map_device(struct rte_pci_device *dev)
+static int
+pci_unsupported_map(struct rte_pci_device *dev __rte_unused)
 {
-	/* Only return success for devices bound to netuio.
-	 * Devices that are bound to netuio are mapped at
-	 * the bus probing stage.
-	 */
-	if (dev->kdrv == RTE_PCI_KDRV_NET_UIO)
-		return 0;
-	else
-		return -1;
+	/* Only devices bound to netuio can be mapped. */
+	return -1;
 }
 
-/* Unmap pci device */
-RTE_EXPORT_SYMBOL(rte_pci_unmap_device)
-void
-rte_pci_unmap_device(struct rte_pci_device *dev __rte_unused)
+static const struct pci_driver_ops pci_netuio_ops = {
+	/* Devices bound to netuio are mapped at the bus scan stage, nothing to do here. */
+	.map = NULL,
+	.unmap = NULL,
+};
+
+/* Devices not bound to netuio are rejected rather than skipped: mapping them fails
+ * instead of reporting "no driver found".
+ */
+static const struct pci_driver_ops pci_unsupported_ops = {
+	.map = pci_unsupported_map,
+};
+
+const struct pci_driver_ops *
+pci_driver_ops_get(const struct rte_pci_device *dev)
 {
-	/* This function is not implemented on Windows.
-	 * We really should short-circuit the call to these functions by
-	 * clearing the RTE_PCI_DRV_NEED_MAPPING flag
-	 * in the rte_pci_driver flags.
-	 */
+	if (dev->kdrv == RTE_PCI_KDRV_NET_UIO)
+		return &pci_netuio_ops;
+	return &pci_unsupported_ops;
 }
 
 /* Read PCI config space. */

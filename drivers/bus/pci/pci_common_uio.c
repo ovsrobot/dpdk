@@ -92,7 +92,7 @@ pci_uio_map_secondary(struct rte_pci_device *dev)
 }
 
 /* map the PCI resource of a PCI device in virtual memory */
-int
+static int
 pci_uio_map_resource(struct rte_pci_device *dev)
 {
 	int i, map_idx = 0, ret;
@@ -205,7 +205,7 @@ pci_uio_find_resource(struct rte_pci_device *dev)
 }
 
 /* unmap the PCI resource of a PCI device in virtual memory */
-void
+static void
 pci_uio_unmap_resource(struct rte_pci_device *dev)
 {
 	struct mapped_pci_resource *uio_res;
@@ -237,3 +237,8 @@ pci_uio_unmap_resource(struct rte_pci_device *dev)
 	/* free uio resource */
 	rte_free(uio_res);
 }
+
+const struct pci_driver_ops pci_uio_ops = {
+	.map = pci_uio_map_resource,
+	.unmap = pci_uio_unmap_resource,
+};

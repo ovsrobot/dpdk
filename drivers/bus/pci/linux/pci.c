@@ -55,54 +55,17 @@ pci_get_kernel_driver_by_path(const char *filename, char *dri_name,
 	return -1;
 }
 
-/* Map pci device */
-RTE_EXPORT_SYMBOL(rte_pci_map_device)
-int
-rte_pci_map_device(struct rte_pci_device *dev)
+const struct pci_driver_ops *
+pci_driver_ops_get(const struct rte_pci_device *dev)
 {
-	int ret = -1;
-
-	/* try mapping the NIC resources using VFIO if it exists */
 	switch (dev->kdrv) {
 	case RTE_PCI_KDRV_VFIO:
-		if (pci_vfio_is_enabled())
-			ret = pci_vfio_map_resource(dev);
-		break;
+		return &pci_vfio_ops;
 	case RTE_PCI_KDRV_IGB_UIO:
 	case RTE_PCI_KDRV_UIO_GENERIC:
-		if (rte_eal_using_phys_addrs()) {
-			/* map resources for devices that use uio */
-			ret = pci_uio_map_resource(dev);
-		}
-		break;
+		return &pci_uio_ops;
 	default:
-		PCI_LOG(DEBUG, "  Not managed by a supported kernel driver, skipped");
-		ret = 1;
-		break;
-	}
-
-	return ret;
-}
-
-/* Unmap pci device */
-RTE_EXPORT_SYMBOL(rte_pci_unmap_device)
-void
-rte_pci_unmap_device(struct rte_pci_device *dev)
-{
-	/* try unmapping the NIC resources using VFIO if it exists */
-	switch (dev->kdrv) {
-	case RTE_PCI_KDRV_VFIO:
-		if (pci_vfio_is_enabled())
-			pci_vfio_unmap_resource(dev);
-		break;
-	case RTE_PCI_KDRV_IGB_UIO:
-	case RTE_PCI_KDRV_UIO_GENERIC:
-		/* unmap resources for devices that use uio */
-		pci_uio_unmap_resource(dev);
-		break;
-	default:
-		PCI_LOG(DEBUG, "  Not managed by a supported kernel driver, skipped");
-		break;
+		return NULL;
 	}
 }
 

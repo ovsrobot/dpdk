@@ -1015,9 +1015,13 @@ err_vfio_dev_fd:
  * map the PCI resources of a PCI device in virtual memory (VFIO version).
  * primary and secondary processes follow almost exactly the same path
  */
-int
+static int
 pci_vfio_map_resource(struct rte_pci_device *dev)
 {
+	/* try mapping the NIC resources using VFIO if it exists */
+	if (!pci_vfio_is_enabled())
+		return -1;
+
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
 		return pci_vfio_map_resource_primary(dev);
 	else
@@ -1156,14 +1160,23 @@ pci_vfio_unmap_resource_secondary(struct rte_pci_device *dev)
 	return 0;
 }
 
-int
+static void
 pci_vfio_unmap_resource(struct rte_pci_device *dev)
 {
+	/* try unmapping the NIC resources using VFIO if it exists */
+	if (!pci_vfio_is_enabled())
+		return;
+
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
-		return pci_vfio_unmap_resource_primary(dev);
+		pci_vfio_unmap_resource_primary(dev);
 	else
-		return pci_vfio_unmap_resource_secondary(dev);
+		pci_vfio_unmap_resource_secondary(dev);
 }
+
+const struct pci_driver_ops pci_vfio_ops = {
+	.map = pci_vfio_map_resource,
+	.unmap = pci_vfio_unmap_resource,
+};
 
 int
 pci_vfio_ioport_map(struct rte_pci_device *dev, int bar,

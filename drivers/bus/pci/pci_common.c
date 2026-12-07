@@ -141,6 +141,40 @@ pci_unmap_resource(void *requested_addr, size_t size)
 		PCI_LOG(DEBUG, "  PCI memory unmapped at %p", requested_addr);
 }
 
+/* Map pci device */
+RTE_EXPORT_SYMBOL(rte_pci_map_device)
+int
+rte_pci_map_device(struct rte_pci_device *dev)
+{
+	const struct pci_driver_ops *ops = pci_driver_ops_get(dev);
+
+	if (ops == NULL) {
+		PCI_LOG(DEBUG, "  Not managed by a supported kernel driver, skipped");
+		return 1;
+	}
+
+	if (ops->map == NULL)
+		return 0;
+
+	return ops->map(dev);
+}
+
+/* Unmap pci device */
+RTE_EXPORT_SYMBOL(rte_pci_unmap_device)
+void
+rte_pci_unmap_device(struct rte_pci_device *dev)
+{
+	const struct pci_driver_ops *ops = pci_driver_ops_get(dev);
+
+	if (ops == NULL) {
+		PCI_LOG(DEBUG, "  Not managed by a supported kernel driver, skipped");
+		return;
+	}
+
+	if (ops->unmap != NULL)
+		ops->unmap(dev);
+}
+
 static bool
 pci_bus_match(const struct rte_driver *drv, const struct rte_device *dev)
 {
