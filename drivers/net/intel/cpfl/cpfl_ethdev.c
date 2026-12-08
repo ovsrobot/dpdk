@@ -2678,17 +2678,15 @@ cpfl_adapter_ext_init(struct rte_pci_device *pci_dev, struct cpfl_adapter_ext *a
 	ret = set_config_queue_details(adapter, pci_addr);
 	if (ret) {
 		PMD_INIT_LOG(ERR, "Failed to set the config queue details");
-		return -1;
+		ret = -1;
+		goto err_create_ctrl_vport;
 	}
 
 	if (pci_addr->function == VCPF_FID || pci_addr->function == CPFL_FID) {
 		ret = cpfl_ctrl_path_open(adapter);
 		if (ret) {
 			PMD_INIT_LOG(ERR, "Failed to setup control path");
-			if (pci_addr->function == CPFL_FID)
-				goto err_create_ctrl_vport;
-			else
-				return ret;
+			goto err_create_ctrl_vport;
 		}
 
 	}
