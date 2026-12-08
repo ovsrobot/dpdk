@@ -327,6 +327,13 @@ cpfl_func_type_pf(const struct cpfl_adapter_ext *adapter)
 		CPCHNL2_FTYPE_LAN_PF : VCPF_CPCHNL2_FTYPE_LAN_PF;
 }
 
+static inline uint8_t
+cpfl_func_type_vf(const struct cpfl_adapter_ext *adapter)
+{
+	return adapter->base.hw.device_id == CPFL_DEV_ID_MEV ?
+		CPCHNL2_FTYPE_LAN_VF : VCPF_CPCHNL2_FTYPE_LAN_VF;
+}
+
 static inline uint16_t
 cpfl_get_port_id(struct cpfl_itf *itf)
 {
