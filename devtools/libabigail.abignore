@@ -33,3 +33,9 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ; Temporary exceptions till next major ABI version ;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+; The numa node parameter of rte_eth_from_rings() changed from unsigned
+; to int so that SOCKET_ID_ANY can be passed. Same size and the value was
+; already converted to int internally, so old binaries are unaffected.
+[suppress_function]
+	name = rte_eth_from_rings
