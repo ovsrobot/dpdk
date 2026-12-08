@@ -230,8 +230,10 @@ ice_dcf_vf_repr_dev_info_get(struct rte_eth_dev *dev,
 static __rte_always_inline bool
 ice_dcf_vlan_offload_ena(struct ice_dcf_vf_repr *repr)
 {
-	return !!(ice_dcf_vf_repr_hw(repr)->vf_res->vf_cap_flags &
-		  VIRTCHNL_VF_OFFLOAD_VLAN_V2);
+	struct ice_dcf_hw *dcf_hw = ice_dcf_vf_repr_hw(repr);
+
+	return dcf_hw != NULL &&
+	       (dcf_hw->vf_res->vf_cap_flags & VIRTCHNL_VF_OFFLOAD_VLAN_V2);
 }
 
 static int
