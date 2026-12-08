@@ -329,7 +329,7 @@ memif_bad_desc_disconnect(void *arg)
 		memif_msg_enq_disconnect(pmd->cc, pmd->local_disc_string, 0);
 	rte_spinlock_unlock(&pmd->cc_lock);
 
-	memif_disconnect(dev);
+	memif_disconnect(dev, NULL);
 }
 
 /*
@@ -1703,7 +1703,7 @@ memif_dev_stop(struct rte_eth_dev *dev)
 	 */
 	pmd->flags |= ETH_MEMIF_FLAG_DISABLED;
 
-	memif_disconnect(dev);
+	memif_disconnect(dev, NULL);
 
 	for (i = 0; i < dev->data->nb_rx_queues; i++)
 		dev->data->rx_queue_state[i] = RTE_ETH_QUEUE_STATE_STOPPED;
@@ -1716,15 +1716,11 @@ memif_dev_stop(struct rte_eth_dev *dev)
 static int
 memif_dev_close(struct rte_eth_dev *dev)
 {
-	struct pmd_internals *pmd = dev->data->dev_private;
 	int i;
 
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
-		memif_msg_enq_disconnect(pmd->cc, "Device closed", 0);
-		/* Flush the disconnect and tear down the control channel;
-		 * memif_disconnect() is idempotent if dev_stop already ran.
-		 */
-		memif_disconnect(dev);
+		/* Tell the peer and tear down the control channel. */
+		memif_disconnect(dev, "Device closed");
 
 		for (i = 0; i < dev->data->nb_rx_queues; i++)
 			memif_rx_queue_release(dev, i);
