@@ -2136,7 +2136,7 @@ cpfl_remove_cfgqs(struct cpfl_adapter_ext *adapter)
 	create_cfgq_info = adapter->cfgq_info;
 
 	for (i = 0; i < adapter->num_cfgq; i++) {
-		if (adapter->ctlqp[i]) {
+		if (adapter->ctlqp && adapter->ctlqp[i]) {
 			cpfl_vport_ctlq_remove(hw, adapter->ctlqp[i]);
 			adapter->ctlqp[i] = NULL;
 		}
@@ -2175,7 +2175,6 @@ cpfl_add_cfgqs(struct cpfl_adapter_ext *adapter)
 		if (ret || !cfg_cq) {
 			PMD_DRV_LOG(ERR, "ctlq add failed for queue id: %d",
 				    adapter->cfgq_info[i].id);
-			cpfl_remove_cfgqs(adapter);
 			return ret;
 		}
 		PMD_DRV_LOG(INFO, "added cfgq to hw. queue id: %d",
