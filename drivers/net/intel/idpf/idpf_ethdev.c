@@ -1673,6 +1673,7 @@ idpf_pci_probe(struct rte_pci_driver *pci_drv __rte_unused,
 		retval = idpf_adapter_ext_init(pci_dev, adapter);
 		if (retval != 0) {
 			PMD_INIT_LOG(ERR, "Failed to init adapter.");
+			rte_free(adapter);
 			return retval;
 		}
 
