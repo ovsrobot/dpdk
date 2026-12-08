@@ -278,6 +278,19 @@ shell variable expands to.
 An argument naming a NUMA socket uses ``rte_kvargs_handle_socket_id()``,
 which accepts ``SOCKET_ID_ANY`` through ``RTE_MAX_NUMA_NODES - 1``.
 
+When the valid range is narrower than the type the value is stored in,
+``rte_kvargs_handle_urange()`` and ``rte_kvargs_handle_irange()`` take the
+bounds from the caller, passed in and returned through a structure:
+
+.. code-block:: c
+
+   struct rte_kvargs_urange budget = { .min = 0, .max = 512, .val = 64 };
+
+   rte_kvargs_process(kvlist, "busy_budget", rte_kvargs_handle_urange, &budget);
+
+All of these handlers write the target only on success, so a default set
+before the call survives both a missing key and a rejected value.
+
 For Ethernet devices, use ``rte_eth_devargs_parse()``
 to parse standard Ethernet arguments like representors:
 
