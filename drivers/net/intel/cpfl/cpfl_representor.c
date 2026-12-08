@@ -560,7 +560,7 @@ cpfl_repr_create(struct rte_pci_device *pci_dev, struct cpfl_adapter_ext *adapte
 	const struct cpfl_vport_id *vp_id;
 	struct cpchnl2_get_vport_list_response *vlist_resp;
 	struct cpchnl2_get_vport_info_response vinfo_resp;
-	int ret;
+	int ret = 0;
 
 	vlist_resp = rte_zmalloc(NULL, IDPF_DFLT_MBX_BUF_SIZE, 0);
 	if (vlist_resp == NULL)
