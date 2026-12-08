@@ -1988,6 +1988,9 @@ cpfl_parse_content(struct cpfl_flow_js_mr_content *content,
 				uint16_t index = content->fields[i].index;
 				const struct rte_flow_action_prog *act_prog = prog->prog;
 
+				/* NULL unless the rule key has a prog action */
+				if (act_prog == NULL)
+					return -EINVAL;
 				for (k = 0; k < act_prog->args_num; k++) {
 					const char *name = act_prog->args[k].name;
 
