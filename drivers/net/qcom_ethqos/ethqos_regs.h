@@ -44,8 +44,15 @@ struct ethqos_chan_addrs {
 /* GMAC_CONFIG bits */
 #define GMAC_CONFIG_IPC			RTE_BIT32(27)
 #define GMAC_CONFIG_ACS			RTE_BIT32(20)
+#define GMAC_CONFIG_PS			RTE_BIT32(15)	/* 1: MII (10/100), 0: GMII (1G) */
+#define GMAC_CONFIG_FES			RTE_BIT32(14)	/* with PS: 1 = 100 Mb/s */
+#define GMAC_CONFIG_DM			RTE_BIT32(13)	/* full duplex */
 #define GMAC_CONFIG_TE			RTE_BIT32(1)
 #define GMAC_CONFIG_RE			RTE_BIT32(0)
+
+/* GMAC_RXQ_CTRL0: queue 0 enable field */
+#define GMAC_RXQ_CTRL0_RXQ0EN_MASK	(0x3u << 0)
+#define GMAC_RXQ_CTRL0_RXQ0EN_GENERIC	(0x2u << 0)	/* DCB/generic */
 
 /* GMAC_PACKET_FILTER bits */
 #define GMAC_PACKET_FILTER_PR		RTE_BIT32(0)
@@ -61,16 +68,12 @@ struct ethqos_chan_addrs {
 /* MTL registers                                                     */
 /* ---------------------------------------------------------------- */
 
-#define MTL_CHAN_BASE_ADDR		0x00000d00
-#define MTL_CHAN_BASE_OFFSET		0x40
 #define MTL_RXQ_DMA_MAP0		0x00000c30
 
 static inline uint32_t
 ethqos_mtl_chan_base(const struct ethqos_chan_addrs *addrs, uint32_t x)
 {
-	if (addrs != NULL)
-		return addrs->mtl_chan_base + x * addrs->mtl_chan_stride;
-	return MTL_CHAN_BASE_ADDR + x * MTL_CHAN_BASE_OFFSET;
+	return addrs->mtl_chan_base + x * addrs->mtl_chan_stride;
 }
 
 #define MTL_CHAN_TX_OP_MODE(addrs, x) \
@@ -80,7 +83,6 @@ ethqos_mtl_chan_base(const struct ethqos_chan_addrs *addrs, uint32_t x)
 
 #define MTL_OP_MODE_TSF			RTE_BIT32(1)
 #define MTL_OP_MODE_TXQEN		RTE_BIT32(3)
-#define MTL_OP_MODE_TXQEN_MASK		(0x3u << 2)
 #define MTL_OP_MODE_RSF			RTE_BIT32(5)
 #define MTL_OP_MODE_TQS_MASK		(0x1ffu << 16)
 #define MTL_OP_MODE_TQS_SHIFT		16
@@ -112,15 +114,11 @@ ethqos_mtl_chan_base(const struct ethqos_chan_addrs *addrs, uint32_t x)
 #define DMA_AXI_OSR_MAX			0xf
 
 /* Per-channel DMA registers */
-#define DMA_CHAN_BASE_ADDR		0x00001100
-#define DMA_CHAN_BASE_OFFSET		0x80
 
 static inline uint32_t
 ethqos_dma_chan_base(const struct ethqos_chan_addrs *addrs, uint32_t x)
 {
-	if (addrs != NULL)
-		return addrs->dma_chan_base + x * addrs->dma_chan_stride;
-	return DMA_CHAN_BASE_ADDR + x * DMA_CHAN_BASE_OFFSET;
+	return addrs->dma_chan_base + x * addrs->dma_chan_stride;
 }
 
 /*
@@ -134,7 +132,6 @@ ethqos_dma_chan_base(const struct ethqos_chan_addrs *addrs, uint32_t x)
 #define DMA_CHAN_OFF_TX_BASE_ADDR	0x14
 #define DMA_CHAN_OFF_RX_BASE_ADDR_HI	0x18
 #define DMA_CHAN_OFF_RX_BASE_ADDR	0x1c
-#define DMA_CHAN_OFF_RX_END_ADDR_HI	0x24
 #define DMA_CHAN_OFF_TX_END_ADDR	0x20
 #define DMA_CHAN_OFF_RX_END_ADDR	0x28
 #define DMA_CHAN_OFF_TX_RING_LEN	0x2c
@@ -146,27 +143,30 @@ ethqos_dma_chan_base(const struct ethqos_chan_addrs *addrs, uint32_t x)
 
 /* DMA_CHAN_CONTROL / TX / RX control bits */
 #define DMA_CONTROL_PBLX8		RTE_BIT32(16)
+#define DMA_CONTROL_DSL_SHIFT		18
+#define DMA_CONTROL_DSL_MASK		(0x7u << DMA_CONTROL_DSL_SHIFT)
 #define DMA_CONTROL_ST			RTE_BIT32(0)
 #define DMA_CONTROL_RPF			RTE_BIT32(31)
 #define DMA_CONTROL_SR			RTE_BIT32(0)
-#define DMA_CONTROL_PBL_SHIFT		16
-#define DMA_CONTROL_PBL_MASK		(0x3fu << DMA_CONTROL_PBL_SHIFT)
 #define DMA_CONTROL_RBSZ_SHIFT		1
 #define DMA_CONTROL_RBSZ_MASK		(0x3fffu << DMA_CONTROL_RBSZ_SHIFT)
 
 /* DMA_CHAN_STATUS bits */
-#define DMA_CHAN_STATUS_TI		RTE_BIT32(0)
-#define DMA_CHAN_STATUS_RI		RTE_BIT32(6)
 #define DMA_CHAN_STATUS_RBU		RTE_BIT32(7)
 
 /*
  * The Shikra EMAC is not DMA-coherent: CPU writes to descriptors must be
  * cleaned to the point of coherency before the DMA reads them, and lines must
- * be invalidated before the CPU reads DMA write-back.
+ * be invalidated before the CPU reads DMA write-back. Ownership is per
+ * descriptor but cache maintenance is per line, so each descriptor sits in its
+ * own cache line: a clean or invalidate then never touches a neighbouring
+ * descriptor the DMA owns. The 16-byte descriptors are spaced 64 bytes apart
+ * by the descriptor skip length (DSL) field of DMA_CHAN_CONTROL, which counts
+ * bus-width words skipped after each descriptor: 6 words of 8 bytes on the
+ * 64-bit bus. The ring base is 64-byte aligned.
  */
 #define ETHQOS_CACHE_LINE		64
-/* 16-byte descriptors, four per cache line; the ring base is 64-byte aligned */
-#define ETHQOS_DESCS_PER_LINE		(ETHQOS_CACHE_LINE / 16)
+#define ETHQOS_DMA_DSL			6
 
 /*
  * Cache maintenance for a non-coherent DMA (arm64 only, see meson.build).
@@ -200,7 +200,7 @@ static inline void
 ethqos_dcache_inval_line(const void *addr)
 {
 	asm volatile("dc civac, %0" : : "r"(addr) : "memory");
-	rte_io_rmb();
+	asm volatile("dsb sy" : : : "memory");
 }
 
 /* ---------------------------------------------------------------- */
@@ -209,7 +209,6 @@ ethqos_dcache_inval_line(const void *addr)
 
 /* TDES2 (read format) */
 #define TDES2_BUFFER1_SIZE_MASK		0x3fffu
-#define TDES2_INTERRUPT_ON_COMPLETION	RTE_BIT32(31)
 
 /* TDES3 (read format) */
 #define TDES3_PACKET_SIZE_MASK		0x7fffu
@@ -223,7 +222,6 @@ ethqos_dcache_inval_line(const void *addr)
 #define TDES3_ERROR_SUMMARY		RTE_BIT32(15)
 #define TDES3_LAST_DESCRIPTOR		RTE_BIT32(28)
 #define TDES3_FIRST_DESCRIPTOR		RTE_BIT32(29)
-#define TDES3_CONTEXT_TYPE		RTE_BIT32(30)
 #define TDES3_OWN			RTE_BIT32(31)
 
 /* ---------------------------------------------------------------- */
@@ -240,8 +238,6 @@ ethqos_dcache_inval_line(const void *addr)
 /* RDES3 (write-back format) */
 #define RDES3_PACKET_SIZE_MASK		0x7fffu
 #define RDES3_ERROR_SUMMARY		RTE_BIT32(15)
-#define RDES3_OVERFLOW_ERROR		RTE_BIT32(21)
-#define RDES3_CRC_ERROR			RTE_BIT32(24)
 #define RDES3_LAST_DESCRIPTOR		RTE_BIT32(28)
 #define RDES3_FIRST_DESCRIPTOR		RTE_BIT32(29)
 #define RDES3_CONTEXT_DESCRIPTOR	RTE_BIT32(30)

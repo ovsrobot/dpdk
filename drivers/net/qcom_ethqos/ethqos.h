@@ -5,10 +5,12 @@
 #ifndef _ETHQOS_H_
 #define _ETHQOS_H_
 
+#include <assert.h>
 #include <stdint.h>
 
 #include <rte_ether.h>
 #include <rte_ethdev.h>
+#include <ethdev_driver.h>
 #include <rte_mempool.h>
 #include <rte_mbuf.h>
 
@@ -22,10 +24,16 @@
 /*
  * Descriptor overlay: raw 32-bit words, interpreted through the bit macros
  * in ethqos_regs.h, as the kernel driver does for the GMAC4 normal descriptor.
+ * The hardware descriptor is 16 bytes. It is padded to a full cache line, and
+ * the DMA is told to skip the padding with DSL, so that cache maintenance on
+ * one descriptor never touches another.
  */
 struct ethqos_desc {
 	uint32_t des[4];
-};
+} __rte_aligned(ETHQOS_CACHE_LINE);
+
+static_assert(sizeof(struct ethqos_desc) == ETHQOS_CACHE_LINE,
+	      "one descriptor per cache line");
 
 struct ethqos_tx_queue {
 	struct ethqos_desc	*tx_ring;
@@ -34,14 +42,12 @@ struct ethqos_tx_queue {
 	uint16_t		nb_desc;
 	uint16_t		tx_tail;	/* next slot to fill */
 	uint16_t		tx_free;	/* next slot to reclaim */
-	uint16_t		queue_id;
 	uint16_t		port_id;
 	void			*chan_base;	/* mac_base + DMA chan(0) offset */
 	const struct rte_memzone *mz;
 	uint64_t		tx_packets;
 	uint64_t		tx_bytes;
 	uint64_t		tx_errors;	/* TDES3 ES seen on reclaim */
-	uint64_t		tx_ring_full;	/* burst stopped: no free slot */
 };
 
 struct ethqos_rx_queue {
@@ -51,15 +57,14 @@ struct ethqos_rx_queue {
 	uint16_t		nb_desc;
 	uint16_t		rx_tail;	/* next slot to check */
 	uint16_t		rx_refill;	/* next slot to refill */
-	uint16_t		queue_id;
 	uint16_t		port_id;
+	struct rte_eth_dev_data	*data;		/* rx_mbuf_alloc_failed */
 	struct rte_mempool	*mb_pool;
 	void			*chan_base;	/* mac_base + DMA chan(0) offset */
 	const struct rte_memzone *mz;
 	uint64_t		rx_packets;
 	uint64_t		rx_bytes;
 	uint64_t		rx_errors;
-	uint64_t		rx_nombuf;
 };
 
 struct ethqos_priv {
@@ -74,11 +79,14 @@ struct ethqos_priv {
 
 	int			link_up;
 	uint32_t		link_speed;
-
-	struct rte_eth_stats	stats;
 };
 
 /* ethqos_rxtx.c */
+uint16_t ethqos_rx_pkt_burst_nc(void *rxq, struct rte_mbuf **rx_pkts,
+				uint16_t nb_pkts);
+uint16_t ethqos_tx_pkt_burst_nc(void *txq, struct rte_mbuf **tx_pkts,
+				uint16_t nb_pkts);
+
 uint16_t ethqos_mdio_read(void *mac_base, uint16_t mdio_addr,
 			  uint16_t phyreg);
 void ethqos_mdio_write(void *mac_base, uint16_t mdio_addr,
