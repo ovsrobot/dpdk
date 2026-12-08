@@ -417,7 +417,7 @@ parse_arg_int(const struct rte_argparse_arg *arg, const char *value)
 		return -EINVAL;
 	}
 
-	if (s[0] != '\0') {
+	if (s == value || s[0] != '\0') {
 		ARGPARSE_LOG(ERR, "argument %s expect an integer value!", arg->name_long);
 		return -EINVAL;
 	}
@@ -445,7 +445,7 @@ parse_arg_u8(const struct rte_argparse_arg *arg, const char *value)
 		return -EINVAL;
 	}
 
-	if (s[0] != '\0') {
+	if (s == value || s[0] != '\0') {
 		ARGPARSE_LOG(ERR, "argument %s expect an uint8 value!", arg->name_long);
 		return -EINVAL;
 	}
@@ -473,7 +473,7 @@ parse_arg_u16(const struct rte_argparse_arg *arg, const char *value)
 		return -EINVAL;
 	}
 
-	if (s[0] != '\0') {
+	if (s == value || s[0] != '\0') {
 		ARGPARSE_LOG(ERR, "argument %s expect an uint16 value!", arg->name_long);
 		return -EINVAL;
 	}
@@ -501,7 +501,7 @@ parse_arg_u32(const struct rte_argparse_arg *arg, const char *value)
 		return -EINVAL;
 	}
 
-	if (s[0] != '\0') {
+	if (s == value || s[0] != '\0') {
 		ARGPARSE_LOG(ERR, "argument %s expect an uint32 value!", arg->name_long);
 		return -EINVAL;
 	}
@@ -529,7 +529,7 @@ parse_arg_u64(const struct rte_argparse_arg *arg, const char *value)
 		return -EINVAL;
 	}
 
-	if (s[0] != '\0') {
+	if (s == value || s[0] != '\0') {
 		ARGPARSE_LOG(ERR, "argument %s expect an uint64 value!", arg->name_long);
 		return -EINVAL;
 	}
