@@ -2455,8 +2455,10 @@ err_add_cfgq:
 	cpfl_remove_cfgqs(adapter);
 err_cfgq_setup:
 err_init_ctrl_vport:
-	if (!idpf_is_vf_device(&adapter->base.hw))
+	if (!idpf_is_vf_device(&adapter->base.hw)) {
 		idpf_vc_vport_destroy(&adapter->ctrl_vport.base);
+		return ret;
+	}
 err_del_cfg:
 	vcpf_del_queues(adapter);
 
