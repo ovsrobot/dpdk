@@ -3107,13 +3107,13 @@ cpfl_pci_probe_first(struct rte_pci_device *pci_dev)
 	retval = cpfl_parse_devargs(pci_dev, adapter, true, &devargs);
 	if (retval != 0) {
 		PMD_INIT_LOG(ERR, "Failed to parse private devargs");
-		return retval;
+		goto free_adapter;
 	}
 
 	retval = cpfl_adapter_ext_init(pci_dev, adapter, &devargs);
 	if (retval != 0) {
 		PMD_INIT_LOG(ERR, "Failed to init adapter.");
-		return retval;
+		goto free_adapter;
 	}
 
 	rte_spinlock_lock(&cpfl_adapter_lock);
@@ -3157,6 +3157,7 @@ err:
 	TAILQ_REMOVE(&cpfl_adapter_list, adapter, next);
 	rte_spinlock_unlock(&cpfl_adapter_lock);
 	cpfl_adapter_ext_deinit(adapter);
+free_adapter:
 	rte_free(adapter);
 	return retval;
 }
