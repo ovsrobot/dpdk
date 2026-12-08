@@ -1077,6 +1077,76 @@ test_argparse_parse_type(void)
 }
 
 static int
+test_argparse_parse_type_numeric(void)
+{
+	char *str_empty = test_strdup("");
+	char *str_blank = test_strdup("  ");
+	char *str_negative = test_strdup("-1");
+	char *str_leading_zero = test_strdup("010");
+	char *str_eight = test_strdup("08");
+	char *str_hex = test_strdup("0x10");
+	char *str_plus = test_strdup("+5");
+	char *str_int_erange = test_strdup("99999999999999999999");
+	uint64_t val_u64;
+	uint32_t val_u32;
+	uint16_t val_u16;
+	uint8_t val_u8;
+	int val_int;
+	int ret;
+
+	/* an empty or blank value has no digits and must not read as zero */
+	ret = rte_argparse_parse_type(str_empty, RTE_ARGPARSE_VALUE_TYPE_INT, &val_int);
+	TEST_ASSERT(ret != 0, "Argparse accepted an empty int value!");
+	ret = rte_argparse_parse_type(str_empty, RTE_ARGPARSE_VALUE_TYPE_U64, &val_u64);
+	TEST_ASSERT(ret != 0, "Argparse accepted an empty uint64 value!");
+	ret = rte_argparse_parse_type(str_blank, RTE_ARGPARSE_VALUE_TYPE_U32, &val_u32);
+	TEST_ASSERT(ret != 0, "Argparse accepted a blank uint32 value!");
+
+	/* a negative value must not wrap around into an unsigned type */
+	ret = rte_argparse_parse_type(str_negative, RTE_ARGPARSE_VALUE_TYPE_U8, &val_u8);
+	TEST_ASSERT(ret != 0, "Argparse accepted a negative uint8 value!");
+	ret = rte_argparse_parse_type(str_negative, RTE_ARGPARSE_VALUE_TYPE_U16, &val_u16);
+	TEST_ASSERT(ret != 0, "Argparse accepted a negative uint16 value!");
+	ret = rte_argparse_parse_type(str_negative, RTE_ARGPARSE_VALUE_TYPE_U32, &val_u32);
+	TEST_ASSERT(ret != 0, "Argparse accepted a negative uint32 value!");
+	ret = rte_argparse_parse_type(str_negative, RTE_ARGPARSE_VALUE_TYPE_U64, &val_u64);
+	TEST_ASSERT(ret != 0, "Argparse accepted a negative uint64 value!");
+
+	/* a signed type still takes a negative value */
+	ret = rte_argparse_parse_type(str_negative, RTE_ARGPARSE_VALUE_TYPE_INT, &val_int);
+	TEST_ASSERT(ret == 0, "Argparse rejected a negative int value!");
+	TEST_ASSERT(val_int == -1, "Argparse parsed -1 as %d!", val_int);
+
+	/* a leading zero is decimal, not octal */
+	val_u32 = 0;
+	ret = rte_argparse_parse_type(str_leading_zero, RTE_ARGPARSE_VALUE_TYPE_U32, &val_u32);
+	TEST_ASSERT(ret == 0, "Argparse rejected 010!");
+	TEST_ASSERT(val_u32 == 10, "Argparse parsed 010 as %u!", val_u32);
+	val_u32 = 0;
+	ret = rte_argparse_parse_type(str_eight, RTE_ARGPARSE_VALUE_TYPE_U32, &val_u32);
+	TEST_ASSERT(ret == 0, "Argparse rejected 08!");
+	TEST_ASSERT(val_u32 == 8, "Argparse parsed 08 as %u!", val_u32);
+
+	/* hexadecimal and a leading plus still work */
+	val_u32 = 0;
+	ret = rte_argparse_parse_type(str_hex, RTE_ARGPARSE_VALUE_TYPE_U32, &val_u32);
+	TEST_ASSERT(ret == 0, "Argparse rejected 0x10!");
+	TEST_ASSERT(val_u32 == 16, "Argparse parsed 0x10 as %u!", val_u32);
+	val_u32 = 0;
+	ret = rte_argparse_parse_type(str_plus, RTE_ARGPARSE_VALUE_TYPE_U32, &val_u32);
+	TEST_ASSERT(ret == 0, "Argparse rejected +5!");
+	TEST_ASSERT(val_u32 == 5, "Argparse parsed +5 as %u!", val_u32);
+
+	/* a rejected int must leave the caller's value alone */
+	val_int = 12345;
+	ret = rte_argparse_parse_type(str_int_erange, RTE_ARGPARSE_VALUE_TYPE_INT, &val_int);
+	TEST_ASSERT(ret != 0, "Argparse accepted an out of range int!");
+	TEST_ASSERT(val_int == 12345, "Argparse clobbered the value with %d!", val_int);
+
+	return 0;
+}
+
+static int
 test_argparse_ignore_non_flag_args_disabled(void)
 {
 	struct rte_argparse *obj;
@@ -1595,6 +1665,7 @@ static struct unit_test_suite argparse_test_suite = {
 		TEST_CASE(test_argparse_pos_autosave_parse_int),
 		TEST_CASE(test_argparse_pos_callback_parse_int),
 		TEST_CASE(test_argparse_parse_type),
+		TEST_CASE(test_argparse_parse_type_numeric),
 		TEST_CASE(test_argparse_ignore_non_flag_args_disabled),
 		TEST_CASE(test_argparse_ignore_non_flag_args_basic),
 		TEST_CASE(test_argparse_ignore_non_flag_args_with_values),
