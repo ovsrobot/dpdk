@@ -405,6 +405,26 @@ find_option_arg(const struct rte_argparse *obj, uint32_t *idx,
  * "-1" becomes the type maximum instead of an error. Reject the sign here
  * rather than letting the value wrap.
  */
+/*
+ * Pick the base explicitly rather than passing 0 to the strto*() family,
+ * where a leading zero selects octal. No argument is documented as octal,
+ * and reading "010" as eight has been a recurring surprise.
+ */
+static int
+arg_get_base(const char *value)
+{
+	while (isspace((unsigned char)*value))
+		value++;
+
+	if (*value == '+' || *value == '-')
+		value++;
+
+	if (value[0] == '0' && (value[1] == 'x' || value[1] == 'X'))
+		return 16;
+
+	return 10;
+}
+
 static bool
 arg_is_negative(const char *value)
 {
@@ -426,7 +446,7 @@ parse_arg_int(const struct rte_argparse_arg *arg, const char *value)
 	}
 
 	errno = 0;
-	val = strtol(value, &s, 0);
+	val = strtol(value, &s, arg_get_base(value));
 	if (errno == ERANGE || val < INT_MIN || val > INT_MAX) {
 		ARGPARSE_LOG(ERR, "argument %s numerical out of range!", arg->name_long);
 		return -EINVAL;
@@ -459,7 +479,7 @@ parse_arg_u8(const struct rte_argparse_arg *arg, const char *value)
 	}
 
 	errno = 0;
-	val = strtoul(value, &s, 0);
+	val = strtoul(value, &s, arg_get_base(value));
 	if (errno == ERANGE || val > UINT8_MAX) {
 		ARGPARSE_LOG(ERR, "argument %s numerical out of range!", arg->name_long);
 		return -EINVAL;
@@ -492,7 +512,7 @@ parse_arg_u16(const struct rte_argparse_arg *arg, const char *value)
 	}
 
 	errno = 0;
-	val = strtoul(value, &s, 0);
+	val = strtoul(value, &s, arg_get_base(value));
 	if (errno == ERANGE || val > UINT16_MAX) {
 		ARGPARSE_LOG(ERR, "argument %s numerical out of range!", arg->name_long);
 		return -EINVAL;
@@ -525,7 +545,7 @@ parse_arg_u32(const struct rte_argparse_arg *arg, const char *value)
 	}
 
 	errno = 0;
-	val = strtoul(value, &s, 0);
+	val = strtoul(value, &s, arg_get_base(value));
 	if (errno == ERANGE || val > UINT32_MAX) {
 		ARGPARSE_LOG(ERR, "argument %s numerical out of range!", arg->name_long);
 		return -EINVAL;
@@ -558,7 +578,7 @@ parse_arg_u64(const struct rte_argparse_arg *arg, const char *value)
 	}
 
 	errno = 0;
-	val = strtoull(value, &s, 0);
+	val = strtoull(value, &s, arg_get_base(value));
 	if (errno == ERANGE) {
 		ARGPARSE_LOG(ERR, "argument %s numerical out of range!", arg->name_long);
 		return -EINVAL;
