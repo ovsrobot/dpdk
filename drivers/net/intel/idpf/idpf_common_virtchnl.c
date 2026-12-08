@@ -437,6 +437,8 @@ int idpf_vc_queue_grps_del(struct idpf_vport *vport,
 	size = sizeof(*vc_del_q_grps) +
 	       (num_q_grps - 1) * sizeof(struct virtchnl2_queue_group_id);
 	vc_del_q_grps = rte_zmalloc("vc_del_q_grps", size, 0);
+	if (vc_del_q_grps == NULL)
+		return -ENOMEM;
 
 	vc_del_q_grps->vport_id = vport->vport_id;
 	vc_del_q_grps->num_queue_groups = num_q_grps;
