@@ -2209,6 +2209,7 @@ int vcpf_save_chunk_in_cfgq(struct cpfl_adapter_ext *adapter)
 	adapter->cfgq_in.cfgq_add = rte_zmalloc("config_queues", struct_size, 0);
 	if (!adapter->cfgq_in.cfgq_add) {
 		PMD_DRV_LOG(ERR, "Failed to allocate memory for add_q");
+		rte_free(cfgq);
 		return -ENOMEM;
 	}
 	memcpy(adapter->cfgq_in.cfgq_add, add_q, struct_size);
