@@ -144,6 +144,7 @@ static struct ice_xlt_kb *_xlt_kb_get(struct ice_hw *hw, u32 sect_type)
 	if (!data) {
 		ice_debug(hw, ICE_DBG_PARSER, "failed to find section type %d.\n",
 			  sect_type);
+		ice_free(hw, kb);
 		return NULL;
 	}
 
