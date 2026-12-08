@@ -104,6 +104,93 @@ ethqos_eth_close(struct rte_eth_dev *dev)
 	return 0;
 }
 
+/*
+ * Link state. The DP83867 BMSR link bit is latched low, so BMSR is read twice
+ * to clear the latch. The live link state and the speed and duplex come from
+ * PHYSTS, which is not latched. BMSR is used only if PHYSTS does not respond.
+ */
+static int
+ethqos_eth_link_update(struct rte_eth_dev *dev, int wait_to_complete)
+{
+	struct ethqos_priv *priv = dev->data->dev_private;
+	struct rte_eth_link link;
+	uint16_t bmsr, physts;
+
+	RTE_SET_USED(wait_to_complete);
+
+	memset(&link, 0, sizeof(link));
+
+	/* the first read clears the latched link bit */
+	(void)ethqos_mdio_read(priv->mac_base, ETHQOS_MDIO_ADDR, ETHQOS_MII_BMSR);
+	bmsr = ethqos_mdio_read(priv->mac_base, ETHQOS_MDIO_ADDR, ETHQOS_MII_BMSR);
+	physts = ethqos_mdio_read(priv->mac_base, ETHQOS_MDIO_ADDR, DP83867_PHYSTS);
+
+	if (physts != 0xffff)
+		priv->link_up = !!(physts & DP83867_PHYSTS_LINK_BIT);
+	else
+		priv->link_up = !!(bmsr & ETHQOS_MII_BMSR_LSTATUS);
+	link.link_status = priv->link_up;
+
+	if (physts != 0xffff && priv->link_up) {
+		uint16_t spd = physts & DP83867_PHYSTS_SPEED_MASK;
+
+		if (spd == DP83867_PHYSTS_SPEED_1G)
+			link.link_speed = RTE_ETH_SPEED_NUM_1G;
+		else if (spd == DP83867_PHYSTS_SPEED_100M)
+			link.link_speed = RTE_ETH_SPEED_NUM_100M;
+		else
+			link.link_speed = RTE_ETH_SPEED_NUM_10M;
+
+		link.link_duplex = (physts & DP83867_PHYSTS_DUPLEX_BIT) ?
+			RTE_ETH_LINK_FULL_DUPLEX : RTE_ETH_LINK_HALF_DUPLEX;
+	} else {
+		link.link_speed = RTE_ETH_SPEED_NUM_1G;
+		link.link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
+	}
+
+	link.link_autoneg = RTE_ETH_LINK_AUTONEG;
+
+	return rte_eth_linkstatus_set(dev, &link);
+}
+
+static int
+ethqos_promiscuous_enable(struct rte_eth_dev *dev)
+{
+	struct ethqos_priv *priv = dev->data->dev_private;
+	void *filter_reg = (uint8_t *)priv->mac_base + GMAC_PACKET_FILTER;
+
+	rte_write32(rte_read32(filter_reg) | GMAC_PACKET_FILTER_PR, filter_reg);
+
+	return 0;
+}
+
+static int
+ethqos_promiscuous_disable(struct rte_eth_dev *dev)
+{
+	struct ethqos_priv *priv = dev->data->dev_private;
+	void *filter_reg = (uint8_t *)priv->mac_base + GMAC_PACKET_FILTER;
+
+	rte_write32(rte_read32(filter_reg) & ~GMAC_PACKET_FILTER_PR, filter_reg);
+
+	return 0;
+}
+
+static int
+ethqos_mac_addr_set(struct rte_eth_dev *dev, struct rte_ether_addr *addr)
+{
+	struct ethqos_priv *priv = dev->data->dev_private;
+
+	rte_ether_addr_copy(addr, &priv->mac_addr);
+
+	rte_write32(addr->addr_bytes[0] | (addr->addr_bytes[1] << 8) |
+		    (addr->addr_bytes[2] << 16) | (addr->addr_bytes[3] << 24),
+		    (uint8_t *)priv->mac_base + GMAC_ADDR_LOW(0));
+	rte_write32(addr->addr_bytes[4] | (addr->addr_bytes[5] << 8),
+		    (uint8_t *)priv->mac_base + GMAC_ADDR_HIGH(0));
+
+	return 0;
+}
+
 static int
 ethqos_dev_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 {
@@ -137,6 +224,10 @@ ethqos_dev_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 static const struct eth_dev_ops ethqos_eth_ops = {
 	.dev_configure		= ethqos_eth_configure,
 	.dev_close		= ethqos_eth_close,
+	.link_update		= ethqos_eth_link_update,
+	.promiscuous_enable	= ethqos_promiscuous_enable,
+	.promiscuous_disable	= ethqos_promiscuous_disable,
+	.mac_addr_set		= ethqos_mac_addr_set,
 	.dev_infos_get		= ethqos_dev_infos_get,
 };
 
@@ -158,6 +249,30 @@ ethqos_dma_addr_bits(void *mac_base)
 		return 48;
 	default:
 		return 32;
+	}
+}
+
+/*
+ * Use the address firmware left in GMAC_ADDR_HIGH/LOW(0). If it is not a
+ * valid unicast address, fall back to a random locally administered one so
+ * that ports do not share an address.
+ */
+static void
+ethqos_mac_addr_init(void *mac_base, struct rte_ether_addr *addr)
+{
+	uint32_t lo = rte_read32((uint8_t *)mac_base + GMAC_ADDR_LOW(0));
+	uint32_t hi = rte_read32((uint8_t *)mac_base + GMAC_ADDR_HIGH(0));
+
+	addr->addr_bytes[0] = lo & 0xff;
+	addr->addr_bytes[1] = (lo >> 8) & 0xff;
+	addr->addr_bytes[2] = (lo >> 16) & 0xff;
+	addr->addr_bytes[3] = (lo >> 24) & 0xff;
+	addr->addr_bytes[4] = hi & 0xff;
+	addr->addr_bytes[5] = (hi >> 8) & 0xff;
+
+	if (!rte_is_valid_assigned_ether_addr(addr)) {
+		rte_eth_random_addr(addr->addr_bytes);
+		ETHQOS_PMD_WARN("no valid MAC address set by firmware, using a random one");
 	}
 }
 
@@ -184,7 +299,6 @@ ethqos_platform_probe(struct rte_platform_device *pdev)
 	struct rte_eth_dev *dev;
 	struct ethqos_priv *priv;
 	unsigned int dma_bits;
-	unsigned int i;
 
 	if (pdev->num_resource < 1 || pdev->resource[0].mem.addr == NULL) {
 		ETHQOS_PMD_ERR("probe failed: no MMIO resource[0] (MAC/DMA/MTL block)");
@@ -246,8 +360,7 @@ ethqos_platform_probe(struct rte_platform_device *pdev)
 		rte_eth_dev_release_port(dev);
 		return -ENOMEM;
 	}
-	for (i = 0; i < RTE_ETHER_ADDR_LEN; i++)
-		dev->data->mac_addrs[0].addr_bytes[i] = 0x02;
+	ethqos_mac_addr_init(priv->mac_base, &dev->data->mac_addrs[0]);
 	rte_ether_addr_copy(&dev->data->mac_addrs[0], &priv->mac_addr);
 
 	dev->dev_ops = &ethqos_eth_ops;

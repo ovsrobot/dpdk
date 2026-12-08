@@ -78,4 +78,10 @@ struct ethqos_priv {
 	struct rte_eth_stats	stats;
 };
 
+/* ethqos_rxtx.c */
+uint16_t ethqos_mdio_read(void *mac_base, uint16_t mdio_addr,
+			  uint16_t phyreg);
+void ethqos_mdio_write(void *mac_base, uint16_t mdio_addr,
+		       uint16_t phyreg, uint16_t phydata);
+
 #endif /* _ETHQOS_H_ */

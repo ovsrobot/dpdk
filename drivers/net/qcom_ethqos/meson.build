@@ -11,4 +11,5 @@ deps += ['bus_platform']
 
 sources = files(
         'ethqos_ethdev.c',
+        'ethqos_rxtx.c',
 )
