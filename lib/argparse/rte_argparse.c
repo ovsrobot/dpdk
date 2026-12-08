@@ -3,6 +3,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -401,6 +402,7 @@ find_option_arg(const struct rte_argparse *obj, uint32_t *idx,
 static int
 parse_arg_int(const struct rte_argparse_arg *arg, const char *value)
 {
+	long val;
 	char *s = NULL;
 
 	if (value == NULL) {
@@ -409,8 +411,8 @@ parse_arg_int(const struct rte_argparse_arg *arg, const char *value)
 	}
 
 	errno = 0;
-	*(int *)arg->val_saver = strtol(value, &s, 0);
-	if (errno == ERANGE) {
+	val = strtol(value, &s, 0);
+	if (errno == ERANGE || val < INT_MIN || val > INT_MAX) {
 		ARGPARSE_LOG(ERR, "argument %s numerical out of range!", arg->name_long);
 		return -EINVAL;
 	}
@@ -419,6 +421,8 @@ parse_arg_int(const struct rte_argparse_arg *arg, const char *value)
 		ARGPARSE_LOG(ERR, "argument %s expect an integer value!", arg->name_long);
 		return -EINVAL;
 	}
+
+	*(int *)arg->val_saver = val;
 
 	return 0;
 }
