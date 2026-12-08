@@ -510,7 +510,7 @@ parse_arg_u32(const struct rte_argparse_arg *arg, const char *value)
 static int
 parse_arg_u64(const struct rte_argparse_arg *arg, const char *value)
 {
-	unsigned long val;
+	unsigned long long val;
 	char *s = NULL;
 
 	if (value == NULL) {
