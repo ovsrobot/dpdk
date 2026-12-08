@@ -190,10 +190,6 @@ vcpf_del_queues(struct cpfl_adapter_ext *adapter)
 		return err;
 	}
 
-	if (adapter->cfgq_info) {
-		rte_free(adapter->cfgq_info);
-		adapter->cfgq_info = NULL;
-	}
 	adapter->cfgq_in.num_cfgq = 0;
 	if (adapter->cfgq_in.cfgq_add) {
 		rte_free(adapter->cfgq_in.cfgq_add);

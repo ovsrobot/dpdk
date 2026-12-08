@@ -2149,6 +2149,8 @@ cpfl_remove_cfgqs(struct cpfl_adapter_ext *adapter)
 		rte_free(adapter->ctlqp);
 		adapter->ctlqp = NULL;
 	}
+	rte_free(adapter->cfgq_info);
+	adapter->cfgq_info = NULL;
 }
 
 static int
