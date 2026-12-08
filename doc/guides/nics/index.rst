@@ -62,6 +62,7 @@ Network Interface Controller Drivers
     octeontx
     pcap
     pfe
+    qcom_ethqos
     qede
     r8169
     ring

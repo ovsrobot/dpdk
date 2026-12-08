@@ -55,6 +55,12 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added Qualcomm EthQoS ethernet driver.**
+
+  Added the ``qcom_ethqos`` poll mode driver for the Synopsys DesignWare
+  Enhanced Quality-of-Service (GMAC4) MAC found on Qualcomm SoCs,
+  attached through the platform bus with vfio-platform.
+
 
 Removed Items
 -------------
