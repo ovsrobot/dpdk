@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -399,6 +400,20 @@ find_option_arg(const struct rte_argparse *obj, uint32_t *idx,
 	return NULL;
 }
 
+/*
+ * strtoul() and strtoull() apply a minus sign to the unsigned result, so
+ * "-1" becomes the type maximum instead of an error. Reject the sign here
+ * rather than letting the value wrap.
+ */
+static bool
+arg_is_negative(const char *value)
+{
+	while (isspace((unsigned char)*value))
+		value++;
+
+	return *value == '-';
+}
+
 static int
 parse_arg_int(const struct rte_argparse_arg *arg, const char *value)
 {
@@ -438,6 +453,11 @@ parse_arg_u8(const struct rte_argparse_arg *arg, const char *value)
 		return 0;
 	}
 
+	if (arg_is_negative(value)) {
+		ARGPARSE_LOG(ERR, "argument %s expect an uint8 value!", arg->name_long);
+		return -EINVAL;
+	}
+
 	errno = 0;
 	val = strtoul(value, &s, 0);
 	if (errno == ERANGE || val > UINT8_MAX) {
@@ -464,6 +484,11 @@ parse_arg_u16(const struct rte_argparse_arg *arg, const char *value)
 	if (value == NULL) {
 		*(uint16_t *)arg->val_saver = (uint16_t)(intptr_t)arg->val_set;
 		return 0;
+	}
+
+	if (arg_is_negative(value)) {
+		ARGPARSE_LOG(ERR, "argument %s expect an uint16 value!", arg->name_long);
+		return -EINVAL;
 	}
 
 	errno = 0;
@@ -494,6 +519,11 @@ parse_arg_u32(const struct rte_argparse_arg *arg, const char *value)
 		return 0;
 	}
 
+	if (arg_is_negative(value)) {
+		ARGPARSE_LOG(ERR, "argument %s expect an uint32 value!", arg->name_long);
+		return -EINVAL;
+	}
+
 	errno = 0;
 	val = strtoul(value, &s, 0);
 	if (errno == ERANGE || val > UINT32_MAX) {
@@ -520,6 +550,11 @@ parse_arg_u64(const struct rte_argparse_arg *arg, const char *value)
 	if (value == NULL) {
 		*(uint64_t *)arg->val_saver = (uint64_t)(intptr_t)arg->val_set;
 		return 0;
+	}
+
+	if (arg_is_negative(value)) {
+		ARGPARSE_LOG(ERR, "argument %s expect an uint64 value!", arg->name_long);
+		return -EINVAL;
 	}
 
 	errno = 0;
