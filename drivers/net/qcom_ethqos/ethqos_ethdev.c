@@ -726,6 +726,48 @@ ethqos_mac_addr_set(struct rte_eth_dev *dev, struct rte_ether_addr *addr)
 }
 
 static int
+ethqos_stats_get(struct rte_eth_dev *dev, struct rte_eth_stats *stats,
+		 struct eth_queue_stats *qstats)
+{
+	struct ethqos_priv *priv = dev->data->dev_private;
+
+	RTE_SET_USED(qstats);
+
+	/* the queue counters are updated by the burst functions */
+	if (priv->rxq[0] != NULL) {
+		stats->ipackets = priv->rxq[0]->rx_packets;
+		stats->ibytes = priv->rxq[0]->rx_bytes;
+		stats->ierrors = priv->rxq[0]->rx_errors;
+	}
+	if (priv->txq[0] != NULL) {
+		stats->opackets = priv->txq[0]->tx_packets;
+		stats->obytes = priv->txq[0]->tx_bytes;
+		stats->oerrors = priv->txq[0]->tx_errors;
+	}
+
+	return 0;
+}
+
+static int
+ethqos_stats_reset(struct rte_eth_dev *dev)
+{
+	struct ethqos_priv *priv = dev->data->dev_private;
+
+	if (priv->rxq[0] != NULL) {
+		priv->rxq[0]->rx_packets = 0;
+		priv->rxq[0]->rx_bytes = 0;
+		priv->rxq[0]->rx_errors = 0;
+	}
+	if (priv->txq[0] != NULL) {
+		priv->txq[0]->tx_packets = 0;
+		priv->txq[0]->tx_bytes = 0;
+		priv->txq[0]->tx_errors = 0;
+	}
+
+	return 0;
+}
+
+static int
 ethqos_dev_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 {
 	RTE_SET_USED(dev);
@@ -918,6 +960,8 @@ static const struct eth_dev_ops ethqos_eth_ops = {
 	.promiscuous_enable	= ethqos_promiscuous_enable,
 	.promiscuous_disable	= ethqos_promiscuous_disable,
 	.mac_addr_set		= ethqos_mac_addr_set,
+	.stats_get		= ethqos_stats_get,
+	.stats_reset		= ethqos_stats_reset,
 	.dev_infos_get		= ethqos_dev_infos_get,
 	.rx_queue_setup		= ethqos_rx_queue_setup,
 	.rx_queue_release	= ethqos_rx_queue_release,
