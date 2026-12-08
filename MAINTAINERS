@@ -1031,6 +1031,12 @@ F: drivers/net/nbl/
 F: doc/guides/nics/nbl.rst
 F: doc/guides/nics/features/nbl.ini
 
+Qualcomm ethqos - EXPERIMENTAL
+M: Kiran Patchala <kiran.patchala@oss.qualcomm.com>
+F: drivers/net/qcom_ethqos/
+F: doc/guides/nics/qcom_ethqos.rst
+F: doc/guides/nics/features/qcom_ethqos.ini
+
 Realtek r8169
 M: Howard Wang <howard_wang@realsil.com.cn>
 M: Chunhao Lin <hau@realtek.com>

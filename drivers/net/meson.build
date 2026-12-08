@@ -52,6 +52,7 @@ drivers = [
         'octeon_ep',
         'pcap',
         'pfe',
+        'qcom_ethqos',
         'qede',
         'r8169',
         'ring',
