@@ -367,7 +367,7 @@ int eal_dev_hotplug_request_to_primary(struct rte_mp_msg *mp_req)
 	struct eal_dev_mp_req *resp;
 	int ret;
 
-	mp_req->len_param = sizeof(*mp_req_param);
+	mp_req->len_param = sizeof(*mp_req_param) + strlen(mp_req_param->devargs) + 1;
 	strlcpy(mp_req->name, EAL_DEV_MP_ACTION_REQUEST, sizeof(mp_req->name));
 
 	ret = rte_mp_request_sync(mp_req, &mp_reply, &ts);
@@ -393,7 +393,7 @@ int eal_dev_hotplug_request_to_secondary(struct rte_mp_msg *mp_req)
 	int ret;
 	int i;
 
-	mp_req->len_param = sizeof(*mp_req_param);
+	mp_req->len_param = sizeof(*mp_req_param) + strlen(mp_req_param->devargs) + 1;
 	strlcpy(mp_req->name, EAL_DEV_MP_ACTION_REQUEST, sizeof(mp_req->name));
 
 	ret = rte_mp_request_sync(mp_req, &mp_reply, &ts);

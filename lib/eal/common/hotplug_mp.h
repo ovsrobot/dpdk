@@ -13,7 +13,6 @@
 
 #define EAL_DEV_MP_DEV_NAME_MAX_LEN RTE_DEV_NAME_MAX_LEN
 #define EAL_DEV_MP_BUS_NAME_MAX_LEN 32
-#define EAL_DEV_MP_DEV_ARGS_MAX_LEN 128
 
 enum eal_dev_req_type {
 	EAL_DEV_REQ_TYPE_ATTACH,
@@ -24,9 +23,12 @@ enum eal_dev_req_type {
 
 struct eal_dev_mp_req {
 	enum eal_dev_req_type t;
-	char devargs[EAL_DEV_MP_DEV_ARGS_MAX_LEN];
 	int result;
+	char devargs[];
 };
+
+#define EAL_DEV_MP_DEV_ARGS_MAX_LEN \
+	(RTE_MP_MAX_PARAM_LEN - sizeof(struct eal_dev_mp_req))
 
 /**
  * Register all mp action callbacks for hotplug.
