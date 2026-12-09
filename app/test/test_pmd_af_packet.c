@@ -7,9 +7,11 @@
 #include <inttypes.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <linux/if.h>
 #include <linux/if_packet.h>
 #include <linux/if_tun.h>
+#include <linux/virtio_net.h>
 #include <linux/sockios.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -78,6 +80,7 @@ struct tag_count {
 /* Test device names */
 #define AF_PACKET_DEV_NAME "net_af_packet_test"
 #define TAP_DEV_NAME "dpdkafptest"
+#define TAP_VNET_DEV_NAME "dpdkafpvnet"
 
 /* Frames built by fill_seq_frame(), with an IEEE local experimental EtherType */
 #define TEST_ETHER_TYPE 0x88B5
@@ -103,11 +106,11 @@ static bool port_created;
 static bool port_started;
 
 /*
- * Create a TAP interface for testing.
+ * Create a TAP interface for testing, with extra TUNSETIFF flags.
  * Returns fd on success, -1 on failure.
  */
 static int
-create_tap_interface(const char *name)
+create_tap_interface(const char *name, short flags)
 {
 	struct ifreq ifr;
 	int fd, ret;
@@ -120,7 +123,7 @@ create_tap_interface(const char *name)
 	}
 
 	memset(&ifr, 0, sizeof(ifr));
-	ifr.ifr_flags = IFF_TAP | IFF_NO_PI;
+	ifr.ifr_flags = IFF_TAP | IFF_NO_PI | flags;
 	snprintf(ifr.ifr_name, IFNAMSIZ, "%s", name);
 
 	ret = ioctl(fd, TUNSETIFF, &ifr);
@@ -425,19 +428,18 @@ layout_devargs(char *buf, size_t size, const char *extra)
 	return framecnt;
 }
 
-/* Helper: Create, configure and start an extra af_packet port on the TAP. */
+/* Helper: Create, configure and start an extra af_packet port with conf. */
 static int
-create_test_port(const char *name, const char *args, uint64_t tx_offloads,
-		 uint16_t *pid)
+create_test_port_conf(const char *name, const char *args,
+		      const struct rte_eth_conf *conf, uint16_t *pid)
 {
-	struct rte_eth_conf conf = { .txmode.offloads = tx_offloads };
 	int ret;
 
 	ret = create_af_packet_port(name, args, pid);
 	if (ret != 0)
 		return ret;
 
-	ret = rte_eth_dev_configure(*pid, 1, 1, &conf);
+	ret = rte_eth_dev_configure(*pid, 1, 1, conf);
 	if (ret == 0)
 		ret = rte_eth_rx_queue_setup(*pid, 0, RING_SIZE,
 					     rte_eth_dev_socket_id(*pid), NULL, mp);
@@ -451,6 +453,16 @@ create_test_port(const char *name, const char *args, uint64_t tx_offloads,
 		destroy_test_port(name, *pid);
 	}
 	return ret;
+}
+
+/* Helper: Create, configure and start an extra af_packet port on the TAP. */
+static int
+create_test_port(const char *name, const char *args, uint64_t tx_offloads,
+		 uint16_t *pid)
+{
+	struct rte_eth_conf conf = { .txmode.offloads = tx_offloads };
+
+	return create_test_port_conf(name, args, &conf, pid);
 }
 
 /*
@@ -680,7 +692,7 @@ test_af_packet_setup(void)
 	}
 
 	/* Create TAP interface for testing */
-	tap_fd = create_tap_interface(TAP_DEV_NAME);
+	tap_fd = create_tap_interface(TAP_DEV_NAME, 0);
 	if (tap_fd >= 0)
 		tap_created = true;
 	else {
@@ -2117,6 +2129,118 @@ out:
 	return ret;
 }
 
+/*
+ * Helper: Inject one frame per virtio_net_hdr flag through fd and check the
+ * L4 checksum flags the port reports for each.
+ */
+static int
+check_rx_cksum_flags(int fd, uint16_t pid, const uint64_t *expect)
+{
+	static const uint8_t hdr_flags[] = { VIRTIO_NET_HDR_F_NEEDS_CSUM, 0 };
+	const unsigned int n = RTE_DIM(hdr_flags);
+	uint8_t frame[TEST_FRAME_LEN];
+	struct virtio_net_hdr vh;
+	struct iovec iov[2] = {
+		{ .iov_base = &vh, .iov_len = sizeof(vh) },
+		{ .iov_base = frame, .iov_len = sizeof(frame) },
+	};
+	struct rte_mbuf *bufs[BURST_SIZE];
+	unsigned int i, nb_seen = 0;
+	uint64_t elapsed, flags;
+	uint16_t j, nb_rx;
+	int64_t seq;
+	int ret = TEST_SUCCESS;
+
+	for (i = 0; i < n; i++) {
+		memset(&vh, 0, sizeof(vh));
+		vh.flags = hdr_flags[i];
+		/* the kernel only needs csum_start past a minimum IP header */
+		vh.csum_start = sizeof(struct rte_ether_hdr) + 20;
+		fill_seq_frame(frame, sizeof(frame), &FD_MAC_TAG, i);
+		if (writev(fd, iov, RTE_DIM(iov)) != (ssize_t)(sizeof(vh) + sizeof(frame))) {
+			printf("TAP write failed: %s\n", strerror(errno));
+			return TEST_FAILED;
+		}
+	}
+
+	for (elapsed = 0; nb_seen < n && elapsed < TAP_READ_TIMEOUT_US;
+	     elapsed += STATS_POLL_INTERVAL_US) {
+		nb_rx = rte_eth_rx_burst(pid, 0, bufs, BURST_SIZE);
+		for (j = 0; j < nb_rx; j++) {
+			seq = check_seq_frame(rte_pktmbuf_mtod(bufs[j], uint8_t *),
+					      rte_pktmbuf_data_len(bufs[j]), &FD_MAC_TAG,
+					      TEST_FRAME_LEN);
+			if (seq < 0 || seq >= n)
+				continue;
+			nb_seen++;
+			flags = bufs[j]->ol_flags & RTE_MBUF_F_RX_L4_CKSUM_MASK;
+			if (flags != expect[seq]) {
+				printf("Frame %" PRId64 ": L4 cksum flags 0x%" PRIx64
+				       ", expected 0x%" PRIx64 "\n", seq, flags, expect[seq]);
+				ret = TEST_FAILED;
+			}
+		}
+		rte_pktmbuf_free_bulk(bufs, nb_rx);
+		if (nb_rx == 0)
+			rte_delay_us_block(STATS_POLL_INTERVAL_US);
+	}
+	if (nb_seen < n) {
+		printf("RX: %u of %u frames arrived\n", nb_seen, n);
+		return TEST_FAILED;
+	}
+	return ret;
+}
+
+/*
+ * Test: Rx checksum status. A frame the kernel marks partial (NEEDS_CSUM) is
+ * reported as L4 checksum none when the offload is enabled, and no flags are
+ * reported when it is not. Verified frames only come from NIC drivers; TAP
+ * ignores DATA_VALID, so L4 checksum good is not tested.
+ */
+static int
+test_af_packet_rx_cksum(void)
+{
+	static const uint64_t enabled[] = {
+		RTE_MBUF_F_RX_L4_CKSUM_NONE, RTE_MBUF_F_RX_L4_CKSUM_UNKNOWN
+	};
+	static const uint64_t disabled[] = {
+		RTE_MBUF_F_RX_L4_CKSUM_UNKNOWN, RTE_MBUF_F_RX_L4_CKSUM_UNKNOWN
+	};
+	const char *name = "net_af_packet_rx_cksum";
+	struct rte_eth_conf conf = {
+		.rxmode.offloads = RTE_ETH_RX_OFFLOAD_UDP_CKSUM | RTE_ETH_RX_OFFLOAD_TCP_CKSUM,
+	};
+	uint16_t pid;
+	int fd, ret;
+
+	if (!tap_created) {
+		printf("SKIPPED: TAP interface not available (need root)\n");
+		return TEST_SKIPPED;
+	}
+
+	fd = create_tap_interface(TAP_VNET_DEV_NAME, IFF_VNET_HDR);
+	if (fd < 0) {
+		printf("SKIPPED: TAP interface with IFF_VNET_HDR not available\n");
+		return TEST_SKIPPED;
+	}
+
+	ret = create_test_port_conf(name, "iface=" TAP_VNET_DEV_NAME, &conf, &pid);
+	if (ret == 0) {
+		ret = check_rx_cksum_flags(fd, pid, enabled);
+		destroy_test_port(name, pid);
+	}
+	if (ret == 0) {
+		conf.rxmode.offloads = 0;
+		ret = create_test_port_conf(name, "iface=" TAP_VNET_DEV_NAME, &conf, &pid);
+		if (ret == 0) {
+			ret = check_rx_cksum_flags(fd, pid, disabled);
+			destroy_test_port(name, pid);
+		}
+	}
+	destroy_tap_interface(fd);
+	return ret == 0 ? TEST_SUCCESS : TEST_FAILED;
+}
+
 static struct unit_test_suite af_packet_test_suite = {
 	.suite_name = "AF_PACKET PMD Unit Test Suite",
 	.setup = test_af_packet_setup,
@@ -2146,6 +2270,7 @@ static struct unit_test_suite af_packet_test_suite = {
 		TEST_CASE(test_af_packet_tx_vlan_oversize),
 		TEST_CASE(test_af_packet_tx_mbuf_accounting),
 		TEST_CASE(test_af_packet_tx_ring_full),
+		TEST_CASE(test_af_packet_rx_cksum),
 		TEST_CASE(test_af_packet_qdisc_bypass),
 		TEST_CASE(test_af_packet_multi_queue),
 		TEST_CASE(test_af_packet_fanout_modes),

@@ -93,5 +93,10 @@ Features and Limitations
 *  The PMD will re-insert the VLAN tag transparently to the packet if the kernel
    strips it, as long as the ``RTE_ETH_RX_OFFLOAD_VLAN_STRIP`` is not enabled by the
    application.
+*  With ``RTE_ETH_RX_OFFLOAD_UDP_CKSUM`` or ``RTE_ETH_RX_OFFLOAD_TCP_CKSUM``
+   enabled, the PMD reports the checksum status the kernel passes up:
+   ``RTE_MBUF_F_RX_L4_CKSUM_GOOD`` when the NIC or kernel verified the outermost
+   L4 checksum, ``RTE_MBUF_F_RX_L4_CKSUM_NONE`` for packets from the local stack
+   whose checksum is not yet filled in, and unknown otherwise.
 *  The PMD will add the kernel packet timestamp with nanoseconds resolution and
    UNIX origo, i.e. time since 1-JAN-1970 UTC, if ``RTE_ETH_RX_OFFLOAD_TIMESTAMP`` is enabled.

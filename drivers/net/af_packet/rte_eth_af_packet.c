@@ -77,6 +77,7 @@ struct __rte_cache_aligned pkt_rx_queue {
 	uint8_t vlan_strip;
 	uint8_t timestamp_offloading;
 	uint8_t scatter_enabled;
+	uint8_t rx_cksum;
 	uint8_t ignore_outgoing;
 
 	volatile unsigned long rx_pkts;
@@ -113,6 +114,7 @@ struct pmd_internals {
 	struct pkt_tx_queue *tx_queue;
 	uint8_t vlan_strip;
 	uint8_t timestamp_offloading;
+	uint8_t rx_cksum;
 };
 
 static const char *valid_arguments[] = {
@@ -287,6 +289,14 @@ eth_af_packet_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 					mbuf->ol_flags |= RTE_MBUF_F_RX_VLAN_STRIPPED;
 				}
 			}
+		}
+
+		/* L4 checksum verified by the NIC or kernel, or partial from the local stack */
+		if (pkt_q->rx_cksum) {
+			if (tp_status & TP_STATUS_CSUM_VALID)
+				mbuf->ol_flags |= RTE_MBUF_F_RX_L4_CKSUM_GOOD;
+			else if (tp_status & TP_STATUS_CSUMNOTREADY)
+				mbuf->ol_flags |= RTE_MBUF_F_RX_L4_CKSUM_NONE;
 		}
 
 		/* add kernel provided timestamp when offloading is enabled */
@@ -469,6 +479,8 @@ eth_dev_configure(struct rte_eth_dev *dev)
 
 	internals->vlan_strip = !!(rxmode->offloads & RTE_ETH_RX_OFFLOAD_VLAN_STRIP);
 	internals->timestamp_offloading = !!(rxmode->offloads & RTE_ETH_RX_OFFLOAD_TIMESTAMP);
+	internals->rx_cksum = !!(rxmode->offloads &
+		(RTE_ETH_RX_OFFLOAD_UDP_CKSUM | RTE_ETH_RX_OFFLOAD_TCP_CKSUM));
 	return 0;
 }
 
@@ -490,7 +502,9 @@ eth_dev_info(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 		RTE_ETH_TX_OFFLOAD_VLAN_INSERT;
 	dev_info->rx_offload_capa = RTE_ETH_RX_OFFLOAD_VLAN_STRIP |
 		RTE_ETH_RX_OFFLOAD_TIMESTAMP |
-		RTE_ETH_RX_OFFLOAD_SCATTER;
+		RTE_ETH_RX_OFFLOAD_SCATTER |
+		RTE_ETH_RX_OFFLOAD_UDP_CKSUM |
+		RTE_ETH_RX_OFFLOAD_TCP_CKSUM;
 
 	return 0;
 }
@@ -684,6 +698,7 @@ eth_rx_queue_setup(struct rte_eth_dev *dev,
 	pkt_q->in_port = dev->data->port_id;
 	pkt_q->vlan_strip = internals->vlan_strip;
 	pkt_q->timestamp_offloading = internals->timestamp_offloading;
+	pkt_q->rx_cksum = internals->rx_cksum;
 	pkt_q->scatter_enabled = scatter_enabled;
 
 	return 0;
