@@ -17,6 +17,23 @@
 #include <rte_mbuf.h>
 #include <rte_mempool.h>
 #include <rte_service.h>
+#include <rte_time.h>
+
+int
+eventdev_common_parse_dequeue_timeout(const char *arg, uint32_t *timeout_ns)
+{
+	uint64_t seconds;
+	char *end;
+
+	if (arg[0] < '0' || arg[0] > '9')
+		return -EINVAL;
+	errno = 0;
+	seconds = strtoul(arg, &end, 10);
+	if (errno || *end != '\0' || seconds > UINT32_MAX / NSEC_PER_SEC)
+		return -EINVAL;
+	*timeout_ns = (uint32_t)(seconds * NSEC_PER_SEC);
+	return 0;
+}
 
 int
 eventdev_common_capability_setup(struct eventdev_common *rsrc,
@@ -43,6 +60,7 @@ eventdev_common_device_setup(struct eventdev_common *rsrc,
 {
 	/* Configures event device as per below configuration. 8< */
 	struct rte_event_dev_config event_d_conf = {
+		.dequeue_timeout_ns = config->dequeue_timeout_ns,
 		.nb_events_limit = 4096,
 		.nb_event_queue_flows = 1024,
 		.nb_event_port_dequeue_depth = 128,
@@ -419,11 +437,23 @@ eventdev_common_resource_setup(struct eventdev_common *rsrc,
 	const struct eventdev_common_config *config)
 {
 	uint32_t event_queue_cfg;
+	int ret;
 
 	event_queue_cfg = eventdev_common_device_setup(rsrc, config);
 	eventdev_common_queue_setup(rsrc, config, event_queue_cfg);
 	eventdev_common_port_setup(rsrc);
 	eventdev_common_adapter_setup(rsrc, config);
+	rsrc->dequeue_timeout_ticks = 0;
+	if (config->dequeue_timeout_ns) {
+		ret = rte_event_dequeue_timeout_ticks(rsrc->event_d_id,
+			config->dequeue_timeout_ns, &rsrc->dequeue_timeout_ticks);
+		if (ret)
+			rte_panic("Failed to convert event dequeue timeout %u ns: %d\n",
+				config->dequeue_timeout_ns, ret);
+		if (!rsrc->dequeue_timeout_ticks)
+			rte_panic("Event dequeue timeout %u ns converted to zero ticks\n",
+				config->dequeue_timeout_ns);
+	}
 	return rte_event_dev_start(rsrc->event_d_id);
 }
 

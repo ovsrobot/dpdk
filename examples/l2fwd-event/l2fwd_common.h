@@ -81,6 +81,7 @@ struct __rte_cache_aligned l2fwd_resources {
 	uint16_t nb_rxd;
 	uint16_t nb_txd;
 	uint32_t enabled_port_mask;
+	uint32_t dequeue_timeout_ns;
 	uint64_t timer_period;
 	struct rte_mempool *pktmbuf_pool;
 	struct rte_mempool *evt_vec_pool;

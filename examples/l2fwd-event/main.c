@@ -3,6 +3,7 @@
  * Copyright 2026 NXP
  */
 
+#include <rte_cycles.h>
 #include <rte_string_fns.h>
 
 #include "l2fwd_event.h"
@@ -26,6 +27,9 @@ l2fwd_event_usage(const char *prgname)
 	       "  --eventq-sched: Event queue schedule type, ordered, atomic or parallel.\n"
 	       "                  Default: atomic\n"
 	       "                  Valid only if --mode=eventdev\n"
+	       "  --event-dequeue-timeout SECONDS: Dequeue wait in integer seconds (0-4).\n"
+	       "      Default: 0 keeps existing behavior; subject to device timeout limits.\n"
+	       "      Valid only in eventdev mode; positive values also idle the main lcore.\n"
 	       "  --event-vector:  Enable event vectorization.\n"
 	       "  --event-vector-size: Max vector size if event vectorization is enabled.\n"
 	       "  --event-vector-tmo: Max timeout to form vector in nanoseconds if event vectorization is enabled\n"
@@ -177,6 +181,7 @@ static const char short_options[] =
 #define CMD_LINE_OPT_NO_MAC_UPDATING "no-mac-updating"
 #define CMD_LINE_OPT_MODE "mode"
 #define CMD_LINE_OPT_EVENTQ_SCHED "eventq-sched"
+#define CMD_LINE_OPT_DEQUEUE_TIMEOUT "event-dequeue-timeout"
 #define CMD_LINE_OPT_PORT_PAIR_CONF "config"
 #define CMD_LINE_OPT_ENABLE_VECTOR "event-vector"
 #define CMD_LINE_OPT_VECTOR_SIZE "event-vector-size"
@@ -191,6 +196,7 @@ enum {
 	CMD_LINE_OPT_MIN_NUM = 256,
 	CMD_LINE_OPT_MODE_NUM,
 	CMD_LINE_OPT_EVENTQ_SCHED_NUM,
+	CMD_LINE_OPT_DEQUEUE_TIMEOUT_NUM,
 	CMD_LINE_OPT_PORT_PAIR_CONF_NUM,
 	CMD_LINE_OPT_ENABLE_VECTOR_NUM,
 	CMD_LINE_OPT_VECTOR_SIZE_NUM,
@@ -209,6 +215,8 @@ l2fwd_event_parse_args(int argc, char **argv, struct l2fwd_resources *rsrc)
 							CMD_LINE_OPT_MODE_NUM},
 		{ CMD_LINE_OPT_EVENTQ_SCHED, required_argument, NULL,
 						CMD_LINE_OPT_EVENTQ_SCHED_NUM},
+		{ CMD_LINE_OPT_DEQUEUE_TIMEOUT, required_argument, NULL,
+						CMD_LINE_OPT_DEQUEUE_TIMEOUT_NUM},
 		{ CMD_LINE_OPT_PORT_PAIR_CONF, required_argument, NULL,
 					CMD_LINE_OPT_PORT_PAIR_CONF_NUM},
 		{CMD_LINE_OPT_ENABLE_VECTOR, no_argument, NULL,
@@ -224,6 +232,7 @@ l2fwd_event_parse_args(int argc, char **argv, struct l2fwd_resources *rsrc)
 	uint16_t port_id;
 	int option_index;
 	char **argvopt;
+	bool dequeue_timeout_set = false;
 
 	/* Reset l2fwd_dst_ports. 8< */
 	for (port_id = 0; port_id < RTE_MAX_ETHPORTS; port_id++)
@@ -277,6 +286,17 @@ l2fwd_event_parse_args(int argc, char **argv, struct l2fwd_resources *rsrc)
 			l2fwd_event_parse_eventq_sched(optarg, rsrc);
 			break;
 
+		case CMD_LINE_OPT_DEQUEUE_TIMEOUT_NUM:
+			ret = eventdev_common_parse_dequeue_timeout(optarg,
+				&rsrc->dequeue_timeout_ns);
+			if (ret) {
+				printf("Invalid dequeue timeout '%s'\n", optarg);
+				l2fwd_event_usage(prgname);
+				return -1;
+			}
+			dequeue_timeout_set = true;
+			break;
+
 		case CMD_LINE_OPT_PORT_PAIR_CONF_NUM:
 			ret = l2fwd_parse_port_pair_config(optarg, rsrc);
 			if (ret) {
@@ -307,6 +327,12 @@ l2fwd_event_parse_args(int argc, char **argv, struct l2fwd_resources *rsrc)
 	}
 
 	rsrc->mac_updating = mac_updating;
+
+	if (dequeue_timeout_set && !rsrc->event_mode) {
+		printf("event-dequeue-timeout is valid only in eventdev mode\n");
+		l2fwd_event_usage(prgname);
+		return -1;
+	}
 
 	if (rsrc->evt_vec.enabled && !rsrc->evt_vec.size) {
 		rsrc->evt_vec.size = VECTOR_SIZE_DEFAULT;

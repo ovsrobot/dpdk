@@ -406,7 +406,7 @@ print_usage(const char *prgname)
 		" [--per-port-pool]"
 		" [--mode]"
 #ifdef RTE_LIB_EVENTDEV
-		" [--eventq-sched]"
+		" [--eventq-sched] [--event-dequeue-timeout SECONDS]"
 		" [--event-eth-rxqs]"
 		" [--event-vector [--event-vector-size SIZE] [--event-vector-tmo NS]]"
 #endif
@@ -447,6 +447,9 @@ print_usage(const char *prgname)
 		"                  ordered, atomic or parallel.\n"
 		"                  Default: atomic\n"
 		"                  Valid only if --mode=eventdev\n"
+		"  --event-dequeue-timeout SECONDS: Dequeue wait in integer seconds (0-4).\n"
+		"      Default: 0 keeps existing behavior; subject to device timeout limits.\n"
+		"      Valid only in eventdev mode.\n"
 		"  --event-eth-rxqs: Number of ethernet RX queues per device.\n"
 		"                    Default: 1\n"
 		"                    Valid only if --mode=eventdev\n"
@@ -771,6 +774,7 @@ static const char short_options[] =
 #define CMD_LINE_OPT_PER_PORT_POOL "per-port-pool"
 #define CMD_LINE_OPT_MODE "mode"
 #define CMD_LINE_OPT_EVENTQ_SYNC "eventq-sched"
+#define CMD_LINE_OPT_DEQUEUE_TIMEOUT "event-dequeue-timeout"
 #define CMD_LINE_OPT_EVENT_ETH_RX_QUEUES "event-eth-rxqs"
 #define CMD_LINE_OPT_LOOKUP "lookup"
 #define CMD_LINE_OPT_ENABLE_VECTOR "event-vector"
@@ -807,6 +811,7 @@ enum {
 	CMD_LINE_OPT_PARSE_PER_PORT_POOL,
 	CMD_LINE_OPT_MODE_NUM,
 	CMD_LINE_OPT_EVENTQ_SYNC_NUM,
+	CMD_LINE_OPT_DEQUEUE_TIMEOUT_NUM,
 	CMD_LINE_OPT_EVENT_ETH_RX_QUEUES_NUM,
 	CMD_LINE_OPT_LOOKUP_NUM,
 	CMD_LINE_OPT_ENABLE_VECTOR_NUM,
@@ -833,6 +838,7 @@ static const struct option lgopts[] = {
 	{CMD_LINE_OPT_PER_PORT_POOL, 0, 0, CMD_LINE_OPT_PARSE_PER_PORT_POOL},
 	{CMD_LINE_OPT_MODE, 1, 0, CMD_LINE_OPT_MODE_NUM},
 	{CMD_LINE_OPT_EVENTQ_SYNC, 1, 0, CMD_LINE_OPT_EVENTQ_SYNC_NUM},
+	{CMD_LINE_OPT_DEQUEUE_TIMEOUT, 1, 0, CMD_LINE_OPT_DEQUEUE_TIMEOUT_NUM},
 	{CMD_LINE_OPT_EVENT_ETH_RX_QUEUES, 1, 0,
 					CMD_LINE_OPT_EVENT_ETH_RX_QUEUES_NUM},
 	{CMD_LINE_OPT_LOOKUP, 1, 0, CMD_LINE_OPT_LOOKUP_NUM},
@@ -874,6 +880,7 @@ parse_args(int argc, char **argv)
 #ifdef RTE_LIB_EVENTDEV
 	uint8_t eventq_sched = 0;
 	uint8_t eth_rx_q = 0;
+	bool dequeue_timeout_set = false;
 	struct l3fwd_event_resources *evt_rsrc = l3fwd_get_eventdev_rsrc();
 #endif
 	int speed_num;
@@ -1011,6 +1018,19 @@ parse_args(int argc, char **argv)
 			eth_rx_q = 1;
 			break;
 
+		case CMD_LINE_OPT_DEQUEUE_TIMEOUT_NUM:
+			ret = eventdev_common_parse_dequeue_timeout(optarg,
+				&evt_rsrc->dequeue_timeout_ns);
+			if (ret) {
+				fprintf(stderr,
+					"Invalid dequeue timeout '%s': use integer seconds 0-4\n",
+					optarg);
+				print_usage(prgname);
+				return -1;
+			}
+			dequeue_timeout_set = true;
+			break;
+
 		case CMD_LINE_OPT_ENABLE_VECTOR_NUM:
 			printf("event vectorization is enabled\n");
 			evt_rsrc->vector_enabled = 1;
@@ -1069,6 +1089,12 @@ parse_args(int argc, char **argv)
 
 	if (!evt_rsrc->enabled && eventq_sched) {
 		fprintf(stderr, "eventq_sched is valid only when event mode is selected\n");
+		return -1;
+	}
+
+	if (dequeue_timeout_set && !evt_rsrc->enabled) {
+		fprintf(stderr, "event-dequeue-timeout is valid only in eventdev mode\n");
+		print_usage(prgname);
 		return -1;
 	}
 

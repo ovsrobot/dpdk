@@ -31,6 +31,7 @@ l2fwd_event_config(struct l2fwd_resources *rsrc)
 			.enabled = rsrc->evt_vec.enabled,
 		},
 		.port_mask = rsrc->enabled_port_mask,
+		.dequeue_timeout_ns = rsrc->dequeue_timeout_ns,
 		.adapter_alloc_error = "Failed to allocate memery for Rx adapter\n",
 		.num_workers = rte_lcore_count() - 1 -
 			(evt->tx_mode_q ? rte_service_lcore_count() : 0),

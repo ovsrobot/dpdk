@@ -93,6 +93,7 @@ The application has a number of command line options::
                              [--per-port-pool]
                              [--mode]
                              [--eventq-sched]
+                             [--event-dequeue-timeout=SECONDS]
                              [--event-eth-rxqs]
                              [--event-vector [--event-vector-size SIZE] [--event-vector-tmo NS]]
                              [--alg ALG]
@@ -174,6 +175,19 @@ Where,
 * ``-L:`` Optional, enable longest prefix match,
   legacy flag, please use ``--lookup=lpm`` instead.
 
+``--event-dequeue-timeout=SECONDS``
+   Set the event dequeue timeout to an integer number of seconds from 0 to 4
+   (default: 0). This option is valid only in eventdev mode.
+
+   Zero preserves the existing timeout configuration and passes zero timeout
+   ticks to dequeue calls. A positive value configures the global event device
+   timeout in nanoseconds and is converted to device-specific dequeue ticks.
+   The maximum integer value is limited by the 32-bit nanosecond configuration
+   field; the selected event PMD may impose a lower limit.
+
+   Waiting and interrupt-based wakeups depend on the selected event PMD;
+   this option does not guarantee interrupt-based wakeups.
+
 
 For example, consider a dual processor socket platform with 8 physical cores, where cores 0-7 and 16-23 appear on socket 0,
 while cores 8-15 and 24-31 appear on socket 1.
@@ -232,6 +246,15 @@ In this command:
 
 *   The --eventq-sched option enables synchronization method of event queue
     so that packets will be scheduled accordingly.
+
+For an event PMD that supports a one-second dequeue timeout, use:
+
+.. code-block:: console
+
+    ./<build_dir>/examples/dpdk-l3fwd -l 0-3 -a <event device> \
+        -- -p 0x03 --mode=eventdev --eventq-sched=ordered \
+        --event-dequeue-timeout=1 \
+        --rule_ipv4="rule_ipv4.cfg" --rule_ipv6="rule_ipv6.cfg"
 
 If application uses S/W scheduler, it uses following DPDK services:
 

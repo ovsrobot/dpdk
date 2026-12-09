@@ -290,7 +290,7 @@ fib_event_loop(struct l3fwd_event_resources *evt_rsrc,
 	while (!force_quit) {
 		/* Read events from RX queues. */
 		nb_deq = rte_event_dequeue_burst(event_d_id, event_p_id,
-				events, deq_len, 0);
+			events, deq_len, com->dequeue_timeout_ticks);
 		if (nb_deq == 0) {
 			rte_pause();
 			continue;
@@ -545,7 +545,7 @@ fib_event_loop_vector(struct l3fwd_event_resources *evt_rsrc,
 	while (!force_quit) {
 		/* Read events from RX queues. */
 		nb_deq = rte_event_dequeue_burst(event_d_id, event_p_id, events,
-						 deq_len, 0);
+			deq_len, com->dequeue_timeout_ticks);
 		if (nb_deq == 0) {
 			rte_pause();
 			continue;

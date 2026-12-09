@@ -57,6 +57,7 @@ The application requires a number of command line options:
                                                         [--[no-]mac-updating]
                                                         [--mode=MODE]
                                                         [--eventq-sched=SCHED_MODE]
+                                                        [--event-dequeue-timeout=SECONDS]
                                                         [--event-vector [--event-vector-size SIZE] [--event-vector-tmo NS]]
 
 where,
@@ -79,6 +80,19 @@ where,
 
 *   --event-vector-tmo: Max timeout to form vector in nanoseconds if event vectorization is enabled.
 
+``--event-dequeue-timeout=SECONDS``
+   Set the event dequeue timeout to an integer number of seconds from 0 to 4
+   (default: 0). This option is valid only in eventdev mode.
+
+   Zero preserves the existing timeout configuration and passes zero timeout
+   ticks to dequeue calls. A positive value configures the global event device
+   timeout in nanoseconds and is converted to device-specific dequeue ticks.
+   The maximum integer value is limited by the 32-bit nanosecond configuration
+   field; the selected event PMD may impose a lower limit.
+
+   Waiting and interrupt-based wakeups depend on the selected event PMD;
+   this option does not guarantee interrupt-based wakeups.
+
 Sample usage commands are given below to run the application into different modes:
 
 Poll mode with 4 lcores, 16 ports and 8 RX queues per lcore and MAC address updating enabled,
@@ -100,6 +114,13 @@ or
 .. code-block:: console
 
     ./<build_dir>/examples/dpdk-l2fwd-event -l 0-3 -- -q 8 -p ffff --mode=eventdev --eventq-sched=ordered
+
+For an event PMD that supports a one-second dequeue timeout, use:
+
+.. code-block:: console
+
+    ./<build_dir>/examples/dpdk-l2fwd-event -l 0-3 -- -p ffff \
+        --mode=eventdev --eventq-sched=ordered --event-dequeue-timeout=1
 
 Refer to the *DPDK Getting Started Guide* for general information on running
 applications and Environment Abstraction Layer (EAL) options.

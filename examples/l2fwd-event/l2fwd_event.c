@@ -127,7 +127,8 @@ l2fwd_event_loop_single(struct l2fwd_resources *rsrc, const uint32_t flags)
 
 	while (!rsrc->force_quit) {
 		/* Read packet from eventdev */
-		deq = rte_event_dequeue_burst(event_d_id, port_id, &ev, 1, 0);
+		deq = rte_event_dequeue_burst(event_d_id, port_id, &ev, 1,
+			evt_rsrc->dequeue_timeout_ticks);
 		if (!deq)
 			continue;
 
@@ -173,7 +174,7 @@ l2fwd_event_loop_burst(struct l2fwd_resources *rsrc, const uint32_t flags)
 	while (!rsrc->force_quit) {
 		/* Read packet from eventdev. 8< */
 		nb_rx = rte_event_dequeue_burst(event_d_id, port_id, ev,
-						deq_len, 0);
+			deq_len, evt_rsrc->dequeue_timeout_ticks);
 		if (nb_rx == 0)
 			continue;
 
@@ -349,7 +350,7 @@ l2fwd_event_loop_vector(struct l2fwd_resources *rsrc, const uint32_t flags)
 
 	while (!rsrc->force_quit) {
 		nb_rx = rte_event_dequeue_burst(event_d_id, port_id, ev,
-						deq_len, 0);
+			deq_len, evt_rsrc->dequeue_timeout_ticks);
 		if (nb_rx == 0)
 			continue;
 

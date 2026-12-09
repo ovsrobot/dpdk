@@ -80,6 +80,7 @@ l3fwd_event_resource_setup(struct rte_mempool **vector_pool,
 	config.vector.size = evt_rsrc->vector_size;
 	config.vector.enabled = evt_rsrc->vector_enabled && !evt_rsrc->common.tx_mode_q;
 	config.vector.per_port_pool = per_port_pool;
+	config.dequeue_timeout_ns = evt_rsrc->dequeue_timeout_ns;
 	config.port_mask = enabled_port_mask,
 	config.adapter_alloc_error = "Failed to allocate memory for Rx adapter\n",
 	config.num_workers = rte_lcore_count() -

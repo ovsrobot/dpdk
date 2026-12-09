@@ -276,7 +276,7 @@ lpm_event_loop_single(struct l3fwd_event_resources *evt_rsrc,
 	RTE_LOG(INFO, L3FWD, "entering %s on lcore %u\n", __func__, lcore_id);
 	while (!force_quit) {
 		deq = rte_event_dequeue_burst(event_d_id, event_p_id, &ev, 1,
-					      0);
+			com->dequeue_timeout_ticks);
 		if (!deq)
 			continue;
 
@@ -332,7 +332,7 @@ lpm_event_loop_burst(struct l3fwd_event_resources *evt_rsrc,
 	while (!force_quit) {
 		/* Read events from RX queues */
 		nb_deq = rte_event_dequeue_burst(event_d_id, event_p_id,
-				events, deq_len, 0);
+				events, deq_len, com->dequeue_timeout_ticks);
 		if (nb_deq == 0) {
 			rte_pause();
 			continue;
@@ -467,7 +467,7 @@ lpm_event_loop_vector(struct l3fwd_event_resources *evt_rsrc,
 	while (!force_quit) {
 		/* Read events from RX queues */
 		nb_deq = rte_event_dequeue_burst(event_d_id, event_p_id, events,
-						 deq_len, 0);
+			deq_len, com->dequeue_timeout_ticks);
 		if (nb_deq == 0) {
 			rte_pause();
 			continue;

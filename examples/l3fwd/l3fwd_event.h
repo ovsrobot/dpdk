@@ -30,6 +30,7 @@ struct l3fwd_event_resources {
 	uint8_t vector_enabled;
 	uint16_t eth_rx_queues;
 	uint16_t vector_size;
+	uint32_t dequeue_timeout_ns;
 	uint64_t vector_tmo_ns;
 };
 

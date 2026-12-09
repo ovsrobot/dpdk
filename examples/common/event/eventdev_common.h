@@ -47,6 +47,7 @@ struct eventdev_common {
 	struct event_ports evp;
 	struct event_rx_adptr rx_adptr;
 	struct event_tx_adptr tx_adptr;
+	uint64_t dequeue_timeout_ticks; /**< PMD-specific worker timeout. */
 	uint8_t event_d_id;
 	uint8_t tx_mode_q;
 	uint8_t deq_depth; /**< Actual configured worker-port dequeue depth. */
@@ -74,6 +75,7 @@ struct eventdev_common_config {
 	struct eventdev_common_vector vector;
 	const char *adapter_alloc_error;
 	uint32_t port_mask;
+	uint32_t dequeue_timeout_ns; /**< Zero retains the device default. */
 	uint16_t num_workers;
 	uint8_t sched_type;
 };
@@ -87,6 +89,9 @@ struct eventdev_common_config {
  */
 int eventdev_common_capability_setup(struct eventdev_common *rsrc,
 	uint16_t *failed_port);
+
+/** Parse decimal integer seconds into nanoseconds; callers report invalid input. */
+int eventdev_common_parse_dequeue_timeout(const char *arg, uint32_t *timeout_ns);
 
 static inline int
 eventdev_common_get_free_event_port(struct event_ports *evp)
