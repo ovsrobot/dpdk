@@ -731,6 +731,13 @@ rte_eth_dev_get_name_by_port(uint16_t port_id, char *name, size_t size)
 	}
 
 	rte_spinlock_lock(rte_mcfg_ethdev_get_lock());
+
+	/* Re-check under the lock: a concurrent close may have just invalidated the port. */
+	if (!rte_eth_dev_is_valid_port(port_id)) {
+		rte_spinlock_unlock(rte_mcfg_ethdev_get_lock());
+		return -ENODEV;
+	}
+
 	/*
 	 * Use the shared data name rather than rte_eth_devices[].data->name
 	 * because vdev drivers may overwrite the per-process data pointer.
