@@ -20,6 +20,7 @@
 #endif
 
 #include <ethdev_driver.h>
+#include <rte_eal.h>
 #include <rte_ether.h>
 #include <rte_interrupts.h>
 #include <rte_mempool.h>
@@ -74,7 +75,7 @@ enum mlx4_mp_req_type {
 	MLX4_MP_REQ_STOP_RXTX,
 };
 
-/* Parameters for IPC. */
+/* IPC parameters carried in rte_mp_msg.param. */
 struct mlx4_mp_param {
 	enum mlx4_mp_req_type type;
 	int port_id;
@@ -83,6 +84,9 @@ struct mlx4_mp_param {
 		uintptr_t addr; /* MLX4_MP_REQ_CREATE_MR */
 	} args;
 };
+
+static_assert(sizeof(struct mlx4_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"mlx4 parameters are bigger than the IPC parameter buffer");
 
 /** Request timeout for IPC. */
 #define MLX4_MP_REQ_TIMEOUT_SEC 5

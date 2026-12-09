@@ -60,14 +60,18 @@ enum mp_type {
 	MP_IGN, /* Response telling requester to ignore this response */
 };
 
-/* Message sent from primary EAL to secondary EAL */
+/* Name of IPC message sent from primary to secondary EAL. */
 #define EAL_MP "mp_eal"
+/* Parameter of IPC message carried in rte_mp_msg.param. */
 struct eal_mp_req {
 	enum {
 		MP_REQ_NOP = 0,
 		MP_REQ_QUIT,
 	} type;
 };
+
+static_assert(sizeof(struct eal_mp_req) <= RTE_MP_MAX_PARAM_LEN,
+	"EAL request is bigger than the IPC parameter buffer");
 
 struct mp_msg_internal {
 	int type;

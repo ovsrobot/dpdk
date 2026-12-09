@@ -7,6 +7,7 @@
 
 #include <ethdev_driver.h>
 #include <rte_byteorder.h>
+#include <rte_eal.h>
 #include <rte_io.h>
 #include <rte_spinlock.h>
 
@@ -756,12 +757,15 @@ enum hns3_mp_req_type {
 	HNS3_MP_REQ_MAX
 };
 
-/* Parameters for IPC. */
+/* IPC parameters carried in rte_mp_msg.param. */
 struct hns3_mp_param {
 	enum hns3_mp_req_type type;
 	int port_id;
 	int result;
 };
+
+static_assert(sizeof(struct hns3_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"hns3 parameters are bigger than the IPC parameter buffer");
 
 /* Request timeout for IPC. */
 #define HNS3_MP_REQ_TIMEOUT_SEC 5

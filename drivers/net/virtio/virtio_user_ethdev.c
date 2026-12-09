@@ -43,9 +43,13 @@
  */
 #define VIRTIO_USER_MP_TIMEOUT_SEC 5
 
+/* IPC parameters carried in rte_mp_msg.param. */
 struct virtio_user_mp_param {
 	char port_name[RTE_DEV_NAME_MAX_LEN];
 };
+
+static_assert(sizeof(struct virtio_user_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"Virtio-user message is bigger than the IPC parameter buffer");
 
 /*
  * Per-process private data, referenced by eth_dev->process_private which (unlike

@@ -131,7 +131,7 @@ tap_trigger_cb(int sig __rte_unused)
 	tap_trigger = (tap_trigger + 1) | 0x80000000;
 }
 
-/* Message header to synchronize queues via IPC */
+/* IPC message header carried in rte_mp_msg.param to synchronize queues. */
 struct ipc_queues {
 	char port_name[RTE_DEV_NAME_MAX_LEN];
 	int q_count;
@@ -140,6 +140,9 @@ struct ipc_queues {
 	 * of the Unix message to be translated by the kernel.
 	 */
 };
+
+static_assert(sizeof(struct ipc_queues) <= RTE_MP_MAX_PARAM_LEN,
+	"TAP queue parameters are bigger than the IPC parameter buffer");
 
 static int tap_intr_handle_set(struct rte_eth_dev *dev, int set);
 

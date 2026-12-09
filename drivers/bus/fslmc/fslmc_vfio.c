@@ -76,6 +76,7 @@ static int fslmc_mem_map_num;
 #define FSLMC_VFIO_SOCKET_NO_FD 0x1
 #define FSLMC_VFIO_SOCKET_ERR 0xFF
 
+/* VFIO IPC parameters carried in rte_mp_msg.param. */
 struct fslmc_vfio_mp_param {
 	int req;
 	int result;
@@ -85,6 +86,10 @@ struct fslmc_vfio_mp_param {
 	};
 };
 
+static_assert(sizeof(struct fslmc_vfio_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"fslmc VFIO parameters are bigger than the IPC parameter buffer");
+
+/* Memory IPC parameters carried in rte_mp_msg.param. */
 struct fslmc_mem_param {
 	struct fslmc_vfio_mp_param mp_param;
 	struct fslmc_dmaseg_list memsegs;
@@ -92,6 +97,9 @@ struct fslmc_mem_param {
 	uint64_t mem_va2iova;
 	int mem_map_num;
 };
+
+static_assert(sizeof(struct fslmc_mem_param) <= RTE_MP_MAX_PARAM_LEN,
+	"fslmc memory parameters are bigger than the IPC parameter buffer");
 
 enum {
 	FSLMC_VFIO_SOCKET_REQ_CONTAINER = 0x100,

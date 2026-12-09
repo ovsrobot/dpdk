@@ -113,13 +113,16 @@ RTE_LOG_REGISTER_DEFAULT(af_xdp_logtype, NOTICE);
 
 static int afxdp_dev_count;
 
-/* Message header to synchronize fds via IPC */
+/* IPC message header carried in rte_mp_msg.param to synchronize fds. */
 struct ipc_hdr {
 	char port_name[RTE_DEV_NAME_MAX_LEN];
 	/* The file descriptors are in the dedicated part
 	 * of the Unix message to be translated by the kernel.
 	 */
 };
+
+static_assert(sizeof(struct ipc_hdr) <= RTE_MP_MAX_PARAM_LEN,
+	"AF_XDP parameters are bigger than the IPC parameter buffer");
 
 struct xsk_umem_info {
 	struct xsk_umem *umem;

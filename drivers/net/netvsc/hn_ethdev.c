@@ -67,11 +67,15 @@ static struct netvsc_local_data {
 #define NETVSC_MP_NAME "net_netvsc_mp"
 #define NETVSC_MP_REQ_TIMEOUT_SEC 5
 
+/* IPC parameters carried in rte_mp_msg.param. */
 struct netvsc_mp_param {
 	enum netvsc_mp_req_type type;
 	int vf_port;
 	int result;
 };
+
+static_assert(sizeof(struct netvsc_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"netvsc parameters are bigger than the IPC parameter buffer");
 
 #define HN_TX_OFFLOAD_CAPS (RTE_ETH_TX_OFFLOAD_IPV4_CKSUM | \
 			    RTE_ETH_TX_OFFLOAD_TCP_CKSUM  | \

@@ -47,7 +47,7 @@ struct mlx5_mp_arg_mr_manage {
 	};
 };
 
-/* Parameters for IPC. */
+/* IPC parameters carried in rte_mp_msg.param. */
 struct mlx5_mp_param {
 	enum mlx5_mp_req_type type;
 	int port_id;
@@ -61,6 +61,9 @@ struct mlx5_mp_param {
 		/* MLX5_MP_REQ_QUEUE_RX/TX_START/STOP */
 	} args;
 };
+
+static_assert(sizeof(struct mlx5_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"mlx5 parameters are bigger than the IPC parameter buffer");
 
 /*  Identifier of a MP process */
 struct mlx5_mp_id {

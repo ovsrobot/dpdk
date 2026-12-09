@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include <rte_common.h>
+#include <rte_eal.h>
 #include <rte_random.h>
 
 /* forward declarations */
@@ -46,6 +47,7 @@ struct malloc_req_free {
 	size_t len;
 };
 
+/* IPC parameters carried in rte_mp_msg.param. */
 struct malloc_mp_req {
 	enum malloc_req_type t;
 	union {
@@ -55,6 +57,9 @@ struct malloc_mp_req {
 	uint64_t id; /**< not to be populated by caller */
 	enum malloc_req_result result;
 };
+
+static_assert(sizeof(struct malloc_mp_req) <= RTE_MP_MAX_PARAM_LEN,
+	"Memory allocation request is bigger than the IPC parameter buffer");
 
 int
 register_mp_requests(void);

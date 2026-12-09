@@ -390,6 +390,7 @@ unlock:
 	return ret;
 }
 
+/* IPC parameters carried in rte_mp_msg.param. */
 struct vdev_param {
 #define VDEV_SCAN_REQ	1
 #define VDEV_SCAN_ONE	2
@@ -398,6 +399,9 @@ struct vdev_param {
 	int num;
 	char name[RTE_DEV_NAME_MAX_LEN];
 };
+
+static_assert(sizeof(struct vdev_param) <= RTE_MP_MAX_PARAM_LEN,
+	"vdev parameters are bigger than the IPC parameter buffer");
 
 /**
  * This function works as the action for both primary and secondary process

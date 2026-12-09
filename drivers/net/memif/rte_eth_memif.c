@@ -81,12 +81,15 @@ memif_version(void)
 	return ("memif-" RTE_STR(MEMIF_VERSION_MAJOR) "." RTE_STR(MEMIF_VERSION_MINOR));
 }
 
-/* Message header to synchronize regions */
+/* IPC message header carried in rte_mp_msg.param to synchronize regions. */
 struct mp_region_msg {
 	char port_name[RTE_DEV_NAME_MAX_LEN];
 	memif_region_index_t idx;
 	memif_region_size_t size;
 };
+
+static_assert(sizeof(struct mp_region_msg) <= RTE_MP_MAX_PARAM_LEN,
+	"memif region parameters are bigger than the IPC parameter buffer");
 
 static int
 memif_mp_send_region(const struct rte_mp_msg *msg, const void *peer)

@@ -381,7 +381,10 @@ enum ena_mp_req {
 	ENA_MP_SRD_STATS_GET,
 };
 
-/** Proxy message body. Shared between requests and responses. */
+/**
+ * Proxy IPC message body carried in rte_mp_msg.param.
+ * Shared between requests and responses.
+ */
 struct ena_mp_body {
 	/* Message type */
 	enum ena_mp_req type;
@@ -394,6 +397,9 @@ struct ena_mp_body {
 		int mtu; /* For ENA_MP_MTU_SET */
 	} args;
 };
+
+static_assert(sizeof(struct ena_mp_body) <= RTE_MP_MAX_PARAM_LEN,
+	"ENA parameters are bigger than the IPC parameter buffer");
 
 /**
  * Initialize IPC message.

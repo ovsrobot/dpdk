@@ -57,6 +57,7 @@ enum pdump_version {
 	V2 = 2,
 };
 
+/* Packet capture IPC request carried in rte_mp_msg.param. */
 struct pdump_request {
 	uint16_t ver;
 	uint16_t op;
@@ -70,11 +71,18 @@ struct pdump_request {
 	uint32_t snaplen;
 };
 
+static_assert(sizeof(struct pdump_request) <= RTE_MP_MAX_PARAM_LEN,
+	"Packet capture request is bigger than the IPC parameter buffer");
+
+/* Packet capture IPC response carried in rte_mp_msg.param. */
 struct pdump_response {
 	uint16_t ver;
 	uint16_t res_op;
 	int32_t err_value;
 };
+
+static_assert(sizeof(struct pdump_response) <= RTE_MP_MAX_PARAM_LEN,
+	"Packet capture response is bigger than the IPC parameter buffer");
 
 struct pdump_bundle {
 	struct rte_mp_msg msg;

@@ -7,6 +7,8 @@
 
 #include <pthread.h>
 
+#include <rte_eal.h>
+
 #define	PCI_VENDOR_ID_MICROSOFT		0x1414
 #define PCI_DEVICE_ID_MICROSOFT_MANA_PF	0x00b9
 #define PCI_DEVICE_ID_MICROSOFT_MANA	0x00ba
@@ -601,7 +603,7 @@ enum mana_mp_req_type {
 	MANA_MP_REQ_RESET_EXIT,
 };
 
-/* Pameters for IPC. */
+/* IPC parameters carried in rte_mp_msg.param. */
 struct mana_mp_param {
 	enum mana_mp_req_type type;
 	int port_id;
@@ -611,6 +613,9 @@ struct mana_mp_param {
 	uintptr_t addr;
 	uint64_t len;
 };
+
+static_assert(sizeof(struct mana_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"MANA parameters are bigger than the IPC parameter buffer");
 
 #define MANA_MP_NAME	"net_mana_mp"
 int mana_mp_init_primary(void);

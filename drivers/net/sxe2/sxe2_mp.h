@@ -30,11 +30,15 @@ enum sxe2_mp_req_type {
 	SXE2_MP_REQ_RESET_STATS,
 };
 
+/* IPC parameters carried in rte_mp_msg.param. */
 struct sxe2_mp_param {
 	enum sxe2_mp_req_type type;
 	uint32_t port_id;
 	int result;
 };
+
+static_assert(sizeof(struct sxe2_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"sxe2 parameters are bigger than the IPC parameter buffer");
 
 union sxe2_mp_shared_payload {
 	struct {

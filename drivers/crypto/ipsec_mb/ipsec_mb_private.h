@@ -13,6 +13,7 @@
 #include <cryptodev_pmd.h>
 #include <bus_vdev_driver.h>
 
+#include <rte_eal.h>
 #include <rte_security.h>
 #include <rte_security_driver.h>
 
@@ -156,7 +157,7 @@ enum ipsec_mb_mp_req_type {
 	RTE_IPSEC_MB_MP_REQ_QP_FREE /**< Queue pair free request */
 };
 
-/** Parameters for IPC. */
+/** IPC parameters carried in rte_mp_msg.param. */
 struct ipsec_mb_mp_param {
 	enum ipsec_mb_mp_req_type type; /**< IPC request type */
 	int dev_id;
@@ -174,6 +175,9 @@ struct ipsec_mb_mp_param {
 	int result;
 	/**< The request result for response message */
 };
+
+static_assert(sizeof(struct ipsec_mb_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"IPsec MB parameters are bigger than the IPC parameter buffer");
 
 int
 ipsec_mb_ipc_request(const struct rte_mp_msg *mp_msg, const void *peer);

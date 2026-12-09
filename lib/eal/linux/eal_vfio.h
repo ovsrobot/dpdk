@@ -6,6 +6,7 @@
 #define EAL_VFIO_H_
 
 #include <rte_common.h>
+#include <rte_eal.h>
 #include <rte_spinlock.h>
 
 #include <stdint.h>
@@ -183,6 +184,7 @@ int vfio_cdev_setup_device(struct vfio_container *cfg, struct vfio_device *dev);
 #define VFIO_SOCKET_NO_FD 0x1
 #define VFIO_SOCKET_ERR 0xFF
 
+/* IPC parameters carried in rte_mp_msg.param. */
 struct vfio_mp_param {
 	int req;
 	int result;
@@ -195,5 +197,8 @@ struct vfio_mp_param {
 		enum dev_vfio_iova_mode iova_mode;
 	};
 };
+
+static_assert(sizeof(struct vfio_mp_param) <= RTE_MP_MAX_PARAM_LEN,
+	"VFIO parameters are bigger than the IPC parameter buffer");
 
 #endif /* EAL_VFIO_H_ */

@@ -21,11 +21,15 @@ enum eal_dev_req_type {
 	EAL_DEV_REQ_TYPE_DETACH_ROLLBACK,
 };
 
+/* Hotplug IPC request carried in rte_mp_msg.param. */
 struct eal_dev_mp_req {
 	enum eal_dev_req_type t;
 	int result;
 	char devargs[];
 };
+
+static_assert(sizeof(struct eal_dev_mp_req) < RTE_MP_MAX_PARAM_LEN,
+	"Devargs message is bigger than the IPC parameter buffer");
 
 #define EAL_DEV_MP_DEV_ARGS_MAX_LEN \
 	(RTE_MP_MAX_PARAM_LEN - sizeof(struct eal_dev_mp_req))
