@@ -84,6 +84,11 @@ API Changes
    Also, make sure to start the actual text at the margin.
    =======================================================
 
+* hash: When RCU is configured with a ``free_key_data_func`` callback,
+  overwriting the data of an existing key with ``rte_hash_add_key_data()``
+  moves the key to a new position instead of waiting for readers.
+  It may fail with ``-ENOSPC`` if no free position is available.
+
 
 ABI Changes
 -----------
