@@ -1972,6 +1972,8 @@ rte_hash_rcu_qsbr_add(struct rte_hash *h, struct rte_hash_rcu_config *cfg)
 	hash_rcu_cfg->free_key_data_func = cfg->free_key_data_func;
 	hash_rcu_cfg->key_data_ptr = cfg->key_data_ptr;
 
+	/* Deleted key indexes and ext buckets are freed by RCU only. */
+	h->no_free_on_del = 1;
 	h->hash_rcu_cfg = hash_rcu_cfg;
 
 	return 0;

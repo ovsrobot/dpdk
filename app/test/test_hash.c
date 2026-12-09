@@ -2940,6 +2940,89 @@ end:
 	return ret;
 }
 
+/* Matches RTE_HASH_BUCKET_ENTRIES in rte_cuckoo_hash.h. */
+#define HASH_BUCKET_ENTRIES 8
+
+static uint32_t
+test_hash_same_hash(const void *key __rte_unused, uint32_t len __rte_unused,
+	uint32_t init_val __rte_unused)
+{
+	return 0;
+}
+
+/*
+ * Without lock free concurrency, delete must not free the key index and the
+ * empty extendable bucket both immediately and on RCU reclaim.
+ */
+static int
+test_hash_rcu_qsbr_del_free_once(void)
+{
+	struct rte_hash_rcu_config rcu = {
+		.mode = RTE_HASH_QSBR_MODE_DQ,
+	};
+	struct rte_hash_parameters params = {
+		.name = "test_del_free_once",
+		.entries = 64,
+		.key_len = sizeof(uint32_t),
+		.hash_func = test_hash_same_hash,
+		.socket_id = SOCKET_ID_ANY,
+		.extra_flag = RTE_HASH_EXTRA_FLAGS_EXT_TABLE,
+	};
+	int32_t pos[64];
+	struct rte_hash *hash;
+	uint32_t key, n, i;
+	int ret = -1;
+
+	hash = rte_hash_create(&params);
+	if (hash == NULL)
+		goto end;
+	rcu.v = rte_zmalloc(NULL, rte_rcu_qsbr_get_memsize(RTE_MAX_LCORE), RTE_CACHE_LINE_SIZE);
+	if (rcu.v == NULL || rte_rcu_qsbr_init(rcu.v, RTE_MAX_LCORE) != 0)
+		goto end;
+	if (rte_hash_rcu_qsbr_add(hash, &rcu) != 0)
+		goto end;
+
+	/* All keys go in the same bucket, then in ext buckets. The last key
+	 * is alone in the second ext bucket.
+	 */
+	for (key = 0; key < 2 * HASH_BUCKET_ENTRIES + 1; key++) {
+		if (rte_hash_add_key(hash, &key) < 0)
+			goto end;
+	}
+	key--;
+	if (rte_hash_del_key(hash, &key) < 0 ||
+			rte_hash_rcu_qsbr_dq_reclaim(hash, NULL, NULL, NULL) != 0)
+		goto end;
+
+	/* Fill the table: every key needs a distinct index. */
+	for (n = 0, key = 100; n < RTE_DIM(pos); n++, key++) {
+		pos[n] = rte_hash_add_key(hash, &key);
+		if (pos[n] == -ENOSPC)
+			break;
+		if (pos[n] < 0) {
+			printf("add %u failed: %d\n", n, pos[n]);
+			goto end;
+		}
+		for (i = 0; i < n; i++) {
+			if (pos[i] == pos[n]) {
+				printf("keys %u and %u share index %d\n", i, n, pos[n]);
+				goto end;
+			}
+		}
+	}
+	if (rte_hash_count(hash) != (int32_t)params.entries) {
+		printf("count %d, expected %u\n", rte_hash_count(hash), params.entries);
+		goto end;
+	}
+
+	ret = 0;
+end:
+	rte_hash_free(hash);
+	rte_free(rcu.v);
+
+	return ret;
+}
+
 /*
  * Wrapper functions for tests that take parameters.
  */
@@ -3040,6 +3123,7 @@ static struct unit_test_suite hash_test_suite = {
 		TEST_CASE(test_hash_rcu_qsbr_replace_auto_free),
 		TEST_CASE(test_hash_rcu_qsbr_replace_no_block),
 		TEST_CASE(test_hash_rcu_qsbr_sync_no_lock),
+		TEST_CASE(test_hash_rcu_qsbr_del_free_once),
 		TEST_CASES_END()
 	}
 };
