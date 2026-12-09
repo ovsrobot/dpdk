@@ -657,6 +657,8 @@ Once submitted, your patches appear on the mailing list and in Patchwork.
 Experienced committers may send patches directly with ``git send-email`` without the ``git format-patch`` step.
 The options ``--annotate`` and ``confirm = always`` are recommended for checking patches before sending.
 
+An alternative is to use the ``b4`` tool see :ref:`contrib_b4`.
+
 
 Backporting patches for Stable Releases
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -670,6 +672,119 @@ Given that multiple stable releases are maintained simultaneously,
 specify exactly which branch(es) the patch is for
 using ``git send-email --subject-prefix='PATCH 16.11' ...``
 and also optionally in the cover letter or in the annotation.
+
+
+.. _contrib_b4:
+
+Sending Patches with b4
+~~~~~~~~~~~~~~~~~~~~~~~
+
+The `b4 <https://b4.docs.kernel.org/>`_ tool can replace
+``git format-patch`` and ``git send-email``.
+It keeps the cover letter, the recipients and the revision number of a series
+with its branch,
+and it retrieves the tags given on the mailing list.
+The archive it queries by default, ``lore.kernel.org``, includes ``dev@dpdk.org``.
+
+b4 sends the emails through the SMTP server of the ``[sendemail]`` configuration
+described above.
+Its web submission endpoint is reserved for the projects hosted on kernel.org.
+
+Configure b4 once in the DPDK repository::
+
+   git config b4.send-auto-to-cmd devtools/get-maintainer.sh
+   git config b4.send-series-cc dev@dpdk.org
+   git config b4.prep-cover-strategy branch-description
+   git config b4.send-same-thread yes
+
+``send-auto-to-cmd``
+   Command giving the ``To:`` addresses.
+   b4 runs it from the top of the tree for each patch, passed on the standard input.
+   The script ``get-maintainer.sh`` requires the variable ``DPDK_GETMAINTAINER_PATH``:
+   the path of the script ``get_maintainer.pl`` of the Linux kernel sources.
+   Set it in the same files as ``DPDK_CHECKPATCH_PATH``, see `Checking the Patches`_.
+
+``send-series-cc``
+   Address added in ``Cc:`` of every email.
+
+``prep-cover-strategy``
+   Where b4 keeps the cover letter.
+   By default, it is an empty commit at the start of the branch,
+   which ``checkpatches.sh`` and ``check-git-log.sh`` report as an invalid patch
+   when checking the commits of the branch.
+   With ``branch-description``, it is in the git configuration of the branch,
+   which then has only the commits to send.
+
+``send-same-thread``
+   Send a new version in the thread of the previous one,
+   as described above with ``--in-reply-to``.
+
+Track a branch having the commits to send on top of ``main``, or create a new one::
+
+   # Track the current branch as a series based on main.
+   b4 prep --enroll main
+
+   # Or create the branch b4/my-series from main.
+   b4 prep --new my-series --fork-point main
+
+Then prepare the series::
+
+   # Add the maintainers in To: and the mailing list in Cc:.
+   b4 prep --auto-to-cc
+
+   # Write the cover letter, and adjust the To: and Cc: lines stored with it.
+   b4 prep --edit-cover
+
+A single patch is sent without a cover letter:
+b4 inserts the text of the cover letter in the patch, after the ``---`` separator.
+
+Check the commits as described in `Checking the Patches`_,
+then check the emails before sending them to the mailing list::
+
+   # Print the emails.
+   b4 send --dry-run
+
+   # Write the emails in a directory.
+   b4 send -o ~/patch/
+
+   # Send the emails to yourself only.
+   b4 send --reflect
+
+Send the series::
+
+   b4 send
+
+b4 shows the recipients and the subjects, then waits for a confirmation.
+It adds in ``Cc:`` the addresses found in the tags of the commits,
+such as ``Cc: stable@dpdk.org``.
+By default, it signs the emails, which requires a patatt or PGP key:
+without such a key, use the option ``--no-sign``,
+or set ``b4.send-no-patatt-sign`` to ``yes``.
+
+Once the series is sent, b4 tags it (``sent/<change-id>-v1``),
+increments the revision number of the branch,
+and adds a changelog template with a link to the sent series in the cover letter.
+
+For a new version, rework the commits in the same branch, then::
+
+   # Add in the commits the tags received on the mailing list.
+   b4 trailers --update
+
+   # Compare with the version sent before.
+   b4 prep --compare-to v1
+
+   # Describe the changes in the changelog of the cover letter.
+   b4 prep --edit-cover
+
+   b4 send
+
+b4 generates the subject prefix, like ``[PATCH v2]``, from the revision number.
+
+b4 can also retrieve a series from the archive, with the tags received on the mailing list,
+given the Message ID of one of its emails::
+
+   # Create a mailbox file to apply with git am.
+   b4 am 1234-foo@bar.com
 
 
 The Review Process
