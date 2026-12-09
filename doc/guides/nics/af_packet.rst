@@ -27,6 +27,8 @@ Some of these, in turn, will be used to configure the PACKET_MMAP settings.
     Possible choices: hash, lb, cpu, rollover, rnd, qm (optional, default hash);
 *   ``ignore_outgoing`` - ``rte_eth_rx_burst()`` returns only incoming packets
     (optional, disabled by default);
+*   ``vnet_hdr`` - set PACKET_VNET_HDR option in AF_PACKET, which passes offload
+    metadata with each packet (optional, enabled by default);
 *   ``blocksz`` - PACKET_MMAP block size (optional, default page size; Note:
     multiple of page size, less than 2GB);
 *   ``framesz`` - PACKET_MMAP frame size (optional, default 2048B; Note: multiple
@@ -52,6 +54,10 @@ This option requires Linux 4.20; on older kernels the PMD does the filtering.
 For multi-queue ports ``PACKET_FANOUT_FLAG_IGNORE_OUTGOING`` is set
 to achieve the same but this only works from Linux 6.2.
 For earlier Linux versions, the PMD does the filtering for multi-queue ports.
+
+When ``vnet_hdr`` is set, a 10B ``struct virtio_net_hdr`` precedes the packet
+in each Rx and Tx "frame", so the largest packet is 10B smaller.
+It enables the Tx checksum offloads, which the PMD passes to the kernel.
 
 Because this implementation is based on PACKET_MMAP, and PACKET_MMAP has its
 own pre-requisites, it should be noted that the inner workings of PACKET_MMAP
@@ -93,5 +99,11 @@ Features and Limitations
 *  The PMD will re-insert the VLAN tag transparently to the packet if the kernel
    strips it, as long as the ``RTE_ETH_RX_OFFLOAD_VLAN_STRIP`` is not enabled by the
    application.
+*  With ``vnet_hdr`` set, the PMD supports ``RTE_ETH_TX_OFFLOAD_IPV4_CKSUM``,
+   ``RTE_ETH_TX_OFFLOAD_UDP_CKSUM`` and ``RTE_ETH_TX_OFFLOAD_TCP_CKSUM``.
+   The PMD computes the IPv4 header checksum and the kernel completes the L4
+   checksum, in the NIC when it supports it. Tunnel offloads are not supported;
+   packets that request checksums with tunnel offload flags are dropped.
+   An IPv6 Routing header is not supported.
 *  The PMD will add the kernel packet timestamp with nanoseconds resolution and
    UNIX origo, i.e. time since 1-JAN-1970 UTC, if ``RTE_ETH_RX_OFFLOAD_TIMESTAMP`` is enabled.
