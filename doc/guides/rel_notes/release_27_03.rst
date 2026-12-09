@@ -60,6 +60,13 @@ New Features
   Added the ``hisi_uncore`` driver for managing uncore frequency on
   Hisilicon platforms via the Linux devfreq sysfs interface.
 
+* **Added uncore frequency telemetry.**
+
+  Added ``/power/uncore/topology``, ``/power/uncore/curr_freq`` and
+  ``/power/uncore/avail_freqs`` telemetry commands to query the uncore
+  topology (number of packages and dies), the current frequency index
+  and the available frequencies of a given uncore package and die.
+
 Removed Items
 -------------
 
