@@ -118,15 +118,15 @@ request_sync(void)
 }
 
 int
-eal_dev_hotplug_request_to_primary(struct eal_dev_mp_req *req)
+eal_dev_hotplug_request_to_primary(struct rte_mp_msg *mp_req)
 {
-	RTE_SET_USED(req);
+	RTE_SET_USED(mp_req);
 	return 0;
 }
 
 int
-eal_dev_hotplug_request_to_secondary(struct eal_dev_mp_req *req)
+eal_dev_hotplug_request_to_secondary(struct rte_mp_msg *mp_req)
 {
-	RTE_SET_USED(req);
+	RTE_SET_USED(mp_req);
 	return 0;
 }

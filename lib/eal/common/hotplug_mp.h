@@ -5,6 +5,7 @@
 #ifndef _HOTPLUG_MP_H_
 #define _HOTPLUG_MP_H_
 
+#include "rte_eal.h"
 #include "rte_dev.h"
 
 #define EAL_DEV_MP_ACTION_REQUEST      "eal_dev_mp_request"
@@ -47,14 +48,14 @@ eal_mp_dev_hotplug_cleanup(void);
  * request to primary process, this is invoked when an attach
  * or detach request is issued from primary process.
  */
-int eal_dev_hotplug_request_to_primary(struct eal_dev_mp_req *req);
+int eal_dev_hotplug_request_to_primary(struct rte_mp_msg *mp_req);
 
 /**
  * this is a synchronous wrapper for primary process send
  * request to secondary process, this is invoked when an attach
  * or detach request issued from secondary process.
  */
-int eal_dev_hotplug_request_to_secondary(struct eal_dev_mp_req *req);
+int eal_dev_hotplug_request_to_secondary(struct rte_mp_msg *mp_req);
 
 
 #endif /* _HOTPLUG_MP_H_ */

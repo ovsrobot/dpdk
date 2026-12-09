@@ -268,7 +268,8 @@ int
 rte_dev_probe(const char *devargs)
 {
 	bool do_mp = !eal_mp_is_disabled();
-	struct eal_dev_mp_req req;
+	struct rte_mp_msg mp_req;
+	struct eal_dev_mp_req *mp_req_param = (struct eal_dev_mp_req *)mp_req.param;
 	struct rte_device *dev;
 	int ret;
 
@@ -281,25 +282,25 @@ rte_dev_probe(const char *devargs)
 		return -E2BIG;
 	}
 
-	memset(&req, 0, sizeof(req));
-	req.t = EAL_DEV_REQ_TYPE_ATTACH;
-	strlcpy(req.devargs, devargs, EAL_DEV_MP_DEV_ARGS_MAX_LEN);
+	memset(&mp_req, 0, sizeof(mp_req));
+	mp_req_param->t = EAL_DEV_REQ_TYPE_ATTACH;
+	strlcpy(mp_req_param->devargs, devargs, EAL_DEV_MP_DEV_ARGS_MAX_LEN);
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
 		/**
 		 * If in secondary process, just send IPC request to
 		 * primary process.
 		 */
-		ret = eal_dev_hotplug_request_to_primary(&req);
+		ret = eal_dev_hotplug_request_to_primary(&mp_req);
 		if (ret != 0) {
 			EAL_LOG(ERR,
 				"Failed to send hotplug request to primary");
 			return -ENOMSG;
 		}
-		if (req.result != 0)
+		if (mp_req_param->result != 0)
 			EAL_LOG(ERR,
 				"Failed to hotplug add device");
-		return req.result;
+		return mp_req_param->result;
 	}
 
 	/* attach a shared device from primary start from here: */
@@ -326,7 +327,7 @@ skip_mp_req:
 		goto skip_mp_notify;
 
 	/* primary send attach sync request to secondary. */
-	ret = eal_dev_hotplug_request_to_secondary(&req);
+	ret = eal_dev_hotplug_request_to_secondary(&mp_req);
 
 	/* if any communication error, we need to rollback. */
 	if (ret != 0) {
@@ -340,10 +341,10 @@ skip_mp_req:
 	 * if any secondary failed to attach, we need to consider if rollback
 	 * is necessary.
 	 */
-	if (req.result != 0) {
+	if (mp_req_param->result != 0) {
 		EAL_LOG(ERR,
 			"Failed to attach device on secondary process");
-		ret = req.result;
+		ret = mp_req_param->result;
 
 		/* for -EEXIST, we don't need to rollback. */
 		if (ret == -EEXIST)
@@ -356,10 +357,10 @@ skip_mp_notify:
 
 rollback:
 	if (do_mp) {
-		req.t = EAL_DEV_REQ_TYPE_ATTACH_ROLLBACK;
+		mp_req_param->t = EAL_DEV_REQ_TYPE_ATTACH_ROLLBACK;
 
 		/* primary send rollback request to secondary. */
-		if (eal_dev_hotplug_request_to_secondary(&req) != 0)
+		if (eal_dev_hotplug_request_to_secondary(&mp_req) != 0)
 			EAL_LOG(WARNING,
 				"Failed to rollback device attach on secondary."
 				"Devices in secondary may not sync with primary");
@@ -425,7 +426,8 @@ int
 rte_dev_remove(struct rte_device *dev)
 {
 	bool do_mp = !eal_mp_is_disabled();
-	struct eal_dev_mp_req req;
+	struct rte_mp_msg mp_req;
+	struct eal_dev_mp_req *mp_req_param = (struct eal_dev_mp_req *)mp_req.param;
 	char *devargs;
 	int ret;
 
@@ -441,9 +443,9 @@ rte_dev_remove(struct rte_device *dev)
 	if (ret != 0)
 		return ret;
 
-	memset(&req, 0, sizeof(req));
-	req.t = EAL_DEV_REQ_TYPE_DETACH;
-	strlcpy(req.devargs, devargs, EAL_DEV_MP_DEV_ARGS_MAX_LEN);
+	memset(&mp_req, 0, sizeof(mp_req));
+	mp_req_param->t = EAL_DEV_REQ_TYPE_DETACH;
+	strlcpy(mp_req_param->devargs, devargs, EAL_DEV_MP_DEV_ARGS_MAX_LEN);
 	free(devargs);
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
@@ -451,22 +453,22 @@ rte_dev_remove(struct rte_device *dev)
 		 * If in secondary process, just send IPC request to
 		 * primary process.
 		 */
-		ret = eal_dev_hotplug_request_to_primary(&req);
+		ret = eal_dev_hotplug_request_to_primary(&mp_req);
 		if (ret != 0) {
 			EAL_LOG(ERR,
 				"Failed to send hotplug request to primary");
 			return -ENOMSG;
 		}
-		if (req.result != 0)
+		if (mp_req_param->result != 0)
 			EAL_LOG(ERR,
 				"Failed to hotplug remove device");
-		return req.result;
+		return mp_req_param->result;
 	}
 
 	/* detach a device from primary start from here: */
 
 	/* primary send detach sync request to secondary */
-	ret = eal_dev_hotplug_request_to_secondary(&req);
+	ret = eal_dev_hotplug_request_to_secondary(&mp_req);
 
 	/**
 	 * if communication error, we need to rollback, because it is possible
@@ -483,10 +485,10 @@ rte_dev_remove(struct rte_device *dev)
 	 * if any secondary failed to detach, we need to consider if rollback
 	 * is necessary.
 	 */
-	if (req.result != 0) {
+	if (mp_req_param->result != 0) {
 		EAL_LOG(ERR,
 			"Failed to detach device on secondary process");
-		ret = req.result;
+		ret = mp_req_param->result;
 		/**
 		 * if -ENOENT, we don't need to rollback, since devices is
 		 * already detached on secondary process.
@@ -513,10 +515,10 @@ skip_mp_req:
 
 rollback:
 	if (do_mp) {
-		req.t = EAL_DEV_REQ_TYPE_DETACH_ROLLBACK;
+		mp_req_param->t = EAL_DEV_REQ_TYPE_DETACH_ROLLBACK;
 
 		/* primary send rollback request to secondary. */
-		if (eal_dev_hotplug_request_to_secondary(&req) != 0)
+		if (eal_dev_hotplug_request_to_secondary(&mp_req) != 0)
 			EAL_LOG(WARNING,
 				"Failed to rollback device detach on secondary."
 				"Devices in secondary may not sync with primary");

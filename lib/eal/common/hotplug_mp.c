@@ -86,42 +86,38 @@ static void
 __handle_secondary_request(void *param)
 {
 	struct mp_reply_bundle *bundle = param;
-		const struct rte_mp_msg *msg = &bundle->msg;
-	const struct eal_dev_mp_req *req =
-		(const struct eal_dev_mp_req *)msg->param;
-	struct eal_dev_mp_req tmp_req;
+	struct rte_mp_msg *mp_req = &bundle->msg;
+	struct eal_dev_mp_req *mp_req_param = (struct eal_dev_mp_req *)mp_req->param;
 	struct rte_devargs da;
 	struct rte_device *dev;
 	struct rte_bus *bus;
 	int ret = 0;
 
-	tmp_req = *req;
-
 	memset(&da, 0, sizeof(da));
-	if (req->t == EAL_DEV_REQ_TYPE_ATTACH) {
-		ret = local_dev_probe(req->devargs, &dev);
+	if (mp_req_param->t == EAL_DEV_REQ_TYPE_ATTACH) {
+		ret = local_dev_probe(mp_req_param->devargs, &dev);
 		if (ret != 0 && ret != -EEXIST) {
 			EAL_LOG(ERR, "Failed to hotplug add device on primary");
 			goto finish;
 		}
-		ret = eal_dev_hotplug_request_to_secondary(&tmp_req);
+		ret = eal_dev_hotplug_request_to_secondary(mp_req);
 		if (ret != 0) {
 			EAL_LOG(ERR, "Failed to send hotplug request to secondary");
 			ret = -ENOMSG;
 			goto rollback;
 		}
-		if (tmp_req.result != 0) {
-			ret = tmp_req.result;
+		if (mp_req_param->result != 0) {
+			ret = mp_req_param->result;
 			EAL_LOG(ERR, "Failed to hotplug add device on secondary");
 			if (ret != -EEXIST)
 				goto rollback;
 		}
-	} else if (req->t == EAL_DEV_REQ_TYPE_DETACH) {
-		ret = rte_devargs_parse(&da, req->devargs);
+	} else if (mp_req_param->t == EAL_DEV_REQ_TYPE_DETACH) {
+		ret = rte_devargs_parse(&da, mp_req_param->devargs);
 		if (ret != 0)
 			goto finish;
 
-		ret = eal_dev_hotplug_request_to_secondary(&tmp_req);
+		ret = eal_dev_hotplug_request_to_secondary(mp_req);
 		if (ret != 0) {
 			EAL_LOG(ERR, "Failed to send hotplug request to secondary");
 			ret = -ENOMSG;
@@ -142,9 +138,9 @@ __handle_secondary_request(void *param)
 			goto finish;
 		}
 
-		if (tmp_req.result != 0) {
+		if (mp_req_param->result != 0) {
 			EAL_LOG(ERR, "Failed to hotplug remove device on secondary");
-			ret = tmp_req.result;
+			ret = mp_req_param->result;
 			if (ret != -ENOENT)
 				goto rollback;
 		}
@@ -162,17 +158,17 @@ __handle_secondary_request(void *param)
 	goto finish;
 
 rollback:
-	if (req->t == EAL_DEV_REQ_TYPE_ATTACH) {
-		tmp_req.t = EAL_DEV_REQ_TYPE_ATTACH_ROLLBACK;
-		eal_dev_hotplug_request_to_secondary(&tmp_req);
+	if (mp_req_param->t == EAL_DEV_REQ_TYPE_ATTACH) {
+		mp_req_param->t = EAL_DEV_REQ_TYPE_ATTACH_ROLLBACK;
+		eal_dev_hotplug_request_to_secondary(mp_req);
 		local_dev_remove(dev);
 	} else {
-		tmp_req.t = EAL_DEV_REQ_TYPE_DETACH_ROLLBACK;
-		eal_dev_hotplug_request_to_secondary(&tmp_req);
+		mp_req_param->t = EAL_DEV_REQ_TYPE_DETACH_ROLLBACK;
+		eal_dev_hotplug_request_to_secondary(mp_req);
 	}
 
 finish:
-	ret = send_response_to_secondary(&tmp_req, ret, bundle->peer);
+	ret = send_response_to_secondary(mp_req_param, ret, bundle->peer);
 	if (ret)
 		EAL_LOG(ERR, "failed to send response to secondary");
 
@@ -363,20 +359,18 @@ handle_primary_request(const struct rte_mp_msg *msg, const void *peer)
 	return 0;
 }
 
-int eal_dev_hotplug_request_to_primary(struct eal_dev_mp_req *req)
+int eal_dev_hotplug_request_to_primary(struct rte_mp_msg *mp_req)
 {
-	struct rte_mp_msg mp_req;
+	struct eal_dev_mp_req *mp_req_param = (struct eal_dev_mp_req *)mp_req->param;
 	struct rte_mp_reply mp_reply;
 	struct timespec ts = {.tv_sec = MP_TIMEOUT_S, .tv_nsec = 0};
 	struct eal_dev_mp_req *resp;
 	int ret;
 
-	memset(&mp_req, 0, sizeof(mp_req));
-	memcpy(mp_req.param, req, sizeof(*req));
-	mp_req.len_param = sizeof(*req);
-	strlcpy(mp_req.name, EAL_DEV_MP_ACTION_REQUEST, sizeof(mp_req.name));
+	mp_req->len_param = sizeof(*mp_req_param);
+	strlcpy(mp_req->name, EAL_DEV_MP_ACTION_REQUEST, sizeof(mp_req->name));
 
-	ret = rte_mp_request_sync(&mp_req, &mp_reply, &ts);
+	ret = rte_mp_request_sync(mp_req, &mp_reply, &ts);
 	if (ret || mp_reply.nb_received != 1) {
 		EAL_LOG(ERR, "Cannot send request to primary");
 		if (!ret)
@@ -385,26 +379,24 @@ int eal_dev_hotplug_request_to_primary(struct eal_dev_mp_req *req)
 	}
 
 	resp = (struct eal_dev_mp_req *)mp_reply.msgs[0].param;
-	req->result = resp->result;
+	mp_req_param->result = resp->result;
 
 	free(mp_reply.msgs);
 	return ret;
 }
 
-int eal_dev_hotplug_request_to_secondary(struct eal_dev_mp_req *req)
+int eal_dev_hotplug_request_to_secondary(struct rte_mp_msg *mp_req)
 {
-	struct rte_mp_msg mp_req;
+	struct eal_dev_mp_req *mp_req_param = (struct eal_dev_mp_req *)mp_req->param;
 	struct rte_mp_reply mp_reply;
 	struct timespec ts = {.tv_sec = MP_TIMEOUT_S, .tv_nsec = 0};
 	int ret;
 	int i;
 
-	memset(&mp_req, 0, sizeof(mp_req));
-	memcpy(mp_req.param, req, sizeof(*req));
-	mp_req.len_param = sizeof(*req);
-	strlcpy(mp_req.name, EAL_DEV_MP_ACTION_REQUEST, sizeof(mp_req.name));
+	mp_req->len_param = sizeof(*mp_req_param);
+	strlcpy(mp_req->name, EAL_DEV_MP_ACTION_REQUEST, sizeof(mp_req->name));
 
-	ret = rte_mp_request_sync(&mp_req, &mp_reply, &ts);
+	ret = rte_mp_request_sync(mp_req, &mp_reply, &ts);
 	if (ret != 0) {
 		/* if IPC is not supported, behave as if the call succeeded */
 		if (rte_errno != ENOTSUP)
@@ -420,18 +412,18 @@ int eal_dev_hotplug_request_to_secondary(struct eal_dev_mp_req *req)
 		return -1;
 	}
 
-	req->result = 0;
+	mp_req_param->result = 0;
 	for (i = 0; i < mp_reply.nb_received; i++) {
 		struct eal_dev_mp_req *resp =
 			(struct eal_dev_mp_req *)mp_reply.msgs[i].param;
 		if (resp->result != 0) {
-			if (req->t == EAL_DEV_REQ_TYPE_ATTACH &&
+			if (mp_req_param->t == EAL_DEV_REQ_TYPE_ATTACH &&
 				resp->result == -EEXIST)
 				continue;
-			if (req->t == EAL_DEV_REQ_TYPE_DETACH &&
+			if (mp_req_param->t == EAL_DEV_REQ_TYPE_DETACH &&
 				resp->result == -ENOENT)
 				continue;
-			req->result = resp->result;
+			mp_req_param->result = resp->result;
 		}
 	}
 
