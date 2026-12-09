@@ -967,6 +967,22 @@ rte_hash_reset(struct rte_hash *h)
 	__hash_rw_writer_unlock(h);
 }
 
+/* Threads which have no lcore id do not use a local cache. */
+static inline struct lcore_cache *
+get_local_cache(const struct rte_hash *h)
+{
+	unsigned int lcore_id;
+
+	if (!h->use_local_cache)
+		return NULL;
+
+	lcore_id = rte_lcore_id();
+	if (lcore_id == LCORE_ID_ANY)
+		return NULL;
+
+	return &h->local_free_slots[lcore_id];
+}
+
 /*
  * Function called to enqueue back an index in the cache/ring,
  * as slot has not being used and it can be used in the
@@ -977,7 +993,7 @@ enqueue_slot_back(const struct rte_hash *h,
 		struct lcore_cache *cached_free_slots,
 		uint32_t slot_id)
 {
-	if (h->use_local_cache) {
+	if (cached_free_slots != NULL) {
 		cached_free_slots->objs[cached_free_slots->len] = slot_id;
 		cached_free_slots->len++;
 	} else
@@ -1300,7 +1316,7 @@ alloc_slot(const struct rte_hash *h, struct lcore_cache *cached_free_slots)
 	unsigned int n_slots;
 	uint32_t slot_id;
 
-	if (h->use_local_cache) {
+	if (cached_free_slots != NULL) {
 		/* Try to get a free slot from the local cache */
 		if (cached_free_slots->len == 0) {
 			/* Need to get another burst of free slots from global ring */
@@ -1317,6 +1333,11 @@ alloc_slot(const struct rte_hash *h, struct lcore_cache *cached_free_slots)
 		/* Get a free slot from the local cache */
 		cached_free_slots->len--;
 		slot_id = cached_free_slots->objs[cached_free_slots->len];
+	} else if (h->use_local_cache) {
+		/* Other threads may dequeue concurrently */
+		if (rte_ring_mc_dequeue_elem(h->free_slots, &slot_id,
+						sizeof(uint32_t)) != 0)
+			return EMPTY_SLOT;
 	} else {
 		if (rte_ring_sc_dequeue_elem(h->free_slots, &slot_id,
 						sizeof(uint32_t)) != 0)
@@ -1337,7 +1358,6 @@ __rte_hash_add_key_with_hash(const struct rte_hash *h, const void *key,
 	uint32_t ext_bkt_id = 0;
 	uint32_t slot_id;
 	int ret;
-	unsigned lcore_id;
 	unsigned int i;
 	struct lcore_cache *cached_free_slots = NULL;
 	int32_t ret_val;
@@ -1371,10 +1391,7 @@ __rte_hash_add_key_with_hash(const struct rte_hash *h, const void *key,
 	__hash_rw_writer_unlock(h);
 
 	/* Did not find a match, so get a new slot for storing the new key */
-	if (h->use_local_cache) {
-		lcore_id = rte_lcore_id();
-		cached_free_slots = &h->local_free_slots[lcore_id];
-	}
+	cached_free_slots = get_local_cache(h);
 	slot_id = alloc_slot(h, cached_free_slots);
 	if (slot_id == EMPTY_SLOT) {
 		if (h->dq) {
@@ -1782,13 +1799,11 @@ rte_hash_lookup_data(const struct rte_hash *h, const void *key, void **data)
 static int
 free_slot(const struct rte_hash *h, uint32_t slot_id)
 {
-	unsigned lcore_id, n_slots;
-	struct lcore_cache *cached_free_slots = NULL;
+	struct lcore_cache *cached_free_slots = get_local_cache(h);
+	unsigned int n_slots;
 
 	/* Return key indexes to free slot ring */
-	if (h->use_local_cache) {
-		lcore_id = rte_lcore_id();
-		cached_free_slots = &h->local_free_slots[lcore_id];
+	if (cached_free_slots != NULL) {
 		/* Cache full, need to free it. */
 		if (cached_free_slots->len == LCORE_CACHE_SIZE) {
 			/* Need to enqueue the free slots in global ring. */
