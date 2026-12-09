@@ -11,6 +11,7 @@
  * jhash functions.
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <limits.h>
@@ -98,7 +99,7 @@ __rte_jhash_2hashes(const void *key, uint32_t length, uint32_t *pc,
 	const uint32_t *k = (uint32_t *)((uintptr_t)key & (uintptr_t)~3);
 	const uint32_t s = ((uintptr_t)key & 3) * CHAR_BIT;
 #endif
-	if (!check_align || s == 0) {
+	if (!check_align || (bool)(s == 0)) {
 		while (length > 12) {
 			a += k[0];
 			b += k[1];
