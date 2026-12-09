@@ -150,7 +150,10 @@ graph_nodes_populate(struct graph *_graph)
 						     ->node->name[0];
 
 		if (graph_node->node->xstats != NULL) {
-			node->xstat_off = xstat_off - off;
+			/* Zero the counters, memzone memory is not cleared */
+			memset(RTE_PTR_ADD(graph, xstat_off), 0,
+			       sizeof(uint64_t) * graph_node->node->xstats->nb_xstats);
+			node->xstat_off = xstat_off - node->off;
 			xstat_off += sizeof(uint64_t) * graph_node->node->xstats->nb_xstats;
 			xstat_off = RTE_ALIGN(xstat_off, RTE_CACHE_LINE_SIZE);
 		}
