@@ -981,7 +981,7 @@ enqueue_slot_back(const struct rte_hash *h,
 		cached_free_slots->objs[cached_free_slots->len] = slot_id;
 		cached_free_slots->len++;
 	} else
-		rte_ring_sp_enqueue_elem(h->free_slots, &slot_id,
+		rte_ring_mp_enqueue_elem(h->free_slots, &slot_id,
 						sizeof(uint32_t));
 }
 
@@ -1836,7 +1836,7 @@ __hash_rcu_qsbr_free_resource(void *p, void *e, unsigned int n)
 
 	if (h->ext_table_support && rcu_dq_entry.ext_bkt_idx != EMPTY_SLOT)
 		/* Recycle empty ext bkt to free list. */
-		rte_ring_sp_enqueue_elem(h->free_ext_bkts,
+		rte_ring_mp_enqueue_elem(h->free_ext_bkts,
 			&rcu_dq_entry.ext_bkt_idx, sizeof(uint32_t));
 
 	/* Return key indexes to free slot ring */
@@ -2119,7 +2119,7 @@ return_bkt:
 			if (h->hash_rcu_cfg == NULL)
 				h->ext_bkt_to_free[ret] = index;
 		} else
-			rte_ring_sp_enqueue_elem(h->free_ext_bkts, &index,
+			rte_ring_mp_enqueue_elem(h->free_ext_bkts, &index,
 							sizeof(uint32_t));
 	}
 
@@ -2201,7 +2201,7 @@ rte_hash_free_key_with_position(const struct rte_hash *h,
 		uint32_t index = h->ext_bkt_to_free[position];
 		if (index) {
 			/* Recycle empty ext bkt to free list. */
-			rte_ring_sp_enqueue_elem(h->free_ext_bkts, &index,
+			rte_ring_mp_enqueue_elem(h->free_ext_bkts, &index,
 							sizeof(uint32_t));
 			h->ext_bkt_to_free[position] = 0;
 		}

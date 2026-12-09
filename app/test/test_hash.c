@@ -2427,6 +2427,96 @@ test_hash_rcu_qsbr_dq_reclaim(void)
 	return 0;
 }
 
+#define RECLAIM_CONCURRENT_ENTRIES 64
+#define RECLAIM_CONCURRENT_ITERATIONS 2000000
+
+static RTE_ATOMIC(bool) reclaim_concurrent_done;
+
+static int
+test_hash_reclaim_concurrent_writer(void *arg)
+{
+	struct rte_hash *h = arg;
+	int ret = 0;
+
+	for (uint32_t i = 0; i < RECLAIM_CONCURRENT_ITERATIONS; i++) {
+		uint32_t key = i % RECLAIM_CONCURRENT_ENTRIES;
+
+		if (rte_hash_add_key(h, &key) < 0 || rte_hash_del_key(h, &key) < 0) {
+			ret = -1;
+			break;
+		}
+	}
+	rte_atomic_store_explicit(&reclaim_concurrent_done, true, rte_memory_order_release);
+
+	return ret;
+}
+
+/*
+ * Reclaim the defer queue while a writer adds and deletes keys. The writer
+ * also reclaims from rte_hash_del_key(). Check that no key index is lost or
+ * handed out twice.
+ */
+static int
+test_hash_rcu_qsbr_dq_reclaim_concurrent(void)
+{
+	struct rte_hash_parameters params = {
+		.name = "test_hash_reclaim_concurrent",
+		.entries = RECLAIM_CONCURRENT_ENTRIES,
+		.key_len = sizeof(uint32_t),
+		.socket_id = SOCKET_ID_ANY,
+		.extra_flag = RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF,
+	};
+	struct rte_hash_rcu_config rcu_cfg = {.mode = RTE_HASH_QSBR_MODE_DQ};
+	uint8_t seen[RECLAIM_CONCURRENT_ENTRIES + 1] = {0};
+	struct rte_rcu_qsbr *qsv = NULL;
+	struct rte_hash *h = NULL;
+	unsigned int lcore;
+	int ret = -1;
+	int32_t pos;
+
+	lcore = rte_get_next_lcore(-1, 1, 0);
+	if (lcore >= RTE_MAX_LCORE) {
+		printf("Not enough lcores, skipping\n");
+		return TEST_SKIPPED;
+	}
+
+	h = rte_hash_create(&params);
+	if (h == NULL)
+		goto end;
+	qsv = rte_zmalloc(NULL, rte_rcu_qsbr_get_memsize(RTE_MAX_LCORE), RTE_CACHE_LINE_SIZE);
+	if (qsv == NULL || rte_rcu_qsbr_init(qsv, RTE_MAX_LCORE) != 0)
+		goto end;
+	rcu_cfg.v = qsv;
+	if (rte_hash_rcu_qsbr_add(h, &rcu_cfg) != 0)
+		goto end;
+
+	rte_atomic_store_explicit(&reclaim_concurrent_done, false, rte_memory_order_relaxed);
+	rte_eal_remote_launch(test_hash_reclaim_concurrent_writer, h, lcore);
+	while (!rte_atomic_load_explicit(&reclaim_concurrent_done, rte_memory_order_acquire))
+		rte_hash_rcu_qsbr_dq_reclaim(h, NULL, NULL, NULL);
+	if (rte_eal_wait_lcore(lcore) != 0) {
+		printf("writer failed\n");
+		goto end;
+	}
+	rte_hash_rcu_qsbr_dq_reclaim(h, NULL, NULL, NULL);
+
+	/* All key indexes must be available exactly once. */
+	for (uint32_t key = 0; key < RECLAIM_CONCURRENT_ENTRIES; key++) {
+		pos = rte_hash_add_key(h, &key);
+		if (pos < 0 || pos > RECLAIM_CONCURRENT_ENTRIES || seen[pos]) {
+			printf("key %u: invalid position %d\n", key, pos);
+			goto end;
+		}
+		seen[pos] = 1;
+	}
+
+	ret = 0;
+end:
+	rte_hash_free(h);
+	rte_free(qsv);
+	return ret;
+}
+
 static void *old_data;
 
 static void
@@ -2653,6 +2743,7 @@ static struct unit_test_suite hash_test_suite = {
 		TEST_CASE(test_hash_rcu_qsbr_sync_mode_no_ext),
 		TEST_CASE(test_hash_rcu_qsbr_sync_mode_ext),
 		TEST_CASE(test_hash_rcu_qsbr_dq_reclaim),
+		TEST_CASE(test_hash_rcu_qsbr_dq_reclaim_concurrent),
 		TEST_CASE(test_hash_rcu_qsbr_replace_auto_free),
 		TEST_CASES_END()
 	}
