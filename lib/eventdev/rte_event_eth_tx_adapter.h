@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2018 Intel Corporation.
+ * Copyright 2026 NXP
  */
 
 #ifndef _RTE_EVENT_ETH_TX_ADAPTER_
@@ -229,6 +230,13 @@ rte_event_eth_tx_adapter_create_ext(uint8_t id, uint8_t dev_id,
 
 /**
  * Free an ethernet Tx adapter
+ *
+ * Quiesce application data-path users and delete all attached Tx queues first.
+ * Successful free unregisters the adapter service and invalidates its ID.
+ * A failed free of an existing adapter retains its allocation and ID for a
+ * subsequent free attempt; service cleanup may already have completed.
+ * Complete cleanup before restarting the adapter or releasing a create_ext
+ * callback argument.
  *
  * @param id
  *  Adapter identifier.

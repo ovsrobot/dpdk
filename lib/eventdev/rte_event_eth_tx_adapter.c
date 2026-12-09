@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2018 Intel Corporation.
+ * Copyright 2026 NXP
  */
+
 #include <eal_export.h>
 #include <rte_spinlock.h>
 #include <rte_service_component.h>
@@ -432,22 +434,36 @@ txa_service_queue_array_free(struct txa_service_data *txa,
 	}
 }
 
-static void
+static int
 txa_service_unregister(struct txa_service_data *txa)
 {
+	int ret;
+
 	if (txa->service_id != TXA_INVALID_SERVICE_ID) {
-		rte_service_component_runstate_set(txa->service_id, 0);
-		while (rte_service_may_be_active(txa->service_id))
+		ret = rte_service_component_runstate_set(txa->service_id, 0);
+		if (ret)
+			goto error;
+		while ((ret = rte_service_may_be_active(txa->service_id)) > 0)
 			rte_pause();
-		rte_service_component_unregister(txa->service_id);
+		if (ret < 0)
+			goto error;
+		ret = rte_service_component_unregister(txa->service_id);
+		if (ret)
+			goto error;
 	}
 	txa->service_id = TXA_INVALID_SERVICE_ID;
+	return 0;
+
+error:
+	RTE_EDEV_LOG_ERR("Failed to unregister Tx adapter %u service: %d", txa->id, ret);
+	return ret;
 }
 
 static int
 txa_service_register(struct txa_service_data *txa)
 {
-	int ret;
+	int ret, cleanup_ret;
+	uint32_t service_id;
 	struct rte_service_spec service;
 	struct rte_event_eth_tx_adapter_conf conf;
 
@@ -460,17 +476,22 @@ txa_service_register(struct txa_service_data *txa)
 	service.callback = txa_service_func;
 	service.callback_userdata = txa;
 	service.capabilities = RTE_SERVICE_CAP_MT_SAFE;
-	ret = rte_service_component_register(&service,
-					(uint32_t *)&txa->service_id);
+	ret = rte_service_component_register(&service, &service_id);
 	if (ret) {
 		RTE_EDEV_LOG_ERR("failed to register service %s err = %"
 				 PRId32, service.name, ret);
 		return ret;
 	}
+	txa->service_id = service_id;
 
 	ret = txa->conf_cb(txa->id, txa->eventdev_id, &conf, txa->conf_arg);
 	if (ret) {
-		txa_service_unregister(txa);
+		cleanup_ret = txa_service_unregister(txa);
+		if (cleanup_ret) {
+			RTE_EDEV_LOG_ERR("Tx adapter configuration failed %d, cleanup failed %d",
+					ret, cleanup_ret);
+			return cleanup_ret;
+		}
 		return ret;
 	}
 
@@ -806,6 +827,7 @@ txa_service_adapter_free(uint8_t id)
 	if (txa->conf_free)
 		rte_free(txa->conf_arg);
 	rte_free(txa);
+	txa_service_data_array[id] = NULL;
 	return 0;
 }
 
@@ -900,10 +922,12 @@ ret_unlock:
 	return 0;
 
 err_unlock:
-	if (txa->nb_queues == 0) {
+	if (!txa->nb_queues) {
 		txa_service_queue_array_free(txa,
 					eth_dev->data->port_id);
-		txa_service_unregister(txa);
+		rte_spinlock_unlock(&txa->tx_lock);
+		ret = txa_service_unregister(txa);
+		return ret ? ret : -1;
 	}
 
 	rte_spinlock_unlock(&txa->tx_lock);
@@ -1144,18 +1168,31 @@ RTE_EXPORT_SYMBOL(rte_event_eth_tx_adapter_free)
 int
 rte_event_eth_tx_adapter_free(uint8_t id)
 {
+	struct txa_service_data *txa;
 	int ret;
 
 	TXA_CHECK_OR_ERR_RET(id);
 
+	txa = txa_service_id_to_data(id);
+	if (txa->nb_queues) {
+		RTE_EDEV_LOG_ERR("%" PRIu32 " Tx queues not deleted", txa->nb_queues);
+		ret = -EBUSY;
+		goto out;
+	}
+	/* Complete service cleanup before the PMD hook to keep retries safe. */
+	ret = txa_service_unregister(txa);
+	if (ret)
+		goto out;
 	ret = txa_dev_adapter_free(id) ?
 		txa_dev_adapter_free(id)(id, txa_evdev(id)) :
 		0;
 
-	if (ret == 0)
+	if (!ret)
 		ret = txa_service_adapter_free(id);
-	txa_dev_id_array[id] = TXA_INVALID_DEV_ID;
+	if (!ret)
+		txa_dev_id_array[id] = TXA_INVALID_DEV_ID;
 
+out:
 	rte_eventdev_trace_eth_tx_adapter_free(id, ret);
 	return ret;
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2018 Intel Corporation
+ * Copyright 2026 NXP
  */
 
 #include <string.h>
@@ -335,6 +336,35 @@ tx_adapter_create_free(void)
 	err = rte_event_eth_tx_adapter_free(1);
 	TEST_ASSERT(err == -EINVAL, "Expected -EINVAL %d got %d", -EINVAL, err);
 
+	return TEST_SUCCESS;
+}
+
+static int
+tx_adapter_free_with_queue(void)
+{
+	uint32_t caps, service_id;
+	uint8_t instance_id;
+	int err;
+
+	err = rte_event_eth_tx_adapter_caps_get(TEST_DEV_ID, TEST_ETHDEV_ID, &caps);
+	TEST_ASSERT_SUCCESS(err, "Failed to query Tx capabilities: %d", err);
+	if (caps & RTE_EVENT_ETH_TX_ADAPTER_CAP_INTERNAL_PORT)
+		return TEST_SKIPPED;
+	err = rte_event_eth_tx_adapter_queue_add(TEST_INST_ID, TEST_ETHDEV_ID, 0);
+	TEST_ASSERT_SUCCESS(err, "Failed to add Tx queue: %d", err);
+	err = rte_event_eth_tx_adapter_service_id_get(TEST_INST_ID, &service_id);
+	TEST_ASSERT_SUCCESS(err, "Failed to query Tx service: %d", err);
+
+	err = rte_event_eth_tx_adapter_free(TEST_INST_ID);
+	TEST_ASSERT_EQUAL(err, -EBUSY, "Free must retain an adapter with Tx queues");
+	err = rte_event_eth_tx_adapter_queue_del(TEST_INST_ID, TEST_ETHDEV_ID, 0);
+	TEST_ASSERT_SUCCESS(err, "Adapter unusable after failed free: %d", err);
+	err = rte_event_eth_tx_adapter_free(TEST_INST_ID);
+	TEST_ASSERT_SUCCESS(err, "Failed to free empty adapter: %d", err);
+	err = rte_service_runstate_get(service_id);
+	TEST_ASSERT_EQUAL(err, -EINVAL, "Freed adapter left its service registered");
+	err = rte_event_eth_tx_adapter_instance_get(TEST_ETHDEV_ID, 0, &instance_id);
+	TEST_ASSERT_EQUAL(err, -EINVAL, "Freed adapter remains discoverable");
 	return TEST_SUCCESS;
 }
 
@@ -994,6 +1024,8 @@ static struct unit_test_suite event_eth_tx_tests = {
 	.suite_name = "tx event eth adapter test suite",
 	.unit_test_cases = {
 		TEST_CASE_ST(NULL, NULL, tx_adapter_create_free),
+		TEST_CASE_ST(tx_adapter_create, tx_adapter_free,
+					tx_adapter_free_with_queue),
 		TEST_CASE_ST(tx_adapter_create, tx_adapter_free,
 					tx_adapter_queue_add_del),
 		TEST_CASE_ST(tx_adapter_create, tx_adapter_free,
