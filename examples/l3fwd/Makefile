@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright(c) 2010-2016 Intel Corporation
+# Copyright 2026 NXP
 
 # binary name
 APP = l3fwd
 
 # all source are stored in SRCS-y
 SRCS-y := main.c l3fwd_acl.c l3fwd_lpm.c l3fwd_fib.c l3fwd_em.c l3fwd_event.c
-SRCS-y += l3fwd_event_generic.c l3fwd_event_internal_port.c
+EVENT_COMMON_DIR := ../common/event
+SRCS-y += $(EVENT_COMMON_DIR)/eventdev_common.c
 
 PKGCONF ?= pkg-config
 
@@ -30,11 +32,12 @@ LDFLAGS_SHARED = $(shell $(PKGCONF) --libs libdpdk)
 LDFLAGS_STATIC = $(shell $(PKGCONF) --static --libs libdpdk)
 
 CFLAGS += -I../common
+CFLAGS += -I$(EVENT_COMMON_DIR)
 
-build/$(APP)-shared: $(SRCS-y) Makefile $(PC_FILE) | build
+build/$(APP)-shared: $(SRCS-y) $(EVENT_COMMON_DIR)/eventdev_common.h Makefile $(PC_FILE) | build
 	$(CC) $(CFLAGS) $(SRCS-y) -o $@ $(LDFLAGS) $(LDFLAGS_SHARED)
 
-build/$(APP)-static: $(SRCS-y) Makefile $(PC_FILE) | build
+build/$(APP)-static: $(SRCS-y) $(EVENT_COMMON_DIR)/eventdev_common.h Makefile $(PC_FILE) | build
 	$(CC) $(CFLAGS) $(SRCS-y) -o $@ $(LDFLAGS) $(LDFLAGS_STATIC)
 
 build:

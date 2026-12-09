@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2021 Intel Corporation
+ * Copyright 2026 NXP
  */
 
 #include <stdio.h>
@@ -259,11 +260,11 @@ static __rte_always_inline void
 fib_event_loop(struct l3fwd_event_resources *evt_rsrc,
 		const uint8_t flags)
 {
-	const int event_p_id = l3fwd_get_free_event_port(evt_rsrc);
-	const uint8_t tx_q_id = evt_rsrc->evq.event_q_id[
-			evt_rsrc->evq.nb_queues - 1];
-	const uint8_t event_d_id = evt_rsrc->event_d_id;
-	const uint16_t deq_len = evt_rsrc->deq_depth;
+	struct eventdev_common *com = &evt_rsrc->common;
+	const int event_p_id = eventdev_common_get_free_event_port(&com->evp);
+	const uint8_t tx_q_id = com->evq.event_q_id[com->evq.nb_queues - 1];
+	const uint8_t event_d_id = com->event_d_id;
+	const uint16_t deq_len = com->deq_depth;
 	struct rte_event events[MAX_PKT_BURST];
 	int i, nb_enq = 0, nb_deq = 0;
 	struct lcore_conf *lconf;
@@ -390,8 +391,7 @@ fib_event_loop(struct l3fwd_event_resources *evt_rsrc,
 		}
 	}
 
-	l3fwd_event_worker_cleanup(event_d_id, event_p_id, events, nb_enq,
-				   nb_deq, 0);
+	eventdev_common_worker_cleanup(event_d_id, event_p_id, events, nb_enq, nb_deq, 0);
 }
 
 int __rte_noinline
@@ -516,11 +516,11 @@ static __rte_always_inline void
 fib_event_loop_vector(struct l3fwd_event_resources *evt_rsrc,
 		      const uint8_t flags)
 {
-	const int event_p_id = l3fwd_get_free_event_port(evt_rsrc);
-	const uint8_t tx_q_id =
-		evt_rsrc->evq.event_q_id[evt_rsrc->evq.nb_queues - 1];
-	const uint8_t event_d_id = evt_rsrc->event_d_id;
-	const uint16_t deq_len = evt_rsrc->deq_depth;
+	struct eventdev_common *com = &evt_rsrc->common;
+	const int event_p_id = eventdev_common_get_free_event_port(&com->evp);
+	const uint8_t tx_q_id = com->evq.event_q_id[com->evq.nb_queues - 1];
+	const uint8_t event_d_id = com->event_d_id;
+	const uint16_t deq_len = com->deq_depth;
 	struct rte_event events[MAX_PKT_BURST];
 	uint8_t *type_arr;
 	struct rte_ipv6_addr *ipv6_arr;
@@ -593,8 +593,7 @@ fib_event_loop_vector(struct l3fwd_event_resources *evt_rsrc,
 		}
 	}
 
-	l3fwd_event_worker_cleanup(event_d_id, event_p_id, events, nb_enq,
-				   nb_deq, 1);
+	eventdev_common_worker_cleanup(event_d_id, event_p_id, events, nb_enq, nb_deq, 1);
 	rte_free((void *)mem);
 }
 

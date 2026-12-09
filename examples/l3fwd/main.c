@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2010-2021 Intel Corporation
+ * Copyright 2026 NXP
  */
 
 #include <stdio.h>
@@ -1415,16 +1416,16 @@ l3fwd_poll_resource_setup(void)
 		nb_rx_queue = get_port_n_rx_queues(portid);
 		n_tx_queue = nb_lcores;
 		printf("Creating queues: nb_rxq=%d nb_txq=%u... ",
-			nb_rx_queue, (unsigned)n_tx_queue );
+			nb_rx_queue, n_tx_queue);
 
 		ret = rte_eth_dev_info_get(portid, &dev_info);
-		if (ret != 0)
+		if (ret)
 			rte_exit(EXIT_FAILURE,
 				"Error during getting device (port %u) info: %s\n",
 				portid, strerror(-ret));
 
 		ret = config_port_max_pkt_len(&local_port_conf, &dev_info);
-		if (ret != 0)
+		if (ret)
 			rte_exit(EXIT_FAILURE,
 				"Invalid max packet length: %u (port %u)\n",
 				max_pkt_len, portid);
@@ -1437,7 +1438,7 @@ l3fwd_poll_resource_setup(void)
 			dev_info.flow_type_rss_offloads;
 
 		if (disable_rss == 1 || dev_info.max_rx_queues == 1 ||
-				local_port_conf.rx_adv_conf.rss_conf.rss_hf == 0)
+				!local_port_conf.rx_adv_conf.rss_conf.rss_hf)
 			local_port_conf.rxmode.mq_mode = RTE_ETH_MQ_RX_NONE;
 
 		if (local_port_conf.rx_adv_conf.rss_conf.rss_hf !=
@@ -1451,7 +1452,7 @@ l3fwd_poll_resource_setup(void)
 
 		/* Relax Rx offload requirement */
 		if ((local_port_conf.rxmode.offloads & dev_info.rx_offload_capa) !=
-			local_port_conf.rxmode.offloads) {
+				local_port_conf.rxmode.offloads) {
 			printf("Port %u requested Rx offloads 0x%"PRIx64
 				" does not match Rx offloads capabilities 0x%"PRIx64"\n",
 				portid, local_port_conf.rxmode.offloads,
@@ -1641,9 +1642,9 @@ l3fwd_event_service_setup(void)
 	uint32_t service_id, caps;
 	int ret, i;
 
-	rte_event_dev_info_get(evt_rsrc->event_d_id, &evdev_info);
+	rte_event_dev_info_get(evt_rsrc->common.event_d_id, &evdev_info);
 	if (!(evdev_info.event_dev_cap & RTE_EVENT_DEV_CAP_DISTRIBUTED_SCHED)) {
-		ret = rte_event_dev_service_id_get(evt_rsrc->event_d_id,
+		ret = rte_event_dev_service_id_get(evt_rsrc->common.event_d_id,
 				&service_id);
 		if (ret != -ESRCH && ret != 0)
 			rte_exit(EXIT_FAILURE,
@@ -1651,37 +1652,37 @@ l3fwd_event_service_setup(void)
 		l3fwd_service_enable(service_id);
 	}
 
-	for (i = 0; i < evt_rsrc->rx_adptr.nb_rx_adptr; i++) {
-		ret = rte_event_eth_rx_adapter_caps_get(evt_rsrc->event_d_id,
-				evt_rsrc->rx_adptr.rx_adptr[i], &caps);
+	for (i = 0; i < evt_rsrc->common.rx_adptr.nb_rx_adptr; i++) {
+		ret = rte_event_eth_rx_adapter_caps_get(evt_rsrc->common.event_d_id,
+				evt_rsrc->common.rx_adptr.rx_adptr[i], &caps);
 		if (ret < 0)
 			rte_exit(EXIT_FAILURE,
 				 "Failed to get Rx adapter[%d] caps\n",
-				 evt_rsrc->rx_adptr.rx_adptr[i]);
+				 evt_rsrc->common.rx_adptr.rx_adptr[i]);
 		ret = rte_event_eth_rx_adapter_service_id_get(
-				evt_rsrc->event_d_id,
+				evt_rsrc->common.event_d_id,
 				&service_id);
 		if (ret != -ESRCH && ret != 0)
 			rte_exit(EXIT_FAILURE,
 				 "Error in starting Rx adapter[%d] service\n",
-				 evt_rsrc->rx_adptr.rx_adptr[i]);
+				 evt_rsrc->common.rx_adptr.rx_adptr[i]);
 		l3fwd_service_enable(service_id);
 	}
 
-	for (i = 0; i < evt_rsrc->tx_adptr.nb_tx_adptr; i++) {
-		ret = rte_event_eth_tx_adapter_caps_get(evt_rsrc->event_d_id,
-				evt_rsrc->tx_adptr.tx_adptr[i], &caps);
+	for (i = 0; i < evt_rsrc->common.tx_adptr.nb_tx_adptr; i++) {
+		ret = rte_event_eth_tx_adapter_caps_get(evt_rsrc->common.event_d_id,
+				evt_rsrc->common.tx_adptr.tx_adptr[i], &caps);
 		if (ret < 0)
 			rte_exit(EXIT_FAILURE,
 				 "Failed to get Rx adapter[%d] caps\n",
-				 evt_rsrc->tx_adptr.tx_adptr[i]);
+				 evt_rsrc->common.tx_adptr.tx_adptr[i]);
 		ret = rte_event_eth_tx_adapter_service_id_get(
-				evt_rsrc->event_d_id,
+				evt_rsrc->common.event_d_id,
 				&service_id);
 		if (ret != -ESRCH && ret != 0)
 			rte_exit(EXIT_FAILURE,
 				 "Error in starting Rx adapter[%d] service\n",
-				 evt_rsrc->tx_adptr.tx_adptr[i]);
+				 evt_rsrc->common.tx_adptr.tx_adptr[i]);
 		l3fwd_service_enable(service_id);
 	}
 }
@@ -1743,15 +1744,14 @@ main(int argc, char **argv)
 	evt_rsrc->pkt_pool = pktmbuf_pool;
 	evt_rsrc->vec_pool = vector_pool;
 	evt_rsrc->port_mask = enabled_port_mask;
-	/* Configure eventdev parameters if user has requested */
 	if (evt_rsrc->enabled) {
 		l3fwd_event_resource_setup(&port_conf);
 		if (lookup_mode == L3FWD_LOOKUP_EM)
-			l3fwd_lkp.main_loop = evt_rsrc->ops.em_event_loop;
+			l3fwd_lkp.main_loop = evt_rsrc->em_event_loop;
 		else if (lookup_mode == L3FWD_LOOKUP_FIB)
-			l3fwd_lkp.main_loop = evt_rsrc->ops.fib_event_loop;
+			l3fwd_lkp.main_loop = evt_rsrc->fib_event_loop;
 		else
-			l3fwd_lkp.main_loop = evt_rsrc->ops.lpm_event_loop;
+			l3fwd_lkp.main_loop = evt_rsrc->lpm_event_loop;
 	} else
 #endif
 		l3fwd_poll_resource_setup();
@@ -1810,12 +1810,10 @@ main(int argc, char **argv)
 
 #ifdef RTE_LIB_EVENTDEV
 	if (evt_rsrc->enabled) {
-		for (i = 0; i < evt_rsrc->rx_adptr.nb_rx_adptr; i++)
-			rte_event_eth_rx_adapter_stop(
-					evt_rsrc->rx_adptr.rx_adptr[i]);
-		for (i = 0; i < evt_rsrc->tx_adptr.nb_tx_adptr; i++)
-			rte_event_eth_tx_adapter_stop(
-					evt_rsrc->tx_adptr.tx_adptr[i]);
+		for (i = 0; i < evt_rsrc->common.rx_adptr.nb_rx_adptr; i++)
+			rte_event_eth_rx_adapter_stop(evt_rsrc->common.rx_adptr.rx_adptr[i]);
+		for (i = 0; i < evt_rsrc->common.tx_adptr.nb_tx_adptr; i++)
+			rte_event_eth_tx_adapter_stop(evt_rsrc->common.tx_adptr.tx_adptr[i]);
 
 		RTE_ETH_FOREACH_DEV(portid) {
 			if ((enabled_port_mask & (1 << portid)) == 0)
@@ -1833,8 +1831,8 @@ main(int argc, char **argv)
 			rte_eth_dev_close(portid);
 		}
 
-		rte_event_dev_stop(evt_rsrc->event_d_id);
-		rte_event_dev_close(evt_rsrc->event_d_id);
+		rte_event_dev_stop(evt_rsrc->common.event_d_id);
+		rte_event_dev_close(evt_rsrc->common.event_d_id);
 
 	} else
 #endif
