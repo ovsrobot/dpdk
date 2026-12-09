@@ -814,49 +814,36 @@ em_event_loop(struct l3fwd_event_resources *evt_rsrc,
 }
 
 int __rte_noinline
-em_event_main_loop_tx_d(__rte_unused void *dummy)
+em_event_main_loop_tx_d(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc =
-					l3fwd_get_eventdev_rsrc();
-
 	em_event_loop(evt_rsrc, L3FWD_EVENT_TX_DIRECT | L3FWD_EVENT_SINGLE);
 	return 0;
 }
 
 int __rte_noinline
-em_event_main_loop_tx_d_burst(__rte_unused void *dummy)
+em_event_main_loop_tx_d_burst(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc =
-					l3fwd_get_eventdev_rsrc();
-
 	em_event_loop(evt_rsrc, L3FWD_EVENT_TX_DIRECT | L3FWD_EVENT_BURST);
 	return 0;
 }
 
 int __rte_noinline
-em_event_main_loop_tx_q(__rte_unused void *dummy)
+em_event_main_loop_tx_q(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc =
-					l3fwd_get_eventdev_rsrc();
-
 	em_event_loop(evt_rsrc, L3FWD_EVENT_TX_ENQ | L3FWD_EVENT_SINGLE);
 	return 0;
 }
 
 int __rte_noinline
-em_event_main_loop_tx_q_burst(__rte_unused void *dummy)
+em_event_main_loop_tx_q_burst(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc =
-					l3fwd_get_eventdev_rsrc();
-
 	em_event_loop(evt_rsrc, L3FWD_EVENT_TX_ENQ | L3FWD_EVENT_BURST);
 	return 0;
 }
 
 /* Same eventdev loop for single and burst of vector */
 static __rte_always_inline void
-em_event_loop_vector(struct l3fwd_event_resources *evt_rsrc,
-		     const uint8_t flags)
+em_event_loop_vector(struct l3fwd_event_resources *evt_rsrc, const uint8_t flags)
 {
 	struct eventdev_common *com = &evt_rsrc->common;
 	const int event_p_id = eventdev_common_get_free_event_port(&com->evp);
@@ -929,37 +916,29 @@ em_event_loop_vector(struct l3fwd_event_resources *evt_rsrc,
 }
 
 int __rte_noinline
-em_event_main_loop_tx_d_vector(__rte_unused void *dummy)
+em_event_main_loop_tx_d_vector(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc = l3fwd_get_eventdev_rsrc();
-
 	em_event_loop_vector(evt_rsrc, L3FWD_EVENT_TX_DIRECT);
 	return 0;
 }
 
 int __rte_noinline
-em_event_main_loop_tx_d_burst_vector(__rte_unused void *dummy)
+em_event_main_loop_tx_d_burst_vector(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc = l3fwd_get_eventdev_rsrc();
-
 	em_event_loop_vector(evt_rsrc, L3FWD_EVENT_TX_DIRECT);
 	return 0;
 }
 
 int __rte_noinline
-em_event_main_loop_tx_q_vector(__rte_unused void *dummy)
+em_event_main_loop_tx_q_vector(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc = l3fwd_get_eventdev_rsrc();
-
 	em_event_loop_vector(evt_rsrc, L3FWD_EVENT_TX_ENQ);
 	return 0;
 }
 
 int __rte_noinline
-em_event_main_loop_tx_q_burst_vector(__rte_unused void *dummy)
+em_event_main_loop_tx_q_burst_vector(void *evt_rsrc)
 {
-	struct l3fwd_event_resources *evt_rsrc = l3fwd_get_eventdev_rsrc();
-
 	em_event_loop_vector(evt_rsrc, L3FWD_EVENT_TX_ENQ);
 	return 0;
 }

@@ -7,7 +7,6 @@
 #define __L3FWD_EVENTDEV_H__
 
 #include <rte_common.h>
-#include <rte_lcore.h>
 #include <rte_service.h>
 #include <rte_spinlock.h>
 
@@ -24,17 +23,8 @@
 #define L3FWD_EVENT_TX_DIRECT  0x4
 #define L3FWD_EVENT_TX_ENQ     0x8
 
-typedef int (*event_loop_cb)(void *);
-
 struct l3fwd_event_resources {
 	struct eventdev_common common;
-	event_loop_cb lpm_event_loop;
-	event_loop_cb em_event_loop;
-	event_loop_cb fib_event_loop;
-	struct rte_mempool *(*pkt_pool)[NB_SOCKETS];
-	struct rte_mempool **vec_pool;
-	uint32_t port_mask;
-	uint8_t per_port_pool;
 	uint8_t sched_type;
 	uint8_t enabled;
 	uint8_t vector_enabled;
@@ -42,25 +32,6 @@ struct l3fwd_event_resources {
 	uint16_t vector_size;
 	uint64_t vector_tmo_ns;
 };
-
-static inline struct eventdev_common_config
-l3fwd_event_config(struct l3fwd_event_resources *rsrc)
-{
-	return (struct eventdev_common_config) {
-		.vector = {
-			.pools = rsrc->vec_pool,
-			.timeout_ns = rsrc->vector_tmo_ns,
-			.size = rsrc->vector_size,
-			.enabled = rsrc->vector_enabled && !rsrc->common.tx_mode_q,
-			.per_port_pool = rsrc->per_port_pool,
-		},
-		.port_mask = rsrc->port_mask,
-		.adapter_alloc_error = "Failed to allocate memory for Rx adapter\n",
-		.num_workers = rte_lcore_count() -
-			(rsrc->common.tx_mode_q ? rte_service_lcore_count() : 0),
-		.sched_type = rsrc->sched_type,
-	};
-}
 
 #if defined(RTE_ARCH_X86)
 #include "l3fwd_sse.h"
@@ -136,6 +107,8 @@ process_event_vector(struct rte_event_vector *vec, uint16_t *dst_port)
 }
 
 struct l3fwd_event_resources *l3fwd_get_eventdev_rsrc(void);
-void l3fwd_event_resource_setup(struct rte_eth_conf *port_conf);
+void l3fwd_event_resource_setup(struct rte_mempool **vector_pool,
+	int per_port_pool, enum L3FWD_LOOKUP_MODE lookup_mode,
+	main_loop_cb *main_loop);
 #endif /* RTE_LIB_EVENTDEV */
 #endif /* __L3FWD_EVENTDEV_H__ */

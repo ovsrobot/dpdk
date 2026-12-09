@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2010-2021 Intel Corporation
+ * Copyright 2026 NXP
  */
 
 #ifndef __L3_FWD_H__
@@ -84,6 +85,18 @@ struct __rte_cache_aligned lcore_conf {
 	void *ipv4_lookup_struct;
 	void *ipv6_lookup_struct;
 };
+
+/* Select Longest-Prefix, Exact match, Forwarding Information Base or Access Control. */
+enum L3FWD_LOOKUP_MODE {
+	L3FWD_LOOKUP_DEFAULT,
+	L3FWD_LOOKUP_LPM,
+	L3FWD_LOOKUP_EM,
+	L3FWD_LOOKUP_FIB,
+	L3FWD_LOOKUP_ACL,
+	L3FWD_LOOKUP_MAX
+};
+
+typedef int (*main_loop_cb)(void *arg);
 
 extern volatile bool force_quit;
 

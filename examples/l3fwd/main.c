@@ -63,14 +63,6 @@ uint32_t tx_burst_size = DEFAULT_PKT_BURST;
 /**< Ports set in promiscuous mode off by default. */
 static int promiscuous_on;
 
-/* Select Longest-Prefix, Exact match, Forwarding Information Base or Access Control. */
-enum L3FWD_LOOKUP_MODE {
-	L3FWD_LOOKUP_DEFAULT,
-	L3FWD_LOOKUP_LPM,
-	L3FWD_LOOKUP_EM,
-	L3FWD_LOOKUP_FIB,
-	L3FWD_LOOKUP_ACL
-};
 static enum L3FWD_LOOKUP_MODE lookup_mode;
 
 /* Global variables. */
@@ -152,7 +144,7 @@ struct l3fwd_lkp_mode {
 	void  (*setup)(int);
 	int   (*check_ptype)(int);
 	rte_rx_callback_fn cb_parse_ptype;
-	int   (*main_loop)(void *);
+	main_loop_cb main_loop;
 	void* (*get_ipv4_lookup_struct)(int);
 	void* (*get_ipv6_lookup_struct)(int);
 	void  (*free_routes)(void);
@@ -1371,30 +1363,51 @@ config_port_max_pkt_len(struct rte_eth_conf *conf,
 	return 0;
 }
 
+static int
+l3fwd_eth_rx_queue_setup(uint16_t portid, uint16_t queueid, int socketid,
+	const struct rte_eth_dev_info *dev_info, const struct rte_eth_conf *conf,
+	struct rte_mempool *pool)
+{
+	struct rte_eth_rxconf rxconf = dev_info->default_rxconf;
+
+	rxconf.offloads = conf->rxmode.offloads;
+	return rte_eth_rx_queue_setup(portid, queueid, nb_rxd, socketid, &rxconf, pool);
+}
+
+static int
+l3fwd_eth_tx_queue_setup(uint16_t portid, uint16_t queueid, int socketid,
+	struct rte_eth_txconf *txconf, const struct rte_eth_conf *conf)
+{
+	txconf->offloads = conf->txmode.offloads;
+	return rte_eth_tx_queue_setup(portid, queueid, nb_txd, socketid, txconf);
+}
+
 static void
-l3fwd_poll_resource_setup(void)
+l3fwd_eth_resource_setup(bool per_lcore_queues, uint16_t uniform_rx_queues)
 {
 	uint8_t socketid;
 	uint16_t nb_rx_queue, queue;
 	struct rte_eth_dev_info dev_info;
 	uint32_t n_tx_queue, nb_lcores;
-	struct rte_eth_txconf *txconf;
+	struct rte_eth_txconf *txconf, tx_conf;
 	struct lcore_conf *qconf;
 	uint16_t queueid, portid;
 	unsigned int nb_ports;
+	unsigned int nb_mbuf;
 	unsigned int lcore_id;
 	int ret;
 
-	if (check_lcore_params() < 0)
-		rte_exit(EXIT_FAILURE, "check_lcore_params failed\n");
-
-	ret = init_lcore_rx_queues();
-	if (ret < 0)
-		rte_exit(EXIT_FAILURE, "init_lcore_rx_queues failed\n");
+	if (per_lcore_queues) {
+		if (check_lcore_params() < 0)
+			rte_exit(EXIT_FAILURE, "check_lcore_params failed\n");
+		ret = init_lcore_rx_queues();
+		if (ret < 0)
+			rte_exit(EXIT_FAILURE, "init_lcore_rx_queues failed\n");
+	}
 
 	nb_ports = rte_eth_dev_count_avail();
 
-	if (check_port_config() < 0)
+	if (per_lcore_queues && check_port_config() < 0)
 		rte_exit(EXIT_FAILURE, "check_port_config failed\n");
 
 	nb_lcores = rte_lcore_count();
@@ -1413,16 +1426,25 @@ l3fwd_poll_resource_setup(void)
 		printf("Initializing port %d ... ", portid );
 		fflush(stdout);
 
-		nb_rx_queue = get_port_n_rx_queues(portid);
-		n_tx_queue = nb_lcores;
-		printf("Creating queues: nb_rxq=%d nb_txq=%u... ",
-			nb_rx_queue, n_tx_queue);
+		nb_rx_queue = per_lcore_queues ?
+			get_port_n_rx_queues(portid) : uniform_rx_queues;
+		n_tx_queue = per_lcore_queues ? nb_lcores : 1;
+		if (per_lcore_queues)
+			printf("Creating queues: nb_rxq=%d nb_txq=%u... ",
+				nb_rx_queue, n_tx_queue);
+		else
+			printf("Creating queues: nb_rxq=%d nb_txq=1...\n", nb_rx_queue);
 
 		ret = rte_eth_dev_info_get(portid, &dev_info);
-		if (ret)
-			rte_exit(EXIT_FAILURE,
-				"Error during getting device (port %u) info: %s\n",
-				portid, strerror(-ret));
+		if (ret) {
+			if (per_lcore_queues)
+				rte_exit(EXIT_FAILURE,
+					"Error during getting device (port %u) info: %s\n",
+					portid, strerror(-ret));
+			else
+				rte_panic("Error during getting device (port %u) info:%s\n",
+					portid, strerror(-ret));
+		}
 
 		ret = config_port_max_pkt_len(&local_port_conf, &dev_info);
 		if (ret)
@@ -1437,8 +1459,8 @@ l3fwd_poll_resource_setup(void)
 		local_port_conf.rx_adv_conf.rss_conf.rss_hf &=
 			dev_info.flow_type_rss_offloads;
 
-		if (disable_rss == 1 || dev_info.max_rx_queues == 1 ||
-				!local_port_conf.rx_adv_conf.rss_conf.rss_hf)
+		if (per_lcore_queues && (disable_rss == 1 || dev_info.max_rx_queues == 1 ||
+			!local_port_conf.rx_adv_conf.rss_conf.rss_hf))
 			local_port_conf.rxmode.mq_mode = RTE_ETH_MQ_RX_NONE;
 
 		if (local_port_conf.rx_adv_conf.rss_conf.rss_hf !=
@@ -1451,8 +1473,9 @@ l3fwd_poll_resource_setup(void)
 		}
 
 		/* Relax Rx offload requirement */
-		if ((local_port_conf.rxmode.offloads & dev_info.rx_offload_capa) !=
-				local_port_conf.rxmode.offloads) {
+		if (per_lcore_queues &&
+			(local_port_conf.rxmode.offloads & dev_info.rx_offload_capa) !=
+			local_port_conf.rxmode.offloads) {
 			printf("Port %u requested Rx offloads 0x%"PRIx64
 				" does not match Rx offloads capabilities 0x%"PRIx64"\n",
 				portid, local_port_conf.rxmode.offloads,
@@ -1480,7 +1503,7 @@ l3fwd_poll_resource_setup(void)
 				 "port=%d\n", ret, portid);
 
 		ret = rte_eth_macaddr_get(portid, &ports_eth_addr[portid]);
-		if (ret < 0)
+		if (per_lcore_queues && ret < 0)
 			rte_exit(EXIT_FAILURE,
 				 "Cannot get MAC address: err=%d, port=%d\n",
 				 ret, portid);
@@ -1498,16 +1521,43 @@ l3fwd_poll_resource_setup(void)
 			(struct rte_ether_addr *)(val_eth + portid) + 1);
 
 		/* init memory */
-		if (!per_port_pool) {
-			/* portid = 0; this is *not* signifying the first port,
-			 * rather, it signifies that portid is ignored.
-			 */
-			ret = init_mem(0, NB_MBUF(nb_ports));
+		if (per_lcore_queues) {
+			if (!per_port_pool)
+				ret = init_mem(0, NB_MBUF(nb_ports));
+			else
+				ret = init_mem(portid, NB_MBUF(1));
+			if (ret < 0)
+				rte_exit(EXIT_FAILURE, "init_mem failed\n");
+		} else if (!per_port_pool) {
+			nb_mbuf = RTE_MAX(nb_ports * nb_rxd + nb_ports * nb_txd +
+				nb_ports * nb_lcores * MAX_PKT_BURST +
+				nb_lcores * MEMPOOL_CACHE_SIZE, 8192u);
+			ret = init_mem(0, nb_mbuf);
 		} else {
-			ret = init_mem(portid, NB_MBUF(1));
+			nb_mbuf = RTE_MAX(nb_rxd + nb_rxd + nb_lcores * MAX_PKT_BURST +
+				nb_lcores * MEMPOOL_CACHE_SIZE, 8192u);
+			ret = init_mem(portid, nb_mbuf);
 		}
-		if (ret < 0)
-			rte_exit(EXIT_FAILURE, "init_mem failed\n");
+
+		if (!per_lcore_queues) {
+			tx_conf = dev_info.default_txconf;
+			for (queueid = 0; queueid < uniform_rx_queues; queueid++) {
+				ret = l3fwd_eth_rx_queue_setup(portid, queueid, 0,
+					&dev_info, &local_port_conf,
+					pktmbuf_pool[per_port_pool ? portid : 0][0]);
+				if (ret < 0) {
+					rte_exit(EXIT_FAILURE,
+						"rte_eth_rx_queue_setup: err=%d, port=%d, eth_qid: %d\n",
+						ret, portid, queueid);
+				}
+			}
+			ret = l3fwd_eth_tx_queue_setup(portid, 0, 0, &tx_conf, &local_port_conf);
+			if (ret < 0) {
+				rte_exit(EXIT_FAILURE,
+					"rte_eth_tx_queue_setup: err=%d, port=%d\n", ret, portid);
+			}
+			continue;
+		}
 
 		/* init one TX queue per couple (lcore,port) */
 		queueid = 0;
@@ -1525,9 +1575,8 @@ l3fwd_poll_resource_setup(void)
 			fflush(stdout);
 
 			txconf = &dev_info.default_txconf;
-			txconf->offloads = local_port_conf.txmode.offloads;
-			ret = rte_eth_tx_queue_setup(portid, queueid, nb_txd,
-						     socketid, txconf);
+			ret = l3fwd_eth_tx_queue_setup(portid, queueid, socketid,
+				txconf, &local_port_conf);
 			if (ret < 0)
 				rte_exit(EXIT_FAILURE,
 					"rte_eth_tx_queue_setup: err=%d, "
@@ -1543,6 +1592,9 @@ l3fwd_poll_resource_setup(void)
 		printf("\n");
 	}
 
+	if (!per_lcore_queues)
+		return;
+
 	for (lcore_id = 0; lcore_id < RTE_MAX_LCORE; lcore_id++) {
 		if (rte_lcore_is_enabled(lcore_id) == 0)
 			continue;
@@ -1552,7 +1604,6 @@ l3fwd_poll_resource_setup(void)
 		/* init RX queues */
 		for(queue = 0; queue < qconf->n_rx_queue; ++queue) {
 			struct rte_eth_conf local_conf;
-			struct rte_eth_rxconf rxq_conf;
 
 			portid = qconf->rx_queue_list[queue].port_id;
 			queueid = qconf->rx_queue_list[queue].queue_id;
@@ -1578,18 +1629,12 @@ l3fwd_poll_resource_setup(void)
 					"Error during getting device (port %u) configuration: %s\n",
 					portid, strerror(-ret));
 
-			rxq_conf = dev_info.default_rxconf;
-			rxq_conf.offloads = local_conf.rxmode.offloads;
 			if (!per_port_pool)
-				ret = rte_eth_rx_queue_setup(portid, queueid,
-						nb_rxd, socketid,
-						&rxq_conf,
-						pktmbuf_pool[0][socketid]);
+				ret = l3fwd_eth_rx_queue_setup(portid, queueid, socketid,
+					&dev_info, &local_conf, pktmbuf_pool[0][socketid]);
 			else
-				ret = rte_eth_rx_queue_setup(portid, queueid,
-						nb_rxd, socketid,
-						&rxq_conf,
-						pktmbuf_pool[portid][socketid]);
+				ret = l3fwd_eth_rx_queue_setup(portid, queueid, socketid,
+					&dev_info, &local_conf, pktmbuf_pool[portid][socketid]);
 			if (ret < 0)
 				rte_exit(EXIT_FAILURE,
 				"rte_eth_rx_queue_setup: err=%d, port=%d\n",
@@ -1693,8 +1738,12 @@ main(int argc, char **argv)
 {
 #ifdef RTE_LIB_EVENTDEV
 	struct l3fwd_event_resources *evt_rsrc;
+	void *main_arg;
+	uint16_t failed_port;
 	int i;
 #endif
+	bool per_lcore_queues = true;
+	uint16_t uniform_rx_queues = 0;
 	struct lcore_conf *qconf;
 	uint16_t queueid, portid;
 	unsigned int lcore_id;
@@ -1740,21 +1789,27 @@ main(int argc, char **argv)
 	l3fwd_lkp.read_config_files();
 
 #ifdef RTE_LIB_EVENTDEV
-	evt_rsrc->per_port_pool = per_port_pool;
-	evt_rsrc->pkt_pool = pktmbuf_pool;
-	evt_rsrc->vec_pool = vector_pool;
-	evt_rsrc->port_mask = enabled_port_mask;
 	if (evt_rsrc->enabled) {
-		l3fwd_event_resource_setup(&port_conf);
-		if (lookup_mode == L3FWD_LOOKUP_EM)
-			l3fwd_lkp.main_loop = evt_rsrc->em_event_loop;
-		else if (lookup_mode == L3FWD_LOOKUP_FIB)
-			l3fwd_lkp.main_loop = evt_rsrc->fib_event_loop;
-		else
-			l3fwd_lkp.main_loop = evt_rsrc->lpm_event_loop;
-	} else
+		if (!rte_event_dev_count())
+			rte_exit(EXIT_FAILURE, "No Eventdev found");
+		ret = eventdev_common_capability_setup(&evt_rsrc->common, &failed_port);
+		if (ret) {
+			rte_exit(EXIT_FAILURE,
+				"Invalid capability for Tx adptr port %d\n", failed_port);
+		}
+		per_lcore_queues = false;
+		uniform_rx_queues = evt_rsrc->eth_rx_queues;
+	}
 #endif
-		l3fwd_poll_resource_setup();
+
+	l3fwd_eth_resource_setup(per_lcore_queues, uniform_rx_queues);
+
+#ifdef RTE_LIB_EVENTDEV
+	if (evt_rsrc->enabled) {
+		l3fwd_event_resource_setup(vector_pool, per_port_pool,
+			lookup_mode, &l3fwd_lkp.main_loop);
+	}
+#endif
 
 	/* start ports */
 	RTE_ETH_FOREACH_DEV(portid) {
@@ -1806,7 +1861,12 @@ main(int argc, char **argv)
 
 	ret = 0;
 	/* launch per-lcore init on every lcore */
+#ifdef RTE_LIB_EVENTDEV
+	main_arg = evt_rsrc->enabled ? evt_rsrc : NULL;
+	rte_eal_mp_remote_launch(l3fwd_lkp.main_loop, main_arg, CALL_MAIN);
+#else
 	rte_eal_mp_remote_launch(l3fwd_lkp.main_loop, NULL, CALL_MAIN);
+#endif
 
 #ifdef RTE_LIB_EVENTDEV
 	if (evt_rsrc->enabled) {
