@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(c) 2016 Cavium, Inc
+ * Copyright 2026 NXP
  */
 
 #ifndef _RTE_EVENTDEV_PMD_H_
@@ -441,7 +442,10 @@ typedef void (*eventdev_port_quiesce_t)(struct rte_eventdev *dev, void *port,
  *   The number of links to establish
  *
  * @return
- *   Returns 0 on success.
+ *   Number of links successfully established, or a negative value on failure.
+ *   A non-negative return value N applies to the first N entries in queues
+ *   and priorities. If N is less than nb_links, the remaining links were not
+ *   established.
  */
 typedef int (*eventdev_port_link_t)(struct rte_eventdev *dev, void *port,
 		const uint8_t queues[], const uint8_t priorities[],
@@ -467,7 +471,10 @@ typedef int (*eventdev_port_link_t)(struct rte_eventdev *dev, void *port,
  *   The profile ID to associate the links.
  *
  * @return
- *   Returns 0 on success.
+ *   Number of links successfully established, or a negative value on failure.
+ *   A non-negative return value N applies to the first N entries in queues
+ *   and priorities. If N is less than nb_links, the remaining links were not
+ *   established.
  */
 typedef int (*eventdev_port_link_profile_t)(struct rte_eventdev *dev, void *port,
 					    const uint8_t queues[], const uint8_t priorities[],
@@ -486,7 +493,11 @@ typedef int (*eventdev_port_link_profile_t)(struct rte_eventdev *dev, void *port
  *   The number of unlinks to establish
  *
  * @return
- *   Returns 0 on success.
+ *   Number of unlinks successfully requested, or a negative value on failure.
+ *   A non-negative return value N applies to the first N entries in queues.
+ *   If N is less than nb_unlinks, the remaining unlinks were not requested.
+ *   Accepted requests may still be in progress; use
+ *   rte_event_port_unlinks_in_progress() to check for completion.
  */
 typedef int (*eventdev_port_unlink_t)(struct rte_eventdev *dev, void *port,
 		uint8_t queues[], uint16_t nb_unlinks);
@@ -507,7 +518,11 @@ typedef int (*eventdev_port_unlink_t)(struct rte_eventdev *dev, void *port,
  *   The profile ID of the associated links.
  *
  * @return
- *   Returns 0 on success.
+ *   Number of unlinks successfully requested, or a negative value on failure.
+ *   A non-negative return value N applies to the first N entries in queues.
+ *   If N is less than nb_unlinks, the remaining unlinks were not requested.
+ *   Accepted requests may still be in progress; use
+ *   rte_event_port_unlinks_in_progress() to check for completion.
  */
 typedef int (*eventdev_port_unlink_profile_t)(struct rte_eventdev *dev, void *port,
 					      uint8_t queues[], uint16_t nb_unlinks,
