@@ -2800,6 +2800,133 @@ end:
 	return ret;
 }
 
+static struct rte_hash *sync_hash;
+static RTE_ATOMIC(uint32_t) sync_started;
+static RTE_ATOMIC(uint32_t) sync_done;
+static RTE_ATOMIC(uint32_t) other_done;
+
+/* Delete or replace a key, waiting for readers in SYNC mode. */
+static uint32_t
+test_hash_sync_writer(void *arg)
+{
+	uint32_t key = 1;
+	int ret;
+
+	rte_atomic_store_explicit(&sync_started, 1, rte_memory_order_release);
+	if (arg == NULL)
+		ret = rte_hash_del_key(sync_hash, &key);
+	else
+		ret = rte_hash_add_key_data(sync_hash, &key, arg);
+	rte_atomic_store_explicit(&sync_done, 1, rte_memory_order_release);
+
+	return ret < 0;
+}
+
+/* Add another key while the first writer waits for readers. */
+static uint32_t
+test_hash_other_writer(void *arg __rte_unused)
+{
+	uint32_t key = 2;
+	int ret;
+
+	while (rte_atomic_load_explicit(&sync_started, rte_memory_order_acquire) == 0)
+		rte_pause();
+	rte_delay_ms(10);
+	ret = rte_hash_add_key(sync_hash, &key);
+	rte_atomic_store_explicit(&other_done, 1, rte_memory_order_release);
+
+	return ret < 0;
+}
+
+/*
+ * In SYNC mode, deleting or replacing a key waits for readers. Other writers
+ * must not be blocked meanwhile.
+ */
+static int
+test_hash_rcu_qsbr_sync_no_lock(void)
+{
+	struct rte_hash_rcu_config rcu = {
+		.mode = RTE_HASH_QSBR_MODE_SYNC,
+		.free_key_data_func = test_hash_replace_free_func,
+	};
+	struct rte_hash_parameters params = {
+		.name = "test_sync_no_lock",
+		.entries = 16,
+		.key_len = sizeof(uint32_t),
+		.socket_id = SOCKET_ID_ANY,
+		.extra_flag = RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF |
+			RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD,
+	};
+	rte_thread_t sync_thread, other_thread;
+	uint32_t sync_ret, other_ret;
+	bool other_first;
+	uint32_t key = 1;
+	int ret = -1;
+
+	sync_hash = rte_hash_create(&params);
+	if (sync_hash == NULL)
+		goto end;
+	rcu.v = rte_zmalloc(NULL, rte_rcu_qsbr_get_memsize(RTE_MAX_LCORE), RTE_CACHE_LINE_SIZE);
+	if (rcu.v == NULL || rte_rcu_qsbr_init(rcu.v, RTE_MAX_LCORE) != 0)
+		goto end;
+	if (rte_hash_rcu_qsbr_add(sync_hash, &rcu) != 0)
+		goto end;
+	if (rte_rcu_qsbr_thread_register(rcu.v, 0) != 0)
+		goto end;
+	rte_rcu_qsbr_thread_online(rcu.v, 0);
+
+	/* First delete the key, then replace its data. */
+	for (uintptr_t op = 0; op < 2; op++) {
+		if (rte_hash_add_key_data(sync_hash, &key, (void *)(op + 1)) != 0)
+			goto end;
+		rte_atomic_store_explicit(&sync_started, 0, rte_memory_order_relaxed);
+		rte_atomic_store_explicit(&sync_done, 0, rte_memory_order_relaxed);
+		rte_atomic_store_explicit(&other_done, 0, rte_memory_order_relaxed);
+
+		if (rte_thread_create(&sync_thread, NULL, test_hash_sync_writer,
+				(void *)(op * 10)) != 0)
+			goto end;
+		if (rte_thread_create(&other_thread, NULL, test_hash_other_writer, NULL) != 0) {
+			rte_rcu_qsbr_quiescent(rcu.v, 0);
+			rte_thread_join(sync_thread, NULL);
+			goto end;
+		}
+
+		/* This thread is a reader which is not quiescent for one second. */
+		for (int ms = 0; ms < 1000; ms++) {
+			if (rte_atomic_load_explicit(&other_done, rte_memory_order_acquire))
+				break;
+			rte_delay_ms(1);
+		}
+		other_first = rte_atomic_load_explicit(&other_done, rte_memory_order_acquire) &&
+			!rte_atomic_load_explicit(&sync_done, rte_memory_order_acquire);
+
+		while (!rte_atomic_load_explicit(&sync_done, rte_memory_order_acquire)) {
+			rte_rcu_qsbr_quiescent(rcu.v, 0);
+			rte_delay_ms(1);
+		}
+		rte_thread_join(sync_thread, &sync_ret);
+		rte_thread_join(other_thread, &other_ret);
+
+		if (!other_first || sync_ret != 0 || other_ret != 0) {
+			printf("op %u: other writer %s, sync %u, other %u\n", (unsigned int)op,
+				other_first ? "not blocked" : "blocked", sync_ret, other_ret);
+			goto end;
+		}
+	}
+
+	ret = 0;
+end:
+	if (rcu.v != NULL) {
+		rte_rcu_qsbr_thread_offline(rcu.v, 0);
+		rte_rcu_qsbr_thread_unregister(rcu.v, 0);
+	}
+	rte_hash_free(sync_hash);
+	rte_free(rcu.v);
+
+	return ret;
+}
+
 /*
  * Wrapper functions for tests that take parameters.
  */
@@ -2899,6 +3026,7 @@ static struct unit_test_suite hash_test_suite = {
 		TEST_CASE(test_hash_multi_writer_non_eal),
 		TEST_CASE(test_hash_rcu_qsbr_replace_auto_free),
 		TEST_CASE(test_hash_rcu_qsbr_replace_no_block),
+		TEST_CASE(test_hash_rcu_qsbr_sync_no_lock),
 		TEST_CASES_END()
 	}
 };
