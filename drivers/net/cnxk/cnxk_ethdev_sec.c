@@ -715,20 +715,17 @@ parse_selftest(const char *key, const char *value, void *extra_args)
 static int
 parse_inl_cpt_channel(const char *key, const char *value, void *extra_args)
 {
+	struct inl_cpt_channel *cpt_chan = extra_args;
+	int rc;
+
 	RTE_SET_USED(key);
-	uint16_t chan = 0, mask = 0;
-	char *next = 0;
 
-	/* next will point to the separator '/' */
-	chan = strtol(value, &next, 16);
-	mask = strtol(++next, 0, 16);
+	rc = cnxk_devargs_chan_mask(value, GENMASK(11, 0), &cpt_chan->channel,
+				    &cpt_chan->mask);
+	if (rc)
+		return rc;
 
-	if (chan > GENMASK(12, 0) || mask > GENMASK(12, 0))
-		return -EINVAL;
-
-	((struct inl_cpt_channel *)extra_args)->channel = chan;
-	((struct inl_cpt_channel *)extra_args)->mask = mask;
-	((struct inl_cpt_channel *)extra_args)->is_multi_channel = true;
+	cpt_chan->is_multi_channel = true;
 
 	return 0;
 }

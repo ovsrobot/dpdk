@@ -775,6 +775,8 @@ void *cnxk_nix_fastpath_lookup_mem_get(void);
 /* Devargs */
 int cnxk_ethdev_parse_devargs(struct rte_devargs *devargs,
 			      struct cnxk_eth_dev *dev);
+int cnxk_devargs_chan_mask(const char *value, unsigned long max,
+			   uint16_t *chan, uint16_t *mask);
 
 /* Debug */
 int cnxk_nix_dev_get_reg(struct rte_eth_dev *eth_dev,

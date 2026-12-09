@@ -159,15 +159,22 @@ parse_pre_l2_hdr_info(const char *key, const char *value, void *extra_args)
 {
 	struct flow_pre_l2_size_info *info =
 		(struct flow_pre_l2_size_info *)extra_args;
-	char *tok1 = NULL, *tok2 = NULL;
-	uint16_t off, off_mask, dir;
+	char *tok1 = NULL, *tok2 = NULL, *end = NULL;
+	unsigned long off, off_mask, dir;
 
 	RTE_SET_USED(key);
-	off = strtol(value, &tok1, 16);
-	tok1++;
-	off_mask = strtol(tok1, &tok2, 16);
-	tok2++;
-	dir = strtol(tok2, 0, 16);
+
+	/* Expected format is "off/off_mask/dir", all in hex. */
+	off = strtoul(value, &tok1, 16);
+	if (tok1 == value || *tok1 != '/')
+		return -EINVAL;
+	off_mask = strtoul(tok1 + 1, &tok2, 16);
+	if (tok2 == tok1 + 1 || *tok2 != '/')
+		return -EINVAL;
+	dir = strtoul(tok2 + 1, &end, 16);
+	if (end == tok2 + 1 || *end != '\0')
+		return -EINVAL;
+
 	if (off >= 256 || off_mask < 1 || off_mask >= 256 || dir > 1)
 		return -EINVAL;
 	info->pre_l2_size_off = off;
@@ -261,23 +268,44 @@ parse_skip_size_info(const char *key, const char *value, void *extra_args)
 	return 0;
 }
 
+/* Parse a "chan/mask" pair, both in hex, both in 1..max. */
+int
+cnxk_devargs_chan_mask(const char *value, unsigned long max, uint16_t *chan,
+		       uint16_t *mask)
+{
+	unsigned long c, m;
+	char *next = NULL, *end = NULL;
+
+	c = strtoul(value, &next, 16);
+	if (next == value || *next != '/')
+		return -EINVAL;
+	m = strtoul(next + 1, &end, 16);
+	if (end == next + 1 || *end != '\0')
+		return -EINVAL;
+
+	if (c < 1 || c > max || m < 1 || m > max)
+		return -EINVAL;
+
+	*chan = c;
+	*mask = m;
+
+	return 0;
+}
+
 static int
 parse_sdp_channel_mask(const char *key, const char *value, void *extra_args)
 {
+	struct sdp_channel *sdp_chan = extra_args;
+	int rc;
+
 	RTE_SET_USED(key);
-	uint16_t chan = 0, mask = 0;
-	char *next = 0;
 
-	/* next will point to the separator '/' */
-	chan = strtol(value, &next, 16);
-	mask = strtol(++next, 0, 16);
+	rc = cnxk_devargs_chan_mask(value, GENMASK(11, 0), &sdp_chan->channel,
+				    &sdp_chan->mask);
+	if (rc)
+		return rc;
 
-	if (chan > GENMASK(11, 0) || mask > GENMASK(11, 0))
-		return -EINVAL;
-
-	((struct sdp_channel *)extra_args)->channel = chan;
-	((struct sdp_channel *)extra_args)->mask = mask;
-	((struct sdp_channel *)extra_args)->is_sdp_mask_set = true;
+	sdp_chan->is_sdp_mask_set = true;
 
 	return 0;
 }
