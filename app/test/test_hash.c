@@ -2712,6 +2712,101 @@ end:
 	return ret;
 }
 
+static unsigned int replace_freed;
+
+static void
+test_hash_replace_free_func(void *p __rte_unused, void *key_data __rte_unused)
+{
+	replace_freed++;
+}
+
+/*
+ * Replacing data must not wait for readers, even when it is done by a reader
+ * which does not report a quiescent state. It may fail with -ENOSPC instead.
+ */
+static int
+test_hash_rcu_qsbr_replace_no_block(void)
+{
+	struct rte_hash_rcu_config rcu = {
+		.mode = RTE_HASH_QSBR_MODE_DQ,
+		.free_key_data_func = test_hash_replace_free_func,
+	};
+	struct rte_hash_parameters params = {
+		.name = "test_replace_no_block",
+		.entries = 16,
+		.key_len = sizeof(uint32_t),
+		.socket_id = SOCKET_ID_ANY,
+		.extra_flag = RTE_HASH_EXTRA_FLAGS_RW_CONCURRENCY_LF,
+	};
+	unsigned int replaced = 0;
+	uintptr_t last = 1;
+	struct rte_hash *hash;
+	uint32_t key = 55;
+	int ret = -1;
+	void *data;
+	int status;
+
+	hash = rte_hash_create(&params);
+	if (hash == NULL)
+		goto end;
+	rcu.v = rte_zmalloc(NULL, rte_rcu_qsbr_get_memsize(RTE_MAX_LCORE), RTE_CACHE_LINE_SIZE);
+	if (rcu.v == NULL || rte_rcu_qsbr_init(rcu.v, RTE_MAX_LCORE) != 0)
+		goto end;
+	if (rte_hash_rcu_qsbr_add(hash, &rcu) != 0)
+		goto end;
+
+	/* This thread is a reader which never reports a quiescent state. */
+	if (rte_rcu_qsbr_thread_register(rcu.v, 0) != 0)
+		goto end;
+	rte_rcu_qsbr_thread_online(rcu.v, 0);
+	replace_freed = 0;
+
+	if (rte_hash_add_key_data(hash, &key, (void *)last) != 0)
+		goto end;
+
+	for (uintptr_t i = 2; i < 1000; i++) {
+		status = rte_hash_add_key_data(hash, &key, (void *)i);
+		if (status == 0) {
+			last = i;
+			replaced++;
+		} else if (status != -ENOSPC) {
+			printf("replace failed: %d\n", status);
+			goto end;
+		}
+	}
+	if (replaced == 0 || replace_freed != 0) {
+		printf("replaced %u, freed %u\n", replaced, replace_freed);
+		goto end;
+	}
+	if (rte_hash_lookup_data(hash, &key, &data) < 0 || data != (void *)last) {
+		printf("wrong data after replace\n");
+		goto end;
+	}
+
+	/* Replaced data is freed once readers are quiescent. */
+	rte_rcu_qsbr_quiescent(rcu.v, 0);
+	rte_hash_rcu_qsbr_dq_reclaim(hash, NULL, NULL, NULL);
+	if (replace_freed != replaced) {
+		printf("replaced %u, freed %u\n", replaced, replace_freed);
+		goto end;
+	}
+	if (rte_hash_add_key_data(hash, &key, (void *)(last + 1)) != 0) {
+		printf("replace after reclaim failed\n");
+		goto end;
+	}
+
+	ret = 0;
+end:
+	if (rcu.v != NULL) {
+		rte_rcu_qsbr_thread_offline(rcu.v, 0);
+		rte_rcu_qsbr_thread_unregister(rcu.v, 0);
+	}
+	rte_hash_free(hash);
+	rte_free(rcu.v);
+
+	return ret;
+}
+
 /*
  * Wrapper functions for tests that take parameters.
  */
@@ -2810,6 +2905,7 @@ static struct unit_test_suite hash_test_suite = {
 		TEST_CASE(test_hash_rcu_qsbr_dq_reclaim_concurrent),
 		TEST_CASE(test_hash_multi_writer_non_eal),
 		TEST_CASE(test_hash_rcu_qsbr_replace_auto_free),
+		TEST_CASE(test_hash_rcu_qsbr_replace_no_block),
 		TEST_CASES_END()
 	}
 };
