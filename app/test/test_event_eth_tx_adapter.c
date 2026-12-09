@@ -3,6 +3,7 @@
  * Copyright 2026 NXP
  */
 
+#include <stdbool.h>
 #include <string.h>
 
 #include <rte_bus_vdev.h>
@@ -408,6 +409,11 @@ tx_adapter_queue_add_del(void)
 						TEST_ETHDEV_ID,
 						-1);
 	TEST_ASSERT(err == 0, "Expected 0 got %d", err);
+
+	err = rte_event_eth_tx_adapter_queue_add(TEST_INST_ID, TEST_ETHDEV_ID, 0);
+	TEST_ASSERT_SUCCESS(err, "Failed to re-add queue after deleting all queues: %d", err);
+	err = rte_event_eth_tx_adapter_queue_del(TEST_INST_ID, TEST_ETHDEV_ID, 0);
+	TEST_ASSERT_SUCCESS(err, "Failed to delete re-added queue: %d", err);
 
 	err = rte_event_eth_tx_adapter_queue_add(1, TEST_ETHDEV_ID, -1);
 	TEST_ASSERT(err == -EINVAL, "Expected -EINVAL got %d", err);
@@ -969,6 +975,123 @@ skip:
 	return rc;
 }
 
+#ifdef RTE_NET_NULL
+static int
+tx_adapter_sparse_queues(uint16_t port_id)
+{
+	uint8_t instance_id;
+	int err;
+
+	err = rte_event_eth_tx_adapter_queue_del(TEST_INST_ID, port_id, -1);
+	TEST_ASSERT_SUCCESS(err, "Failed to delete unbound sparse-port queues: %d", err);
+	err = rte_event_eth_tx_adapter_queue_add(TEST_INST_ID, port_id, 0);
+	TEST_ASSERT_SUCCESS(err, "Failed to add sparse-port queue: %d", err);
+	err = rte_event_eth_tx_adapter_instance_get(port_id, 0, &instance_id);
+	TEST_ASSERT_SUCCESS(err, "Failed to find sparse-port adapter: %d", err);
+	TEST_ASSERT_EQUAL(instance_id, TEST_INST_ID, "Wrong sparse-port adapter");
+	err = rte_event_eth_tx_adapter_instance_get(TEST_ETHDEV_ID, 0, &instance_id);
+	TEST_ASSERT_SUCCESS(err, "Existing queue lost during port-array growth: %d", err);
+	TEST_ASSERT_EQUAL(instance_id, TEST_INST_ID, "Wrong adapter for existing queue");
+	return TEST_SUCCESS;
+}
+#endif
+
+static int
+tx_adapter_sparse_device(void)
+{
+#ifdef RTE_NET_NULL
+	static const char * const names[] = {"eth_null_txa_gap", "eth_null_txa_sparse"};
+	uint16_t ports[RTE_DIM(names)] = {UINT16_MAX, UINT16_MAX};
+	bool created[RTE_DIM(names)] = {false, false};
+	bool fixture_bound = false, target_cleanup_needed = false;
+	bool retain_target = false;
+	struct rte_eth_conf dev_conf = {0};
+	uint32_t caps;
+	int err, rc = TEST_FAILED;
+	unsigned int i;
+
+	err = rte_event_eth_tx_adapter_caps_get(TEST_DEV_ID, TEST_ETHDEV_ID, &caps);
+	TEST_ASSERT_SUCCESS(err, "Failed to query Tx capabilities: %d", err);
+	if (caps & RTE_EVENT_ETH_TX_ADAPTER_CAP_INTERNAL_PORT)
+		return TEST_SKIPPED;
+	err = rte_event_eth_tx_adapter_queue_add(TEST_INST_ID, TEST_ETHDEV_ID, 0);
+	if (err) {
+		printf("Failed to add existing queue: %d\n", err);
+		goto out;
+	}
+	fixture_bound = true;
+	for (i = 0; i < RTE_DIM(names); i++) {
+		err = rte_vdev_init(names[i], NULL);
+		if (err) {
+			printf("Failed to create %s: %d\n", names[i], err);
+			goto out;
+		}
+		created[i] = true;
+		err = rte_eth_dev_get_port_by_name(names[i], &ports[i]);
+		if (err) {
+			printf("Failed to find %s: %d\n", names[i], err);
+			goto out;
+		}
+	}
+	err = rte_eth_dev_configure(ports[1], 1, 1, &dev_conf);
+	if (err) {
+		printf("Failed to configure sparse port: %d\n", err);
+		goto out;
+	}
+	err = rte_event_eth_tx_adapter_caps_get(TEST_DEV_ID, ports[1], &caps);
+	if (err) {
+		printf("Failed to query sparse-port capabilities: %d\n", err);
+		goto out;
+	}
+	if (caps & RTE_EVENT_ETH_TX_ADAPTER_CAP_INTERNAL_PORT) {
+		rc = TEST_SKIPPED;
+		goto out;
+	}
+	err = rte_vdev_uninit(names[0]);
+	if (err) {
+		printf("Failed to remove gap device: %d\n", err);
+		goto out;
+	}
+	created[0] = false;
+	if (ports[1] < rte_eth_dev_count_avail()) {
+		printf("Cannot construct sparse port ID beyond available-port count\n");
+		rc = TEST_SKIPPED;
+		goto out;
+	}
+	target_cleanup_needed = true;
+	rc = tx_adapter_sparse_queues(ports[1]);
+
+out:
+	if (target_cleanup_needed) {
+		err = rte_event_eth_tx_adapter_queue_del(TEST_INST_ID, ports[1], -1);
+		if (err) {
+			printf("Failed to detach sparse-port queues; retaining device: %d\n", err);
+			retain_target = true;
+			rc = TEST_FAILED;
+		}
+	}
+	if (fixture_bound) {
+		err = rte_event_eth_tx_adapter_queue_del(TEST_INST_ID, TEST_ETHDEV_ID, -1);
+		if (err) {
+			printf("Failed to detach existing queues: %d\n", err);
+			rc = TEST_FAILED;
+		}
+	}
+	for (i = 0; i < RTE_DIM(names); i++) {
+		if (!created[i] || (i == 1 && retain_target))
+			continue;
+		err = rte_vdev_uninit(names[i]);
+		if (err) {
+			printf("Failed to remove %s: %d\n", names[i], err);
+			rc = TEST_FAILED;
+		}
+	}
+	return rc;
+#else
+	return TEST_SKIPPED;
+#endif
+}
+
 static int
 tx_adapter_dynamic_device(void)
 {
@@ -1039,6 +1162,8 @@ static struct unit_test_suite event_eth_tx_tests = {
 		TEST_CASE_ST(tx_adapter_create, tx_adapter_free,
 					tx_adapter_set_get_params),
 		TEST_CASE_ST(NULL, NULL, tx_adapter_dynamic_device),
+		TEST_CASE_ST(tx_adapter_create, tx_adapter_free,
+					tx_adapter_sparse_device),
 		TEST_CASES_END() /**< NULL terminate unit test array */
 	}
 };

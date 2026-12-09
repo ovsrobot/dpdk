@@ -359,8 +359,10 @@ txa_service_ethdev_alloc(struct txa_service_data *txa)
 	struct txa_service_ethdev *txa_ethdev;
 	uint16_t i, dev_count;
 
-	dev_count = rte_eth_dev_count_avail();
-	if (txa->txa_ethdev && dev_count == txa->dev_count)
+	dev_count = 0;
+	RTE_ETH_FOREACH_DEV(i)
+		dev_count = i + 1;
+	if (txa->txa_ethdev && dev_count <= txa->dev_count)
 		return 0;
 
 	txa_ethdev = rte_zmalloc_socket(txa->mem_name,
@@ -372,16 +374,14 @@ txa_service_ethdev_alloc(struct txa_service_data *txa)
 		return -ENOMEM;
 	}
 
-	if (txa->dev_count)
+	if (txa->txa_ethdev)
 		memcpy(txa_ethdev, txa->txa_ethdev,
 			txa->dev_count * sizeof(*txa_ethdev));
 
-	RTE_ETH_FOREACH_DEV(i) {
-		if (i == dev_count)
-			break;
+	for (i = 0; i < dev_count; i++)
 		txa_ethdev[i].dev = &rte_eth_devices[i];
-	}
 
+	rte_free(txa->txa_ethdev);
 	txa->txa_ethdev = txa_ethdev;
 	txa->dev_count = dev_count;
 	return 0;
@@ -420,8 +420,10 @@ txa_service_queue_array_free(struct txa_service_data *txa,
 	struct txa_service_ethdev *txa_ethdev;
 	struct txa_service_queue_info *tqi;
 
+	if (!txa->txa_ethdev || port_id >= txa->dev_count)
+		return;
 	txa_ethdev = &txa->txa_ethdev[port_id];
-	if (txa->txa_ethdev == NULL || txa_ethdev->nb_queues != 0)
+	if (txa_ethdev->nb_queues)
 		return;
 
 	tqi = txa_ethdev->queues;
@@ -431,6 +433,7 @@ txa_service_queue_array_free(struct txa_service_data *txa,
 	if (txa->nb_queues == 0) {
 		rte_free(txa->txa_ethdev);
 		txa->txa_ethdev = NULL;
+		txa->dev_count = 0;
 	}
 }
 
@@ -965,7 +968,7 @@ txa_service_queue_del(uint8_t id,
 		uint16_t i, q, nb_queues;
 		int ret = 0;
 
-		if (txa->txa_ethdev == NULL)
+		if (!txa->txa_ethdev || port_id >= txa->dev_count)
 			return 0;
 		nb_queues = txa->txa_ethdev[port_id].nb_queues;
 		if (nb_queues == 0)
@@ -1463,10 +1466,7 @@ rte_event_eth_tx_adapter_instance_get(uint16_t eth_dev_id,
 	if (txa_lookup())
 		return -ENOMEM;
 
-	if (eth_dev_id >= rte_eth_dev_count_avail()) {
-		RTE_EDEV_LOG_ERR("Invalid ethernet port id %u", eth_dev_id);
-		return -EINVAL;
-	}
+	RTE_ETH_VALID_PORTID_OR_ERR_RET(eth_dev_id, -EINVAL);
 
 	if (tx_queue_id >= rte_eth_devices[eth_dev_id].data->nb_tx_queues) {
 		RTE_EDEV_LOG_ERR("Invalid tx queue id %u", tx_queue_id);
