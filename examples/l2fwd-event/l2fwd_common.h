@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(C) 2019 Marvell International Ltd.
+ * Copyright 2026 NXP
  */
 
 #ifndef __L2FWD_COMMON_H__
@@ -89,6 +90,7 @@ struct __rte_cache_aligned l2fwd_resources {
 	struct l2fwd_event_vector_params evt_vec;
 	void *evt_rsrc;
 	void *poll_rsrc;
+	void *l2fwd_event_loop;
 };
 
 static __rte_always_inline void
@@ -138,8 +140,5 @@ l2fwd_get_rsrc(void)
 }
 
 int l2fwd_event_init_ports(struct l2fwd_resources *rsrc);
-void l2fwd_event_worker_cleanup(uint8_t event_d_id, uint8_t port_id,
-				struct rte_event events[], uint16_t nb_enq,
-				uint16_t nb_deq, uint8_t is_vector);
 
 #endif /* __L2FWD_COMMON_H__ */

@@ -1,5 +1,6 @@
 ..  SPDX-License-Identifier: BSD-3-Clause
     Copyright(c) 2010-2014 Intel Corporation.
+    Copyright 2026 NXP
 
 L2 Forwarding Eventdev Sample Application
 =========================================
@@ -254,7 +255,7 @@ Application can use either H/W or S/W based event device scheduler
 implementation and supports single instance of event device. It configures event
 device as per the following configuration:
 
-.. literalinclude:: ../../../examples/l2fwd-event/l2fwd_event_generic.c
+.. literalinclude:: ../../../examples/common/event/eventdev_common.c
         :language: c
         :start-after: Configures event device as per below configuration. 8<
         :end-before: >8 End of configuration event device as per below configuration.
@@ -278,7 +279,7 @@ Each Ethernet device is assigned a dedicated event queue which will be linked
 to all available event ports, i.e. each lcore can dequeue packets from any of the
 Ethernet ports.
 
-.. literalinclude:: ../../../examples/l2fwd-event/l2fwd_event_generic.c
+.. literalinclude:: ../../../examples/common/event/eventdev_common.c
         :language: c
         :start-after: Event queue initialization. 8<
         :end-before: >8 End of event queue initialization.
@@ -294,7 +295,7 @@ Each worker thread is assigned a dedicated event port for enq/deq operations
 to/from an event device.
 All event ports are linked to all available event queues.
 
-.. literalinclude:: ../../../examples/l2fwd-event/l2fwd_event_generic.c
+.. literalinclude:: ../../../examples/common/event/eventdev_common.c
         :language: c
         :start-after: Event port initialization. 8<
         :end-before: >8 End of event port initialization.
@@ -304,7 +305,7 @@ In case of S/W scheduler, an extra event port is created by the DPDK library
 which is retrieved by the application.
 It will be used by Tx adapter service.
 
-.. literalinclude:: ../../../examples/l2fwd-event/l2fwd_event_generic.c
+.. literalinclude:: ../../../examples/common/event/eventdev_common.c
         :language: c
         :start-after: Extra port created. 8<
         :end-before: >8 End of extra port created.
@@ -318,7 +319,7 @@ Ethernet port's Rx queues are connected to its respective event queue at
 priority 0 via Rx adapter configuration and Ethernet port's tx queues are
 connected via Tx adapter.
 
-.. literalinclude:: ../../../examples/l2fwd-event/l2fwd_event_internal_port.c
+.. literalinclude:: ../../../examples/common/event/eventdev_common.c
         :language: c
         :start-after: Assigned ethernet port. 8<
         :end-before: >8 End of assigned ethernet port.

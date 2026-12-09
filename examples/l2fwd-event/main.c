@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(C) 2019 Marvell International Ltd.
+ * Copyright 2026 NXP
  */
 
 #include <rte_string_fns.h>
@@ -378,11 +379,11 @@ static int
 l2fwd_launch_one_lcore(void *args)
 {
 	struct l2fwd_resources *rsrc = args;
+	event_loop_cb l2fwd_event_loop = rsrc->l2fwd_event_loop;
 	struct l2fwd_poll_resources *poll_rsrc = rsrc->poll_rsrc;
-	struct l2fwd_event_resources *evt_rsrc = rsrc->evt_rsrc;
 
 	if (rsrc->event_mode)
-		evt_rsrc->ops.l2fwd_event_loop(rsrc);
+		l2fwd_event_loop(rsrc);
 	else
 		poll_rsrc->poll_main_loop(rsrc);
 
@@ -493,15 +494,14 @@ print_stats(struct l2fwd_resources *rsrc)
 	}
 
 	if (rsrc->event_mode) {
-		struct l2fwd_event_resources *evt_rsrc = rsrc->evt_rsrc;
+		struct eventdev_common *evt_rsrc = rsrc->evt_rsrc;
 		struct rte_event_eth_rx_adapter_stats rx_adptr_stats;
 		struct rte_event_eth_tx_adapter_stats tx_adptr_stats;
 		int ret, i;
 
 		for (i = 0; i < evt_rsrc->rx_adptr.nb_rx_adptr; i++) {
-			ret = rte_event_eth_rx_adapter_stats_get(
-					evt_rsrc->rx_adptr.rx_adptr[i],
-					&rx_adptr_stats);
+			ret = rte_event_eth_rx_adapter_stats_get(evt_rsrc->rx_adptr.rx_adptr[i],
+				&rx_adptr_stats);
 			if (ret < 0)
 				continue;
 			printf("\nRx adapter[%d] statistics===================="
@@ -524,8 +524,7 @@ print_stats(struct l2fwd_resources *rsrc)
 				   rx_adptr_stats.rx_enq_end_ts);
 		}
 		for (i = 0; i <  evt_rsrc->tx_adptr.nb_tx_adptr; i++) {
-			ret = rte_event_eth_tx_adapter_stats_get(
-					evt_rsrc->tx_adptr.tx_adptr[i],
+			ret = rte_event_eth_tx_adapter_stats_get(evt_rsrc->tx_adptr.tx_adptr[i],
 					&tx_adptr_stats);
 			if (ret < 0)
 				continue;
@@ -596,6 +595,7 @@ main(int argc, char **argv)
 	uint32_t nb_mbufs;
 	uint16_t nb_ports;
 	int i, ret;
+	struct eventdev_common *evt_rsrc;
 
 	/* Init EAL. 8< */
 	ret = rte_eal_init(argc, argv);
@@ -718,18 +718,14 @@ main(int argc, char **argv)
 				 SKIP_MAIN);
 	l2fwd_event_print_stats(rsrc);
 	if (rsrc->event_mode) {
-		struct l2fwd_event_resources *evt_rsrc =
-							rsrc->evt_rsrc;
+		evt_rsrc = rsrc->evt_rsrc;
 		for (i = 0; i < evt_rsrc->rx_adptr.nb_rx_adptr; i++)
-			rte_event_eth_rx_adapter_stop(
-				evt_rsrc->rx_adptr.rx_adptr[i]);
+			rte_event_eth_rx_adapter_stop(evt_rsrc->rx_adptr.rx_adptr[i]);
 		for (i = 0; i < evt_rsrc->tx_adptr.nb_tx_adptr; i++)
-			rte_event_eth_tx_adapter_stop(
-				evt_rsrc->tx_adptr.tx_adptr[i]);
+			rte_event_eth_tx_adapter_stop(evt_rsrc->tx_adptr.tx_adptr[i]);
 
 		RTE_ETH_FOREACH_DEV(port_id) {
-			if ((rsrc->enabled_port_mask &
-							(1 << port_id)) == 0)
+			if (!(rsrc->enabled_port_mask & (1 << port_id)))
 				continue;
 			ret = rte_eth_dev_stop(port_id);
 			if (ret < 0)
@@ -739,21 +735,18 @@ main(int argc, char **argv)
 
 		rte_eal_mp_wait_lcore();
 		RTE_ETH_FOREACH_DEV(port_id) {
-			if ((rsrc->enabled_port_mask &
-							(1 << port_id)) == 0)
+			if (!(rsrc->enabled_port_mask & (1 << port_id)))
 				continue;
 			rte_eth_dev_close(port_id);
 		}
 
 		rte_event_dev_stop(evt_rsrc->event_d_id);
 		rte_event_dev_close(evt_rsrc->event_d_id);
-
 	} else {
 		rte_eal_mp_wait_lcore();
 
 		RTE_ETH_FOREACH_DEV(port_id) {
-			if ((rsrc->enabled_port_mask &
-							(1 << port_id)) == 0)
+			if (!(rsrc->enabled_port_mask & (1 << port_id)))
 				continue;
 			printf("Closing port %d...", port_id);
 			ret = rte_eth_dev_stop(port_id);

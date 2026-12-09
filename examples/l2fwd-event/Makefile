@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright(C) 2019 Marvell International Ltd.
+# Copyright 2026 NXP
 #
 
 # binary name
@@ -10,8 +11,8 @@ SRCS-y := main.c
 SRCS-y += l2fwd_poll.c
 SRCS-y += l2fwd_event.c
 SRCS-y += l2fwd_common.c
-SRCS-y += l2fwd_event_generic.c
-SRCS-y += l2fwd_event_internal_port.c
+EVENT_COMMON_DIR := ../common/event
+SRCS-y += $(EVENT_COMMON_DIR)/eventdev_common.c
 
 PKGCONF ?= pkg-config
 
@@ -33,11 +34,12 @@ LDFLAGS_SHARED = $(shell $(PKGCONF) --libs libdpdk)
 LDFLAGS_STATIC = $(shell $(PKGCONF) --static --libs libdpdk)
 
 CFLAGS += -DALLOW_EXPERIMENTAL_API
+CFLAGS += -I$(EVENT_COMMON_DIR)
 
-build/$(APP)-shared: $(SRCS-y) Makefile $(PC_FILE) | build
+build/$(APP)-shared: $(SRCS-y) $(EVENT_COMMON_DIR)/eventdev_common.h Makefile $(PC_FILE) | build
 	$(CC) $(CFLAGS) $(SRCS-y) -o $@ $(LDFLAGS) $(LDFLAGS_SHARED)
 
-build/$(APP)-static: $(SRCS-y) Makefile $(PC_FILE) | build
+build/$(APP)-static: $(SRCS-y) $(EVENT_COMMON_DIR)/eventdev_common.h Makefile $(PC_FILE) | build
 	$(CC) $(CFLAGS) $(SRCS-y) -o $@ $(LDFLAGS) $(LDFLAGS_STATIC)
 
 build:
