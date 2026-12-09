@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright(C) 2019 Marvell International Ltd.
+ * Copyright 2026 NXP
  */
 
 #include <stdbool.h>
@@ -133,6 +134,7 @@ l2fwd_event_port_setup_internal_port(struct l2fwd_resources *rsrc)
 	if (evt_rsrc->disable_implicit_release)
 		event_p_conf.event_port_cfg |=
 			RTE_EVENT_PORT_CFG_DISABLE_IMPL_REL;
+	evt_rsrc->deq_depth = event_p_conf.dequeue_depth;
 
 	for (event_p_id = 0; event_p_id < evt_rsrc->evp.nb_ports;
 								event_p_id++) {
