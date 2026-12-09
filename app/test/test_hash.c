@@ -18,6 +18,7 @@
 #include <rte_eal.h>
 #include <rte_ip.h>
 #include <rte_string_fns.h>
+#include <rte_thread.h>
 
 #include "test.h"
 
@@ -2517,6 +2518,69 @@ end:
 	return ret;
 }
 
+#define NON_EAL_KEYS 256
+
+/* The thread exit code is not reliable on Windows once the thread is gone. */
+static RTE_ATOMIC(uint32_t) non_eal_result;
+
+static uint32_t
+test_hash_non_eal_writer(void *arg)
+{
+	struct rte_hash *h = arg;
+	uint32_t key, ret = 0;
+
+	for (key = 0; ret == 0 && key < NON_EAL_KEYS; key++) {
+		if (rte_hash_add_key(h, &key) < 0)
+			ret = 1;
+	}
+	for (key = 0; ret == 0 && key < NON_EAL_KEYS; key++) {
+		if (rte_hash_lookup(h, &key) < 0)
+			ret = 2;
+	}
+	for (key = 0; ret == 0 && key < NON_EAL_KEYS; key++) {
+		if (rte_hash_del_key(h, &key) < 0)
+			ret = 3;
+	}
+	rte_atomic_store_explicit(&non_eal_result, ret, rte_memory_order_release);
+
+	return ret;
+}
+
+/*
+ * Multi-writer tables keep a cache of free key indexes per lcore. Threads
+ * which have no lcore id must not use it.
+ */
+static int
+test_hash_multi_writer_non_eal(void)
+{
+	struct rte_hash_parameters params = {
+		.name = "test_hash_mw_non_eal",
+		/* Leave room so that cuckoo insertion never fails. */
+		.entries = 2 * NON_EAL_KEYS,
+		.key_len = sizeof(uint32_t),
+		.socket_id = SOCKET_ID_ANY,
+		.extra_flag = RTE_HASH_EXTRA_FLAGS_MULTI_WRITER_ADD,
+	};
+	struct rte_hash *h;
+	rte_thread_t thread;
+	uint32_t ret;
+
+	h = rte_hash_create(&params);
+	TEST_ASSERT_NOT_NULL(h, "hash creation failed");
+
+	rte_atomic_store_explicit(&non_eal_result, UINT32_MAX, rte_memory_order_relaxed);
+	if (rte_thread_create(&thread, NULL, test_hash_non_eal_writer, h) != 0) {
+		rte_hash_free(h);
+		TEST_ASSERT(false, "thread creation failed");
+	}
+	rte_thread_join(thread, NULL);
+	ret = rte_atomic_load_explicit(&non_eal_result, rte_memory_order_acquire);
+	rte_hash_free(h);
+	TEST_ASSERT_EQUAL(ret, 0, "non-EAL writer failed at step %u", ret);
+
+	return TEST_SUCCESS;
+}
+
 static void *old_data;
 
 static void
@@ -2744,6 +2808,7 @@ static struct unit_test_suite hash_test_suite = {
 		TEST_CASE(test_hash_rcu_qsbr_sync_mode_ext),
 		TEST_CASE(test_hash_rcu_qsbr_dq_reclaim),
 		TEST_CASE(test_hash_rcu_qsbr_dq_reclaim_concurrent),
+		TEST_CASE(test_hash_multi_writer_non_eal),
 		TEST_CASE(test_hash_rcu_qsbr_replace_auto_free),
 		TEST_CASES_END()
 	}
