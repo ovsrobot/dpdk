@@ -967,8 +967,8 @@ fslmc_bus_probe(struct rte_bus *bus)
 {
 	static const struct rte_mbuf_dynfield dpaa2_seqn_dynfield_desc = {
 		.name = DPAA2_SEQN_DYNFIELD_NAME,
-		.size = sizeof(dpaa2_seqn_t),
-		.align = alignof(dpaa2_seqn_t),
+		.size = sizeof(struct dpaa2_seq_t),
+		.align = alignof(struct dpaa2_seq_t),
 	};
 	int ret, cleanup_ret;
 

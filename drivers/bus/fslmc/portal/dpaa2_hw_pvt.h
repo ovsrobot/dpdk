@@ -107,6 +107,7 @@ struct eqresp_metadata {
 #define DPAA2_PORTAL_DEQUEUE_DEPTH	32
 struct dpaa2_portal_dqrr {
 	struct rte_mbuf *mbuf[DPAA2_PORTAL_DEQUEUE_DEPTH];
+	uint32_t generation[DPAA2_PORTAL_DEQUEUE_DEPTH];
 	uint64_t dqrr_held;
 	uint8_t dqrr_size;
 };
@@ -143,6 +144,98 @@ struct dpaa2_dpio_dev {
 	bool dqrr_vec_enable;
 	struct dpaa2_portal_dqrr dpaa2_held_bufs;
 };
+
+static __rte_always_inline void
+dpaa2_dq_atomic_save(const struct qbman_result *dq, struct rte_mbuf *mbuf,
+	struct dpaa2_dpio_dev *dpio)
+{
+	struct dpaa2_portal_dqrr *held = &dpio->dpaa2_held_bufs;
+	uint8_t index = qbman_get_dqrr_idx(dq);
+
+	dpaa2_seq(mbuf)->seqn = QBMAN_ENQUEUE_FLAG_DCA | index;
+	dpaa2_seq(mbuf)->seq_dpio_dq = dpio;
+	dpaa2_seq(mbuf)->generation = ++held->generation[index];
+	held->mbuf[index] = mbuf;
+	held->dqrr_held |= UINT64_C(1) << index;
+	held->dqrr_size++;
+}
+
+static __rte_always_inline uint32_t
+dpaa2_eq_atomic_flags(const struct rte_mbuf *mbuf,
+	const struct dpaa2_seq_t *seq, const struct dpaa2_dpio_dev *dpio)
+{
+	uint8_t index;
+	const struct dpaa2_portal_dqrr *held = &dpio->dpaa2_held_bufs;
+
+	index = seq->seqn & QBMAN_EQCR_DCA_IDXMASK;
+	/* Never inspect the originating portal from a different thread. */
+	if (!(seq->seqn & QBMAN_ENQUEUE_FLAG_DCA) ||
+		(seq->seqn & DPAA2_ENQUEUE_FLAG_ORP) || seq->seq_dpio_dq != dpio ||
+		index >= RTE_DIM(held->mbuf))
+		return 0;
+	if (!(held->dqrr_held & (UINT64_C(1) << index)) ||
+		held->generation[index] != seq->generation || held->mbuf[index] != mbuf)
+		return 0;
+	return QBMAN_ENQUEUE_FLAG_DCA | index;
+}
+
+static __rte_always_inline void
+dpaa2_dq_atomic_release(struct dpaa2_dpio_dev *dpio)
+{
+	struct dpaa2_portal_dqrr *held = &dpio->dpaa2_held_bufs;
+	uint32_t i;
+
+	for (i = 0; i < RTE_DIM(held->mbuf); i++) {
+		if (!(held->dqrr_held & (UINT64_C(1) << i)))
+			continue;
+		qbman_swp_dqrr_idx_consume(dpio->sw_portal, i);
+		/* The payload may already have been freed by another core. */
+		held->mbuf[i] = NULL;
+	}
+	held->dqrr_held = 0;
+	held->dqrr_size = 0;
+}
+
+static __rte_always_inline void
+dpaa2_eq_seq_prepare(struct rte_mbuf **mbufs, struct dpaa2_seq_t *saved,
+	uint32_t count)
+{
+	uint32_t i;
+
+	for (i = 0; i < count; i++) {
+		if (!mbufs[i])
+			continue;
+		if (!*dpaa2_seqn(mbufs[i])) {
+			mbufs[i] = NULL;
+			continue;
+		}
+		saved[i] = *dpaa2_seq(mbufs[i]);
+		*dpaa2_seqn(mbufs[i]) = DPAA2_INVALID_MBUF_SEQN;
+	}
+}
+
+static __rte_always_inline void
+dpaa2_eq_seq_finish(struct dpaa2_dpio_dev *dpio, struct rte_mbuf **mbufs,
+	const struct dpaa2_seq_t *saved, const uint32_t *dca_flags,
+	uint32_t count, int sent)
+{
+	uint32_t i, accepted = sent > 0 ? sent : 0, index;
+	struct dpaa2_portal_dqrr *held = &dpio->dpaa2_held_bufs;
+
+	for (i = 0; i < accepted; i++) {
+		if (dca_flags[i] & QBMAN_ENQUEUE_FLAG_DCA) {
+			index = dca_flags[i] & QBMAN_EQCR_DCA_IDXMASK;
+			held->dqrr_held &= ~(UINT64_C(1) << index);
+			held->dqrr_size--;
+			held->mbuf[index] = NULL;
+		}
+	}
+	/* Accepted buffers may already be reclaimed; restore only the suffix. */
+	for (; i < count; i++) {
+		if (mbufs[i])
+			*dpaa2_seq(mbufs[i]) = saved[i];
+	}
+}
 
 struct dpaa2_dpbp_dev {
 	TAILQ_ENTRY(dpaa2_dpbp_dev) next;

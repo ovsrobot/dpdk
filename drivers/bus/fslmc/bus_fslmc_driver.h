@@ -43,21 +43,32 @@ struct dpaa2_dprtc_dev;
 
 #define DPAA2_INVALID_MBUF_SEQN        0
 
-typedef uint32_t dpaa2_seqn_t;
+struct dpaa2_dpio_dev;
+
+struct dpaa2_seq_t {
+	uint32_t seqn;
+	uint32_t generation;
+	struct dpaa2_dpio_dev *seq_dpio_dq;
+};
 extern int dpaa2_seqn_dynfield_offset;
 
 /**
- * Read dpaa2 sequence number from mbuf.
+ * Access DPAA2 sequence metadata.
  *
  * @param mbuf Structure to read from.
- * @return pointer to dpaa2 sequence number.
+ * @return pointer to the sequence value and atomic context owner.
  */
-__rte_internal
-static inline dpaa2_seqn_t *
-dpaa2_seqn(struct rte_mbuf *mbuf)
+static __rte_always_inline struct dpaa2_seq_t *
+dpaa2_seq(struct rte_mbuf *mbuf)
 {
 	return RTE_MBUF_DYNFIELD(mbuf, dpaa2_seqn_dynfield_offset,
-		dpaa2_seqn_t *);
+		struct dpaa2_seq_t *);
+}
+
+static __rte_always_inline uint32_t *
+dpaa2_seqn(struct rte_mbuf *mbuf)
+{
+	return &dpaa2_seq(mbuf)->seqn;
 }
 
 /** Device driver supports link state interrupt */

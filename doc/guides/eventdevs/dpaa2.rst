@@ -90,6 +90,29 @@ Parallel and atomic scheduling are supported. Ordered events retain the
 legacy parallel-queue path; the driver does not advertise ordered scheduling
 and does not provide ordered scheduling guarantees through that path.
 
+Event sequence metadata
+----------------------
+
+DPAA2 uses the sequence dynfield to identify DCA and ORP metadata;
+a zero sequence value indicates no event metadata.
+Enqueue clears the sequence value before publishing an event mbuf and
+restores the metadata only for an unaccepted mbuf.
+Sequence metadata does not use a dynamic flag in ``ol_flags``.
+
+Ethernet Tx checks sequence metadata while building frame descriptors.
+On encountering DCA or ORP metadata, it submits the ordinary packet prefix
+first, then routes the remaining packets through the shared DCA/ORP
+transmit path only if that prefix was fully accepted.
+ORP packets use Tx queue 0.
+DCA and ordinary packets use the caller's Tx queue without ORP;
+valid DCA packets additionally request consumption of their DQRR context.
+Bursts without sequence metadata skip DCA validation and sequence
+save/restore processing.
+
+With IEEE1588 support enabled, the shared path updates frame timestamp
+annotations and tracks the confirmation queue of the last accepted packet
+requesting a Tx timestamp, using the queue selected for that packet.
+
 Enabling logs
 -------------
 

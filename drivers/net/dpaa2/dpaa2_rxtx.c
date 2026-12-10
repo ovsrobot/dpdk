@@ -779,6 +779,10 @@ eth_mbuf_to_sg_fd(struct rte_mbuf *mbuf,
 			rte_pktmbuf_free(temp);
 			return -ENOSPC;
 		}
+#ifdef RTE_LIBRTE_IEEE1588
+		/* Confirmation reads the timestamp request from the FD buffer. */
+		temp->ol_flags |= mbuf->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST;
+#endif
 		DPAA2_SET_ONLY_FD_BPID(fd, mempool_to_bpid(sg_pool));
 		DPAA2_SET_FD_OFFSET(fd, temp->data_off);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
@@ -959,7 +963,7 @@ eth_copy_mbuf_to_fd(struct rte_eth_dev_data *eth_data,
 	m->data_off = mbuf->data_off;
 	m->data_len = mbuf->data_len;
 	m->pkt_len = mbuf->pkt_len;
-	m->ol_flags = mbuf->ol_flags;
+	m->ol_flags = mbuf->ol_flags & ~(RTE_MBUF_F_INDIRECT | RTE_MBUF_F_EXTERNAL);
 	m->packet_type = mbuf->packet_type;
 	m->tx_offload = mbuf->tx_offload;
 
@@ -981,6 +985,19 @@ eth_copy_mbuf_to_fd(struct rte_eth_dev_data *eth_data,
 		DPAA2_GET_FD_LEN(fd));
 
 return 0;
+}
+
+static void
+dpaa2_dev_free_unsent_copy(const struct qbman_fd *fd)
+{
+	void *addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
+	struct rte_mbuf *m = DPAA2_INLINE_MBUF_FROM_BUF(addr,
+		rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
+
+#ifdef RTE_LIBRTE_MEMPOOL_DEBUG
+	rte_mempool_check_cookies(m->pool, (void **)&m, 1, 1);
+#endif
+	rte_pktmbuf_free_seg(m);
 }
 
 static void
@@ -1327,7 +1344,6 @@ dpaa2_dev_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
 	struct dpaa2_queue *rxq, struct rte_event *ev)
 {
 	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
-	uint8_t dqrr_index;
 
 	if (priv->svr_family != SVR_LX2160A)
 		dpaa2_annotation_prefetch(fd);
@@ -1344,11 +1360,7 @@ dpaa2_dev_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
 	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
 	dpaa2_dev_rx_print_mbuf_result(priv, ev->mbuf, rxq);
 
-	dqrr_index = qbman_get_dqrr_idx(dq);
-	*dpaa2_seqn(ev->mbuf) = dqrr_index + 1;
-	dpio_dev->dpaa2_held_bufs.dqrr_size++;
-	dpio_dev->dpaa2_held_bufs.dqrr_held |= UINT64_C(1) << dqrr_index;
-	dpio_dev->dpaa2_held_bufs.mbuf[dqrr_index] = ev->mbuf;
+	dpaa2_dq_atomic_save(dq, ev->mbuf, dpio_dev);
 }
 
 void __rte_hot
@@ -1375,6 +1387,8 @@ dpaa2_dev_process_ordered_event(struct dpaa2_dpio_dev *dpio_dev,
 	dpaa2_dev_rx_print_mbuf_result(priv, ev->mbuf, rxq);
 
 	*dpaa2_seqn(ev->mbuf) = DPAA2_ENQUEUE_FLAG_ORP;
+	dpaa2_seq(ev->mbuf)->seq_dpio_dq = NULL;
+	dpaa2_seq(ev->mbuf)->generation = 0;
 	*dpaa2_seqn(ev->mbuf) |= qbman_result_DQ_odpid(dq) << DPAA2_EQCR_OPRID_SHIFT;
 	*dpaa2_seqn(ev->mbuf) |= qbman_result_DQ_seqnum(dq) << DPAA2_EQCR_SEQNUM_SHIFT;
 
@@ -1674,6 +1688,469 @@ static void enable_tx_tstamp(struct qbman_fd *fd)
 				DPAA2_ANNOT_FAEAD_UPD;
 }
 
+void
+dpaa2_dev_free_eqresp_buf(uint16_t eqresp_ci,
+	struct dpaa2_queue *dpaa2_q)
+{
+	const struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
+	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
+	struct qbman_fd *fd;
+	struct rte_mbuf *m;
+
+	fd = qbman_result_eqresp_fd(&dpio_dev->eqresp[eqresp_ci]);
+
+	m = dpaa2_dev_fd_to_mbuf(priv, fd);
+	rte_pktmbuf_free(m);
+}
+
+static __rte_always_inline struct dpaa2_queue *
+dpaa2_set_enqueue_descriptor(struct dpaa2_queue *dpaa2_q,
+			     struct rte_mbuf *m, uint32_t dca_flags,
+			     struct qbman_eq_desc *eqdesc)
+{
+	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
+	struct dpaa2_dev_priv *priv = eth_data->dev_private;
+	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
+	struct eqresp_metadata *eqresp_meta;
+	uint16_t orpid, seqnum;
+
+	qbman_eq_desc_clear(eqdesc);
+	if (*dpaa2_seqn(m) & DPAA2_ENQUEUE_FLAG_ORP) {
+		dpaa2_q = priv->tx_vq[0];
+		qbman_eq_desc_set_fq(eqdesc, dpaa2_q->fqid);
+		orpid = (*dpaa2_seqn(m) & DPAA2_EQCR_OPRID_MASK) >>
+			DPAA2_EQCR_OPRID_SHIFT;
+		seqnum = (*dpaa2_seqn(m) & DPAA2_EQCR_SEQNUM_MASK) >>
+			DPAA2_EQCR_SEQNUM_SHIFT;
+
+		if (!priv->en_loose_ordered) {
+			qbman_eq_desc_set_orp(eqdesc, 1, orpid, seqnum, 0);
+			qbman_eq_desc_set_response(eqdesc, (uint64_t)
+				DPAA2_VADDR_TO_IOVA(&dpio_dev->eqresp[
+				dpio_dev->eqresp_pi]), 1);
+			qbman_eq_desc_set_token(eqdesc, 1);
+
+			eqresp_meta = &dpio_dev->eqresp_meta[
+				dpio_dev->eqresp_pi];
+			eqresp_meta->dpaa2_q = dpaa2_q;
+			eqresp_meta->mp = m->pool;
+
+			dpio_dev->eqresp_pi + 1 < MAX_EQ_RESP_ENTRIES ?
+				dpio_dev->eqresp_pi++ :
+				(dpio_dev->eqresp_pi = 0);
+		} else {
+			qbman_eq_desc_set_orp(eqdesc, 0, orpid, seqnum, 0);
+		}
+	} else {
+		qbman_eq_desc_set_no_orp(eqdesc, DPAA2_EQ_RESP_ERR_FQ);
+		qbman_eq_desc_set_fq(eqdesc, dpaa2_q->fqid);
+		if (dca_flags) {
+			qbman_eq_desc_set_dca(eqdesc, 1,
+				dca_flags & QBMAN_EQCR_DCA_IDXMASK, 0);
+		}
+	}
+	return dpaa2_q;
+}
+
+static __rte_always_inline int
+dpaa2_dev_tx_build_slow_fd(struct rte_eth_dev_data *eth_data, struct rte_mbuf *m,
+	struct rte_mempool *mp, struct qbman_fd *fd,
+	struct sw_buf_free *buf_to_free, uint32_t *free_count,
+	uint32_t pkt_id, bool *copied)
+{
+	const struct dpaa2_dev_priv *priv = eth_data->dev_private;
+	uint16_t bpid;
+	int ret;
+
+	if (unlikely(!mp)) {
+		DPAA2_PMD_ERR("Tx packet has no mempool");
+		return -EINVAL;
+	}
+
+	if (mp->ops_index != priv->mem_ops_index) {
+		DPAA2_PMD_WARN("Non DPAA2 buffer pool");
+		if (unlikely(m->nb_segs > 1)) {
+			DPAA2_PMD_ERR("S/G not supp for non hw offload buffer");
+			return -ENOTSUP;
+		}
+		ret = eth_copy_mbuf_to_fd(eth_data, m, fd);
+		if (ret)
+			return ret;
+		*copied = true;
+		buf_to_free[*free_count].seg = m;
+		buf_to_free[(*free_count)++].pkt_id = pkt_id;
+	} else {
+		bpid = mempool_to_bpid(mp);
+		if (unlikely(m->nb_segs > 1))
+			return eth_mbuf_to_sg_fd(m, priv->tx_sg_pool, fd,
+				buf_to_free, free_count, pkt_id, bpid);
+		eth_mbuf_to_fd(m, fd, buf_to_free, free_count, pkt_id, bpid);
+	}
+	return 0;
+}
+
+static __rte_always_inline int
+dpaa2_dev_tx_enqueue_ordered(struct qbman_swp *swp,
+	struct qbman_eq_desc *eqdesc, struct qbman_fd *fd,
+	struct rte_mbuf **mbufs, struct dpaa2_seq_t *saved,
+	const uint32_t *dca_flags, uint32_t count)
+{
+	int ret;
+
+	dpaa2_eq_seq_prepare(mbufs, saved, count);
+	ret = qbman_swp_enqueue_multiple_desc(swp, eqdesc, fd, count);
+	dpaa2_eq_seq_finish(DPAA2_PER_LCORE_DPIO, mbufs, saved,
+		dca_flags, count, ret);
+	return ret;
+}
+
+static __rte_always_inline void
+dpaa2_dev_tx_free_copies(struct qbman_fd *fd, const bool *copied,
+	uint32_t sent, uint32_t count)
+{
+	uint32_t i;
+
+	for (i = sent; i < count; i++) {
+		if (copied[i])
+			dpaa2_dev_free_unsent_copy(&fd[i]);
+	}
+}
+
+static __rte_always_inline void
+dpaa2_dev_tx_free_sent_bufs(struct sw_buf_free *buf_to_free,
+	uint32_t free_count, uint32_t sent)
+{
+	uint32_t i;
+
+	for (i = 0; i < free_count; i++) {
+		if (buf_to_free[i].pkt_id < sent)
+			rte_pktmbuf_free_seg(buf_to_free[i].seg);
+	}
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dev_tx_multi_txq_ordered)
+uint16_t
+dpaa2_dev_tx_multi_txq_ordered(void **queue,
+		struct rte_mbuf **bufs, uint16_t nb_pkts)
+{
+	/* Function to transmit the frames to multiple queues respectively.*/
+	uint32_t loop, retry_count;
+	int32_t ret;
+	struct qbman_fd fd_arr[MAX_TX_RING_SLOTS];
+	uint32_t frames_to_send, num_free_eq_desc = 0;
+	struct rte_mempool *mp;
+	struct qbman_eq_desc eqdesc[MAX_TX_RING_SLOTS];
+	struct dpaa2_queue *dpaa2_q[MAX_TX_RING_SLOTS];
+	struct qbman_swp *swp;
+	struct rte_mbuf *mi;
+	struct rte_eth_dev_data *eth_data;
+	struct dpaa2_dev_priv *priv;
+	struct sw_buf_free buf_to_free[DPAA2_MAX_SGS * MAX_TX_RING_SLOTS];
+	uint32_t free_count = 0;
+	struct rte_mbuf *mbufs[MAX_TX_RING_SLOTS];
+	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
+	uint32_t dca_flags[MAX_TX_RING_SLOTS];
+	uint16_t response_pi[MAX_TX_RING_SLOTS];
+	bool copied[MAX_TX_RING_SLOTS];
+
+	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
+		ret = dpaa2_affine_qbman_swp();
+		if (ret) {
+			DPAA2_PMD_ERR(
+				"Failed to allocate IO portal, tid: %d",
+				rte_gettid());
+			return 0;
+		}
+	}
+	swp = DPAA2_PER_LCORE_PORTAL;
+
+	frames_to_send = RTE_MIN(nb_pkts, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
+
+	for (loop = 0; loop < frames_to_send; loop++) {
+		response_pi[loop] = DPAA2_PER_LCORE_DPIO->eqresp_pi;
+		mbufs[loop] = *bufs;
+		copied[loop] = false;
+		dca_flags[loop] = dpaa2_eq_atomic_flags(*bufs,
+			dpaa2_seq(*bufs), DPAA2_PER_LCORE_DPIO);
+		dpaa2_q[loop] = (struct dpaa2_queue *)queue[loop];
+		eth_data = dpaa2_q[loop]->eth_data;
+		priv = eth_data->dev_private;
+		if (!priv->en_loose_ordered) {
+			if (*dpaa2_seqn(*bufs) & DPAA2_ENQUEUE_FLAG_ORP) {
+				if (!num_free_eq_desc) {
+					num_free_eq_desc = dpaa2_free_eq_descriptors();
+					if (!num_free_eq_desc)
+						goto send_frames;
+				}
+				num_free_eq_desc--;
+			}
+		}
+
+		DPAA2_PMD_DP_DEBUG("===> eth_data =%p, fqid =%d",
+				   eth_data, dpaa2_q[loop]->fqid);
+
+		/* Check if the queue is congested */
+		retry_count = 0;
+		while (qbman_result_SCN_state(dpaa2_q[loop]->cscn)) {
+			retry_count++;
+			/* Retry for some time before giving up */
+			if (retry_count > CONG_RETRY_COUNT)
+				goto send_frames;
+		}
+
+		/* Prepare enqueue descriptor */
+		dpaa2_set_enqueue_descriptor(dpaa2_q[loop], *bufs,
+			dca_flags[loop], &eqdesc[loop]);
+
+		if (likely(RTE_MBUF_DIRECT(*bufs))) {
+			mp = (*bufs)->pool;
+			/* Check the basic scenario and set
+			 * the FD appropriately here itself.
+			 */
+			if (likely(mp && mp->ops_index ==
+				priv->mem_ops_index &&
+				(*bufs)->nb_segs == 1 &&
+				rte_mbuf_refcnt_read((*bufs)) == 1)) {
+				DPAA2_MBUF_TO_CONTIG_FD((*bufs),
+					&fd_arr[loop],
+					mempool_to_bpid(mp));
+				bufs++;
+				continue;
+			}
+		} else {
+			mi = rte_mbuf_from_indirect(*bufs);
+			mp = mi->pool;
+		}
+		if (dpaa2_dev_tx_build_slow_fd(eth_data, *bufs, mp, &fd_arr[loop],
+			buf_to_free, &free_count, loop, &copied[loop]))
+			goto send_frames;
+
+		bufs++;
+	}
+
+send_frames:
+	if (loop < frames_to_send)
+		DPAA2_PER_LCORE_DPIO->eqresp_pi = response_pi[loop];
+	frames_to_send = loop;
+	loop = 0;
+	retry_count = 0;
+	while (loop < frames_to_send) {
+		ret = dpaa2_dev_tx_enqueue_ordered(swp, &eqdesc[loop],
+			&fd_arr[loop], &mbufs[loop], &saved[loop],
+			&dca_flags[loop], frames_to_send - loop);
+		if (likely(ret > 0)) {
+			loop += ret;
+			retry_count = 0;
+		} else {
+			retry_count++;
+			if (retry_count > DPAA2_MAX_TX_RETRY_COUNT) {
+				DPAA2_PMD_ERR("Enqueue made no progress");
+				break;
+			}
+		}
+	}
+
+	if (loop < frames_to_send)
+		DPAA2_PER_LCORE_DPIO->eqresp_pi = response_pi[loop];
+	dpaa2_dev_tx_free_copies(fd_arr, copied, loop, frames_to_send);
+	dpaa2_dev_tx_free_sent_bufs(buf_to_free, free_count, loop);
+	return loop;
+}
+
+/* Handle DCA/ORP and mixed bursts through WRIOP. */
+uint16_t
+dpaa2_dev_tx_ordered(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
+{
+	/* Function to transmit the frames to given device and VQ*/
+	struct dpaa2_queue *dpaa2_q = queue;
+	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
+	struct dpaa2_dev_priv *priv = eth_data->dev_private;
+	struct qbman_fd fd_arr[MAX_TX_RING_SLOTS];
+	struct rte_mbuf *mi, *mbufs[MAX_TX_RING_SLOTS];
+	struct rte_mempool *mp;
+	struct qbman_eq_desc eqdesc[MAX_TX_RING_SLOTS];
+	struct qbman_swp *swp;
+	uint32_t frames_to_send, num_free_eq_desc, loop, retry_count, free_count = 0;
+	int32_t ret;
+	uint16_t num_tx = 0;
+	struct sw_buf_free buf_to_free[DPAA2_MAX_SGS * MAX_TX_RING_SLOTS];
+	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
+	uint32_t dca_flags[MAX_TX_RING_SLOTS];
+	uint16_t response_pi[MAX_TX_RING_SLOTS];
+	bool copied[MAX_TX_RING_SLOTS], build_failed;
+#ifdef RTE_LIBRTE_IEEE1588
+	struct dpaa2_queue *sendq;
+	struct dpaa2_queue *timestamp_queue[MAX_TX_RING_SLOTS];
+	uint32_t i;
+#endif
+
+	if (!nb_pkts)
+		return 0;
+	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
+		ret = dpaa2_affine_qbman_swp();
+		if (ret) {
+			DPAA2_PMD_ERR(
+				"Failed to allocate IO portal, tid: %d",
+				rte_gettid());
+			return 0;
+		}
+	}
+	swp = DPAA2_PER_LCORE_PORTAL;
+
+	DPAA2_PMD_DP_DEBUG("===> eth_data =%p, fqid =%d",
+			   eth_data, dpaa2_q->fqid);
+
+	/* This would also handle normal and atomic queues as any type
+	 * of packet can be enqueued when ordered queues are being used.
+	 */
+	while (nb_pkts) {
+		build_failed = false;
+		free_count = 0;
+		/*Check if the queue is congested*/
+		retry_count = 0;
+		while (qbman_result_SCN_state(dpaa2_q->cscn)) {
+			retry_count++;
+			/* Retry for some time before giving up */
+			if (retry_count > CONG_RETRY_COUNT) {
+				if (dpaa2_q->tm_sw_td)
+					goto sw_td;
+				goto skip_tx;
+			}
+		}
+
+		frames_to_send = RTE_MIN(nb_pkts, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
+
+		num_free_eq_desc = 0;
+
+		for (loop = 0; loop < frames_to_send; loop++) {
+			response_pi[loop] = DPAA2_PER_LCORE_DPIO->eqresp_pi;
+			mbufs[loop] = *bufs;
+			copied[loop] = false;
+			dca_flags[loop] = dpaa2_eq_atomic_flags(*bufs,
+				dpaa2_seq(*bufs), DPAA2_PER_LCORE_DPIO);
+			if (!priv->en_loose_ordered &&
+				(*dpaa2_seqn(*bufs) & DPAA2_ENQUEUE_FLAG_ORP)) {
+				if (!num_free_eq_desc)
+					num_free_eq_desc = dpaa2_free_eq_descriptors();
+				if (!num_free_eq_desc)
+					goto send_n_return;
+				num_free_eq_desc--;
+			}
+			/*Prepare enqueue descriptor*/
+#ifdef RTE_LIBRTE_IEEE1588
+			sendq =
+#endif
+				dpaa2_set_enqueue_descriptor(dpaa2_q, *bufs,
+					dca_flags[loop], &eqdesc[loop]);
+#ifdef RTE_LIBRTE_IEEE1588
+			timestamp_queue[loop] = NULL;
+			if ((*bufs)->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST) {
+				if (!sendq->tx_conf_queue) {
+					DPAA2_PMD_ERR("No Tx confirmation queue for timestamp");
+					goto send_n_return;
+				}
+				timestamp_queue[loop] = sendq->tx_conf_queue;
+			}
+#endif
+
+			if (likely(RTE_MBUF_DIRECT(*bufs))) {
+				mp = (*bufs)->pool;
+				/* Check the basic scenario and set
+				 * the FD appropriately here itself.
+				 */
+				if (likely(mp && mp->ops_index ==
+				    priv->mem_ops_index &&
+				    (*bufs)->nb_segs == 1 &&
+				    rte_mbuf_refcnt_read((*bufs)) == 1)) {
+					DPAA2_MBUF_TO_CONTIG_FD((*bufs), &fd_arr[loop],
+						mempool_to_bpid(mp));
+					goto fd_ready;
+				}
+			} else {
+				mi = rte_mbuf_from_indirect(*bufs);
+				mp = mi->pool;
+			}
+			if (unlikely(RTE_MBUF_HAS_EXTBUF(*bufs))) {
+				if (unlikely((*bufs)->nb_segs > 1)) {
+					mp = (*bufs)->pool;
+					if (eth_mbuf_to_sg_fd(*bufs,
+						priv->tx_sg_pool, &fd_arr[loop],
+						buf_to_free, &free_count, loop,
+						mempool_to_bpid(mp)))
+						goto send_n_return;
+				} else {
+					eth_mbuf_to_fd(*bufs, &fd_arr[loop],
+						buf_to_free, &free_count, loop, 0);
+				}
+				goto fd_ready;
+			}
+			if (dpaa2_dev_tx_build_slow_fd(eth_data, *bufs, mp, &fd_arr[loop],
+				buf_to_free, &free_count, loop, &copied[loop]))
+				goto send_n_return;
+fd_ready:
+#ifdef RTE_LIBRTE_IEEE1588
+			enable_tx_tstamp(&fd_arr[loop]);
+			if (timestamp_queue[loop])
+				dpaa2_dev_tx_conf(timestamp_queue[loop]);
+#endif
+			bufs++;
+		}
+
+		goto send_frames;
+send_n_return:
+		build_failed = true;
+		DPAA2_PER_LCORE_DPIO->eqresp_pi = response_pi[loop];
+send_frames:
+		frames_to_send = loop;
+		loop = 0;
+		retry_count = 0;
+		while (loop < frames_to_send) {
+			ret = dpaa2_dev_tx_enqueue_ordered(swp, &eqdesc[loop],
+				&fd_arr[loop], &mbufs[loop], &saved[loop],
+				&dca_flags[loop], frames_to_send - loop);
+			if (unlikely(ret <= 0)) {
+				retry_count++;
+				if (retry_count > DPAA2_MAX_TX_RETRY_COUNT) {
+					DPAA2_PMD_ERR("Enqueue made no progress");
+					break;
+				}
+			} else {
+#ifdef RTE_LIBRTE_IEEE1588
+				for (i = loop; i < loop + (uint32_t)ret; i++) {
+					if (timestamp_queue[i]) {
+						priv->next_tx_conf_queue = timestamp_queue[i];
+						priv->tx_timestamp = 0;
+					}
+				}
+#endif
+				loop += ret;
+				retry_count = 0;
+			}
+		}
+
+		num_tx += loop;
+		nb_pkts -= loop;
+		if (loop < frames_to_send)
+			DPAA2_PER_LCORE_DPIO->eqresp_pi = response_pi[loop];
+		dpaa2_dev_tx_free_sent_bufs(buf_to_free, free_count, loop);
+		free_count = 0;
+		dpaa2_dev_tx_free_copies(fd_arr, copied, loop, frames_to_send);
+		if (build_failed || loop < frames_to_send)
+			break;
+	}
+skip_tx:
+	dpaa2_q->tx_pkts += num_tx;
+	return num_tx;
+sw_td:
+	/* free the pending buffers */
+	rte_pktmbuf_free_bulk(bufs, nb_pkts);
+
+	num_tx += nb_pkts;
+	dpaa2_q->tx_pkts += num_tx;
+
+	return num_tx;
+}
+
 /*
  * Callback to handle sending packets through WRIOP based interface
  */
@@ -1697,32 +2174,22 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 	uint32_t flags[MAX_TX_RING_SLOTS] = {0};
 	struct sw_buf_free buf_to_free[DPAA2_MAX_SGS * MAX_TX_RING_SLOTS];
 	uint32_t free_count = 0;
+	uint32_t batch_free_start;
+	uint32_t prefix_sent = 0;
+	bool ordered = false;
+
+	if (!nb_pkts)
+		return 0;
 
 	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
 		ret = dpaa2_affine_qbman_swp();
 		if (ret) {
-			DPAA2_PMD_ERR(
-				"Failed to allocate IO portal, tid: %d",
+			DPAA2_PMD_ERR("Failed to allocate IO portal, tid: %d",
 				rte_gettid());
 			return 0;
 		}
 	}
 	swp = DPAA2_PER_LCORE_PORTAL;
-
-	DPAA2_PMD_DP_DEBUG("===> eth_data =%p, fqid =%d",
-			eth_data, dpaa2_q->fqid);
-
-#ifdef RTE_LIBRTE_IEEE1588
-	/* IEEE1588 driver need pointer to tx confirmation queue
-	 * corresponding to last packet transmitted for reading
-	 * the timestamp
-	 */
-	if ((*bufs)->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST) {
-		priv->next_tx_conf_queue = dpaa2_q->tx_conf_queue;
-		dpaa2_dev_tx_conf(dpaa2_q->tx_conf_queue);
-		priv->tx_timestamp = 0;
-	}
-#endif
 
 	/*Prepare enqueue descriptor*/
 	qbman_eq_desc_clear(&eqdesc);
@@ -1731,6 +2198,9 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 
 	/*Clear the unused FD fields before sending*/
 	while (nb_pkts) {
+		frames_to_send = RTE_MIN(nb_pkts, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
+		batch_free_start = free_count;
+
 		/*Check if the queue is congested*/
 		retry_count = 0;
 		while (qbman_result_SCN_state(dpaa2_q->cscn)) {
@@ -1743,19 +2213,18 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 			}
 		}
 
-		frames_to_send = RTE_MIN(nb_pkts, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
-
 		for (loop = 0; loop < frames_to_send; loop++) {
-			if (*dpaa2_seqn(*bufs)) {
-				uint8_t dqrr_index = *dpaa2_seqn(*bufs) - 1;
-
-				flags[loop] = QBMAN_ENQUEUE_FLAG_DCA |
-						dqrr_index;
-				DPAA2_PER_LCORE_DQRR_SIZE--;
-				DPAA2_PER_LCORE_DQRR_HELD &= ~(UINT64_C(1) << dqrr_index);
-				*dpaa2_seqn(*bufs) = DPAA2_INVALID_MBUF_SEQN;
+			if (unlikely(*dpaa2_seqn(*bufs) &
+				(DPAA2_ENQUEUE_FLAG_ORP | QBMAN_ENQUEUE_FLAG_DCA)))
+				goto send_ordered;
+#ifdef RTE_LIBRTE_IEEE1588
+			if (!num_tx && !loop &&
+				((*bufs)->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST)) {
+				priv->next_tx_conf_queue = dpaa2_q->tx_conf_queue;
+				dpaa2_dev_tx_conf(dpaa2_q->tx_conf_queue);
+				priv->tx_timestamp = 0;
 			}
-
+#endif
 			if (likely(RTE_MBUF_DIRECT(*bufs))) {
 				mp = (*bufs)->pool;
 				/* Check the basic scenario and set
@@ -1766,7 +2235,8 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				    (*bufs)->nb_segs == 1 &&
 				    rte_mbuf_refcnt_read((*bufs)) == 1)) {
 					DPAA2_MBUF_TO_CONTIG_FD((*bufs),
-					&fd_arr[loop], mempool_to_bpid(mp));
+						&fd_arr[loop],
+						mempool_to_bpid(mp));
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 					rte_mempool_check_cookies
 						(rte_mempool_from_obj((void *)*bufs),
@@ -1782,24 +2252,16 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				mi = rte_mbuf_from_indirect(*bufs);
 				mp = mi->pool;
 			}
-
 			if (unlikely(RTE_MBUF_HAS_EXTBUF(*bufs))) {
 				if (unlikely((*bufs)->nb_segs > 1)) {
 					mp = (*bufs)->pool;
-					if (eth_mbuf_to_sg_fd(*bufs,
-							      priv->tx_sg_pool,
-							      &fd_arr[loop],
-							      buf_to_free,
-							      &free_count,
-							      loop,
-							      mempool_to_bpid(mp)))
+					if (eth_mbuf_to_sg_fd(*bufs, priv->tx_sg_pool,
+						&fd_arr[loop], buf_to_free, &free_count,
+						loop, mempool_to_bpid(mp)))
 						goto send_n_return;
 				} else {
-					eth_mbuf_to_fd(*bufs,
-							&fd_arr[loop],
-							buf_to_free,
-							&free_count,
-							loop, 0);
+					eth_mbuf_to_fd(*bufs, &fd_arr[loop],
+						buf_to_free, &free_count, loop, 0);
 				}
 				bufs++;
 #ifdef RTE_LIBRTE_IEEE1588
@@ -1807,7 +2269,6 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 #endif
 				continue;
 			}
-
 			/* Not a hw_pkt pool allocated frame */
 			if (unlikely(!mp)) {
 				DPAA2_PMD_ERR("Tx packet has no mempool");
@@ -1817,8 +2278,8 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 			if (mp->ops_index != priv->mem_ops_index) {
 				DPAA2_PMD_WARN("Non DPAA2 buffer pool");
 				if (unlikely((*bufs)->nb_segs > 1)) {
-					DPAA2_PMD_ERR("S/G support not added"
-						" for non hw offload buffer");
+					DPAA2_PMD_ERR(
+						"S/G not supp for non hw offload buffer");
 					goto send_n_return;
 				}
 				if (eth_copy_mbuf_to_fd(eth_data, *bufs,
@@ -1883,474 +2344,44 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 
 	return num_tx;
 
+send_ordered:
+	/* Do not submit the event suffix until the ordinary prefix is accepted. */
+	frames_to_send = loop;
+	ordered = true;
 send_n_return:
 	/* send any already prepared fd */
 	if (loop) {
-		unsigned int i = 0;
-
 		retry_count = 0;
-		while (i < loop) {
+		while (prefix_sent < loop) {
 			ret = qbman_swp_enqueue_multiple(swp, &eqdesc,
-							 &fd_arr[i],
-							 &flags[i],
-							 loop - i);
-			if (unlikely(ret < 0)) {
-				retry_count++;
-				if (retry_count > DPAA2_MAX_TX_RETRY_COUNT)
-					break;
-			} else {
-				i += ret;
-				retry_count = 0;
-			}
-		}
-		num_tx += i;
-	}
-skip_tx:
-	dpaa2_q->tx_pkts += num_tx;
-	for (loop = 0; loop < free_count; loop++) {
-		if (buf_to_free[loop].pkt_id < num_tx)
-			rte_pktmbuf_free_seg(buf_to_free[loop].seg);
-	}
-
-	return num_tx;
-sw_td:
-	for (loop = 0; loop < free_count; loop++) {
-		if (buf_to_free[loop].pkt_id < num_tx)
-			rte_pktmbuf_free_seg(buf_to_free[loop].seg);
-	}
-
-	/* free the pending buffers */
-	rte_pktmbuf_free_bulk(bufs, nb_pkts);
-
-	num_tx += nb_pkts;
-	dpaa2_q->tx_pkts += num_tx;
-
-	return num_tx;
-}
-
-void
-dpaa2_dev_free_eqresp_buf(uint16_t eqresp_ci,
-	struct dpaa2_queue *dpaa2_q)
-{
-	const struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
-	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
-	struct qbman_fd *fd;
-	struct rte_mbuf *m;
-
-	fd = qbman_result_eqresp_fd(&dpio_dev->eqresp[eqresp_ci]);
-
-	m = dpaa2_dev_fd_to_mbuf(priv, fd);
-	rte_pktmbuf_free(m);
-}
-
-static void
-dpaa2_set_enqueue_descriptor(struct dpaa2_queue *dpaa2_q,
-			     struct rte_mbuf *m,
-			     struct qbman_eq_desc *eqdesc)
-{
-	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
-	struct dpaa2_dev_priv *priv = eth_data->dev_private;
-	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
-	struct eqresp_metadata *eqresp_meta;
-	uint16_t orpid, seqnum;
-	uint8_t dq_idx;
-
-	qbman_eq_desc_set_fq(eqdesc, dpaa2_q->fqid);
-
-	if (*dpaa2_seqn(m) & DPAA2_ENQUEUE_FLAG_ORP) {
-		orpid = (*dpaa2_seqn(m) & DPAA2_EQCR_OPRID_MASK) >>
-			DPAA2_EQCR_OPRID_SHIFT;
-		seqnum = (*dpaa2_seqn(m) & DPAA2_EQCR_SEQNUM_MASK) >>
-			DPAA2_EQCR_SEQNUM_SHIFT;
-
-		if (!priv->en_loose_ordered) {
-			qbman_eq_desc_set_orp(eqdesc, 1, orpid, seqnum, 0);
-			qbman_eq_desc_set_response(eqdesc, (uint64_t)
-				DPAA2_VADDR_TO_IOVA(&dpio_dev->eqresp[
-				dpio_dev->eqresp_pi]), 1);
-			qbman_eq_desc_set_token(eqdesc, 1);
-
-			eqresp_meta = &dpio_dev->eqresp_meta[
-				dpio_dev->eqresp_pi];
-			eqresp_meta->dpaa2_q = dpaa2_q;
-			eqresp_meta->mp = m->pool;
-
-			dpio_dev->eqresp_pi + 1 < MAX_EQ_RESP_ENTRIES ?
-				dpio_dev->eqresp_pi++ :
-				(dpio_dev->eqresp_pi = 0);
-		} else {
-			qbman_eq_desc_set_orp(eqdesc, 0, orpid, seqnum, 0);
-		}
-	} else {
-		dq_idx = *dpaa2_seqn(m) - 1;
-		qbman_eq_desc_set_dca(eqdesc, 1, dq_idx, 0);
-		DPAA2_PER_LCORE_DQRR_SIZE--;
-		DPAA2_PER_LCORE_DQRR_HELD &= ~(UINT64_C(1) << dq_idx);
-	}
-	*dpaa2_seqn(m) = DPAA2_INVALID_MBUF_SEQN;
-}
-
-RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dev_tx_multi_txq_ordered)
-uint16_t
-dpaa2_dev_tx_multi_txq_ordered(void **queue,
-		struct rte_mbuf **bufs, uint16_t nb_pkts)
-{
-	/* Function to transmit the frames to multiple queues respectively.*/
-	uint32_t loop, i, retry_count;
-	int32_t ret;
-	struct qbman_fd fd_arr[MAX_TX_RING_SLOTS];
-	uint32_t frames_to_send, num_free_eq_desc = 0;
-	struct rte_mempool *mp;
-	struct qbman_eq_desc eqdesc[MAX_TX_RING_SLOTS];
-	struct dpaa2_queue *dpaa2_q[MAX_TX_RING_SLOTS];
-	struct qbman_swp *swp;
-	uint16_t bpid;
-	struct rte_mbuf *mi;
-	struct rte_eth_dev_data *eth_data;
-	struct dpaa2_dev_priv *priv;
-	struct dpaa2_queue *order_sendq;
-	struct sw_buf_free buf_to_free[DPAA2_MAX_SGS * MAX_TX_RING_SLOTS];
-	uint32_t free_count = 0;
-
-	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
-		ret = dpaa2_affine_qbman_swp();
-		if (ret) {
-			DPAA2_PMD_ERR(
-				"Failed to allocate IO portal, tid: %d",
-				rte_gettid());
-			return 0;
-		}
-	}
-	swp = DPAA2_PER_LCORE_PORTAL;
-
-	frames_to_send = RTE_MIN(nb_pkts, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
-
-	for (loop = 0; loop < frames_to_send; loop++) {
-		dpaa2_q[loop] = (struct dpaa2_queue *)queue[loop];
-		eth_data = dpaa2_q[loop]->eth_data;
-		priv = eth_data->dev_private;
-		if (!priv->en_loose_ordered) {
-			if (*dpaa2_seqn(*bufs) & DPAA2_ENQUEUE_FLAG_ORP) {
-				if (!num_free_eq_desc) {
-					num_free_eq_desc = dpaa2_free_eq_descriptors();
-					if (!num_free_eq_desc)
-						goto send_frames;
-				}
-				num_free_eq_desc--;
-			}
-		}
-
-		DPAA2_PMD_DP_DEBUG("===> eth_data =%p, fqid =%d",
-				   eth_data, dpaa2_q[loop]->fqid);
-
-		/* Check if the queue is congested */
-		retry_count = 0;
-		while (qbman_result_SCN_state(dpaa2_q[loop]->cscn)) {
-			retry_count++;
-			/* Retry for some time before giving up */
-			if (retry_count > CONG_RETRY_COUNT)
-				goto send_frames;
-		}
-
-		/* Prepare enqueue descriptor */
-		qbman_eq_desc_clear(&eqdesc[loop]);
-
-		if (*dpaa2_seqn(*bufs) && priv->en_ordered) {
-			order_sendq = (struct dpaa2_queue *)priv->tx_vq[0];
-			dpaa2_set_enqueue_descriptor(order_sendq,
-						     (*bufs),
-						     &eqdesc[loop]);
-		} else {
-			qbman_eq_desc_set_no_orp(&eqdesc[loop],
-							 DPAA2_EQ_RESP_ERR_FQ);
-			qbman_eq_desc_set_fq(&eqdesc[loop],
-						     dpaa2_q[loop]->fqid);
-		}
-
-		if (likely(RTE_MBUF_DIRECT(*bufs))) {
-			mp = (*bufs)->pool;
-			/* Check the basic scenario and set
-			 * the FD appropriately here itself.
-			 */
-			if (likely(mp && mp->ops_index ==
-				priv->mem_ops_index &&
-				(*bufs)->nb_segs == 1 &&
-				rte_mbuf_refcnt_read((*bufs)) == 1)) {
-				DPAA2_MBUF_TO_CONTIG_FD((*bufs),
-					&fd_arr[loop],
-					mempool_to_bpid(mp));
-				bufs++;
-				continue;
-			}
-		} else {
-			mi = rte_mbuf_from_indirect(*bufs);
-			mp = mi->pool;
-		}
-		/* Not a hw_pkt pool allocated frame */
-		if (unlikely(!mp)) {
-			DPAA2_PMD_ERR("Tx packet has no mempool");
-			goto send_frames;
-		}
-
-		if (mp->ops_index != priv->mem_ops_index) {
-			DPAA2_PMD_WARN("Non DPAA2 buffer pool");
-			if (unlikely((*bufs)->nb_segs > 1)) {
-				DPAA2_PMD_ERR(
-					"S/G not supp for non hw offload buffer");
-				goto send_frames;
-			}
-			if (eth_copy_mbuf_to_fd(eth_data, *bufs,
-						&fd_arr[loop])) {
-				goto send_frames;
-			}
-			/* free the original packet */
-			rte_pktmbuf_free(*bufs);
-		} else {
-			bpid = mempool_to_bpid(mp);
-			if (unlikely((*bufs)->nb_segs > 1)) {
-				if (eth_mbuf_to_sg_fd(*bufs,
-						      priv->tx_sg_pool,
-						      &fd_arr[loop],
-						      buf_to_free,
-						      &free_count,
-						      loop,
-						      bpid))
-					goto send_frames;
-			} else {
-				eth_mbuf_to_fd(*bufs,
-						&fd_arr[loop],
-						buf_to_free,
-						&free_count,
-						loop, bpid);
-			}
-		}
-
-		bufs++;
-	}
-
-send_frames:
-	frames_to_send = loop;
-	loop = 0;
-	retry_count = 0;
-	while (loop < frames_to_send) {
-		ret = qbman_swp_enqueue_multiple_desc(swp, &eqdesc[loop],
-				&fd_arr[loop],
-				frames_to_send - loop);
-		if (likely(ret > 0)) {
-			loop += ret;
-			retry_count = 0;
-		} else {
-			retry_count++;
-			if (retry_count > DPAA2_MAX_TX_RETRY_COUNT)
-				break;
-		}
-	}
-
-	for (i = 0; i < free_count; i++) {
-		if (buf_to_free[i].pkt_id < loop)
-			rte_pktmbuf_free_seg(buf_to_free[i].seg);
-	}
-	return loop;
-}
-
-/* Callback to handle sending ordered packets through WRIOP based interface */
-uint16_t
-dpaa2_dev_tx_ordered(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
-{
-	/* Function to transmit the frames to given device and VQ*/
-	struct dpaa2_queue *dpaa2_q = (struct dpaa2_queue *)queue;
-	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
-	struct dpaa2_dev_priv *priv = eth_data->dev_private;
-	struct dpaa2_queue *order_sendq = (struct dpaa2_queue *)priv->tx_vq[0];
-	struct qbman_fd fd_arr[MAX_TX_RING_SLOTS];
-	struct rte_mbuf *mi;
-	struct rte_mempool *mp;
-	struct qbman_eq_desc eqdesc[MAX_TX_RING_SLOTS];
-	struct qbman_swp *swp;
-	uint32_t frames_to_send, num_free_eq_desc;
-	uint32_t loop, retry_count;
-	int32_t ret;
-	uint16_t num_tx = 0;
-	uint16_t bpid;
-	struct sw_buf_free buf_to_free[DPAA2_MAX_SGS * MAX_TX_RING_SLOTS];
-	uint32_t free_count = 0;
-
-	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
-		ret = dpaa2_affine_qbman_swp();
-		if (ret) {
-			DPAA2_PMD_ERR(
-				"Failed to allocate IO portal, tid: %d",
-				rte_gettid());
-			return 0;
-		}
-	}
-	swp = DPAA2_PER_LCORE_PORTAL;
-
-	DPAA2_PMD_DP_DEBUG("===> eth_data =%p, fqid =%d",
-			   eth_data, dpaa2_q->fqid);
-
-	/* This would also handle normal and atomic queues as any type
-	 * of packet can be enqueued when ordered queues are being used.
-	 */
-	while (nb_pkts) {
-		/*Check if the queue is congested*/
-		retry_count = 0;
-		while (qbman_result_SCN_state(dpaa2_q->cscn)) {
-			retry_count++;
-			/* Retry for some time before giving up */
-			if (retry_count > CONG_RETRY_COUNT) {
-				if (dpaa2_q->tm_sw_td)
-					goto sw_td;
-				goto skip_tx;
-			}
-		}
-
-		frames_to_send = RTE_MIN(nb_pkts, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
-
-		if (!priv->en_loose_ordered) {
-			if (*dpaa2_seqn(*bufs) & DPAA2_ENQUEUE_FLAG_ORP) {
-				num_free_eq_desc = dpaa2_free_eq_descriptors();
-				if (num_free_eq_desc < frames_to_send)
-					frames_to_send = num_free_eq_desc;
-			}
-		}
-
-		for (loop = 0; loop < frames_to_send; loop++) {
-			/*Prepare enqueue descriptor*/
-			qbman_eq_desc_clear(&eqdesc[loop]);
-
-			if (*dpaa2_seqn(*bufs)) {
-				/* Use only queue 0 for Tx in case of atomic/
-				 * ordered packets as packets can get unordered
-				 * when being transmitted out from the interface
-				 */
-				dpaa2_set_enqueue_descriptor(order_sendq,
-							     (*bufs),
-							     &eqdesc[loop]);
-			} else {
-				qbman_eq_desc_set_no_orp(&eqdesc[loop],
-							 DPAA2_EQ_RESP_ERR_FQ);
-				qbman_eq_desc_set_fq(&eqdesc[loop],
-						     dpaa2_q->fqid);
-			}
-
-			if (likely(RTE_MBUF_DIRECT(*bufs))) {
-				mp = (*bufs)->pool;
-				/* Check the basic scenario and set
-				 * the FD appropriately here itself.
-				 */
-				if (likely(mp && mp->ops_index ==
-				    priv->mem_ops_index &&
-				    (*bufs)->nb_segs == 1 &&
-				    rte_mbuf_refcnt_read((*bufs)) == 1)) {
-					DPAA2_MBUF_TO_CONTIG_FD((*bufs),
-						&fd_arr[loop],
-						mempool_to_bpid(mp));
-					bufs++;
-					continue;
-				}
-			} else {
-				mi = rte_mbuf_from_indirect(*bufs);
-				mp = mi->pool;
-			}
-			/* Not a hw_pkt pool allocated frame */
-			if (unlikely(!mp)) {
-				DPAA2_PMD_ERR("Tx packet has no mempool");
-				goto send_n_return;
-			}
-
-			if (mp->ops_index != priv->mem_ops_index) {
-				DPAA2_PMD_WARN("Non DPAA2 buffer pool");
-				if (unlikely((*bufs)->nb_segs > 1)) {
-					DPAA2_PMD_ERR(
-						"S/G not supp for non hw offload buffer");
-					goto send_n_return;
-				}
-				if (eth_copy_mbuf_to_fd(eth_data, *bufs,
-							&fd_arr[loop])) {
-					goto send_n_return;
-				}
-				/* free the original packet */
-				rte_pktmbuf_free(*bufs);
-			} else {
-				bpid = mempool_to_bpid(mp);
-				if (unlikely((*bufs)->nb_segs > 1)) {
-					if (eth_mbuf_to_sg_fd(*bufs,
-							      priv->tx_sg_pool,
-							      &fd_arr[loop],
-							      buf_to_free,
-							      &free_count,
-							      loop,
-							      bpid))
-						goto send_n_return;
-				} else {
-					eth_mbuf_to_fd(*bufs,
-							&fd_arr[loop],
-							buf_to_free,
-							&free_count,
-							loop, bpid);
-				}
-			}
-			bufs++;
-		}
-
-		loop = 0;
-		retry_count = 0;
-		while (loop < frames_to_send) {
-			ret = qbman_swp_enqueue_multiple_desc(swp,
-					&eqdesc[loop], &fd_arr[loop],
-					frames_to_send - loop);
-			if (unlikely(ret < 0)) {
+				&fd_arr[prefix_sent], &flags[prefix_sent],
+				loop - prefix_sent);
+			if (unlikely(ret < 0 || (ordered && !ret))) {
 				retry_count++;
 				if (retry_count > DPAA2_MAX_TX_RETRY_COUNT) {
-					num_tx += loop;
-					nb_pkts -= loop;
-					goto send_n_return;
+					if (ordered)
+						DPAA2_PMD_ERR("Enqueue made no progress");
+					break;
 				}
 			} else {
-				loop += ret;
+				prefix_sent += ret;
 				retry_count = 0;
 			}
 		}
-
-		num_tx += loop;
-		nb_pkts -= loop;
-	}
-	dpaa2_q->tx_pkts += num_tx;
-	for (loop = 0; loop < free_count; loop++) {
-		if (buf_to_free[loop].pkt_id < num_tx)
-			rte_pktmbuf_free_seg(buf_to_free[loop].seg);
-	}
-
-	return num_tx;
-
-send_n_return:
-	/* send any already prepared fd */
-	if (loop) {
-		unsigned int i = 0;
-
-		retry_count = 0;
-		while (i < loop) {
-			ret = qbman_swp_enqueue_multiple_desc(swp,
-				       &eqdesc[i], &fd_arr[i], loop - i);
-			if (unlikely(ret < 0)) {
-				retry_count++;
-				if (retry_count > DPAA2_MAX_TX_RETRY_COUNT)
-					break;
-			} else {
-				i += ret;
-				retry_count = 0;
-			}
-		}
-		num_tx += i;
+		num_tx += prefix_sent;
 	}
 skip_tx:
 	dpaa2_q->tx_pkts += num_tx;
 	for (loop = 0; loop < free_count; loop++) {
-		if (buf_to_free[loop].pkt_id < num_tx)
+		if (ordered ?
+			(loop < batch_free_start || buf_to_free[loop].pkt_id < prefix_sent) :
+			buf_to_free[loop].pkt_id < num_tx)
 			rte_pktmbuf_free_seg(buf_to_free[loop].seg);
 	}
 
+	if (ordered && prefix_sent == frames_to_send)
+		return num_tx + dpaa2_dev_tx_ordered(queue, bufs,
+			nb_pkts - frames_to_send);
 	return num_tx;
 sw_td:
 	for (loop = 0; loop < free_count; loop++) {

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2018-2019 NXP
+ * Copyright 2018-2019, 2026 NXP
  */
+
+#include <errno.h>
 
 #include <rte_stdatomic.h>
 #include <rte_common.h>
@@ -20,6 +22,7 @@
 #include <bus_vdev_driver.h>
 #include <rte_test.h>
 #include <bus_fslmc_driver.h>
+#include <dpaa2_hw_pvt.h>
 
 #include "dpaa2_eventdev.h"
 #include "dpaa2_eventdev_logs.h"
@@ -37,6 +40,77 @@ static int unsupported;
 
 static int evdev;
 static struct rte_mempool *eventdev_test_mempool;
+
+static int
+test_atomic_seq_metadata(void)
+{
+	struct dpaa2_dpio_dev owner = {0}, other = {0};
+	struct rte_mbuf packets[2] = {0};
+	struct rte_mbuf *mbufs[] = {&packets[0], &packets[1]};
+	struct dpaa2_seq_t saved[2];
+	uint32_t flags[2], i;
+
+	for (i = 0; i < RTE_DIM(mbufs); i++) {
+		*dpaa2_seq(mbufs[i]) = (struct dpaa2_seq_t){
+			.seqn = QBMAN_ENQUEUE_FLAG_DCA | i,
+			.generation = 1,
+			.seq_dpio_dq = &owner,
+		};
+		owner.dpaa2_held_bufs.mbuf[i] = mbufs[i];
+		owner.dpaa2_held_bufs.generation[i] = 1;
+		owner.dpaa2_held_bufs.dqrr_held |= UINT64_C(1) << i;
+		owner.dpaa2_held_bufs.dqrr_size++;
+		flags[i] = dpaa2_eq_atomic_flags(mbufs[i], dpaa2_seq(mbufs[i]), &owner);
+		RTE_TEST_ASSERT_EQUAL(flags[i], QBMAN_ENQUEUE_FLAG_DCA | i,
+			"Matching DPIO rejected DCA");
+		RTE_TEST_ASSERT_EQUAL(dpaa2_eq_atomic_flags(mbufs[i],
+			dpaa2_seq(mbufs[i]), &other), 0, "Cross-DPIO DCA accepted");
+	}
+
+	owner.dpaa2_held_bufs.generation[0]++;
+	RTE_TEST_ASSERT_EQUAL(dpaa2_eq_atomic_flags(mbufs[0], dpaa2_seq(mbufs[0]),
+		&owner), 0, "Stale DQRR generation accepted");
+	owner.dpaa2_held_bufs.generation[0]--;
+	dpaa2_eq_seq_prepare(mbufs, saved, RTE_DIM(mbufs));
+	RTE_TEST_ASSERT_EQUAL(*dpaa2_seqn(mbufs[0]), 0, "Metadata not cleared");
+	dpaa2_eq_seq_finish(&owner, mbufs, saved, flags, RTE_DIM(mbufs), -EBUSY);
+	RTE_TEST_ASSERT_EQUAL(*dpaa2_seqn(mbufs[0]), flags[0],
+		"Failed enqueue did not restore metadata");
+	RTE_TEST_ASSERT_EQUAL(owner.dpaa2_held_bufs.dqrr_size, 2,
+		"Failed enqueue released context");
+
+	dpaa2_eq_seq_prepare(mbufs, saved, RTE_DIM(mbufs));
+	mbufs[0] = NULL; /* Accepted payload must not be accessed after enqueue. */
+	dpaa2_eq_seq_finish(&owner, mbufs, saved, flags, RTE_DIM(mbufs), 1);
+	RTE_TEST_ASSERT_EQUAL(owner.dpaa2_held_bufs.dqrr_size, 1,
+		"Partial enqueue released the wrong number of contexts");
+	RTE_TEST_ASSERT_EQUAL(owner.dpaa2_held_bufs.dqrr_held, UINT64_C(2),
+		"Unsent context was released");
+	RTE_TEST_ASSERT_EQUAL(*dpaa2_seqn(mbufs[1]), flags[1],
+		"Unsent metadata was not restored");
+
+	*dpaa2_seqn(mbufs[1]) = DPAA2_ENQUEUE_FLAG_ORP | (3U << DPAA2_EQCR_OPRID_SHIFT) | 7;
+	RTE_TEST_ASSERT_EQUAL(dpaa2_eq_atomic_flags(mbufs[1], dpaa2_seq(mbufs[1]),
+		&owner), 0, "ORP treated as DCA");
+	flags[1] = 0;
+	dpaa2_eq_seq_prepare(&mbufs[1], &saved[1], 1);
+	dpaa2_eq_seq_finish(&owner, &mbufs[1], &saved[1], &flags[1], 1, 0);
+	RTE_TEST_ASSERT_EQUAL(*dpaa2_seqn(mbufs[1]), saved[1].seqn,
+		"ORP retry lost sequence metadata");
+
+	*dpaa2_seqn(mbufs[1]) = DPAA2_INVALID_MBUF_SEQN;
+	mbufs[1]->ol_flags = RTE_MBUF_F_TX_IPV4;
+	RTE_TEST_ASSERT_EQUAL(dpaa2_eq_atomic_flags(mbufs[1], dpaa2_seq(mbufs[1]),
+		&owner), 0, "Zero sequence treated as DCA");
+	dpaa2_eq_seq_prepare(&mbufs[1], &saved[1], 1);
+	RTE_TEST_ASSERT_NULL(mbufs[1], "Ordinary mbuf entered metadata rollback");
+	dpaa2_eq_seq_finish(&owner, &mbufs[1], &saved[1], &flags[1], 1, 0);
+	RTE_TEST_ASSERT_EQUAL(packets[1].ol_flags, RTE_MBUF_F_TX_IPV4,
+		"Ordinary mbuf offload flags changed after failed enqueue");
+	RTE_TEST_ASSERT_EQUAL(*dpaa2_seqn(&packets[1]), DPAA2_INVALID_MBUF_SEQN,
+		"Ordinary mbuf sequence changed after failed enqueue");
+	return 0;
+}
 
 struct event_attr {
 	uint32_t flow_id;
@@ -797,6 +871,8 @@ test_eventdev_dpaa2(void)
 {
 	testsuite_setup();
 
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_atomic_seq_metadata);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_simple_enqdeq_atomic);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,

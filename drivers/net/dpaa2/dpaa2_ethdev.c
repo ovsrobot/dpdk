@@ -522,15 +522,12 @@ dpaa2_dev_rx_burst_mode_get(struct rte_eth_dev *dev,
 
 static int
 dpaa2_dev_tx_burst_mode_get(struct rte_eth_dev *dev,
-			__rte_unused uint16_t queue_id,
-			struct rte_eth_burst_mode *mode)
+	__rte_unused uint16_t queue_id, struct rte_eth_burst_mode *mode)
 {
 	eth_tx_burst_t pkt_burst = dev->tx_pkt_burst;
 
 	if (pkt_burst == dpaa2_dev_tx)
-		snprintf(mode->info, sizeof(mode->info), "%s", "Scalar");
-	else if (pkt_burst == dpaa2_dev_tx_ordered)
-		snprintf(mode->info, sizeof(mode->info), "%s", "Ordered");
+		snprintf(mode->info, sizeof(mode->info), "%s", "Scalar and Ordered");
 	else if (pkt_burst == rte_eth_pkt_burst_dummy)
 		snprintf(mode->info, sizeof(mode->info), "%s", "Dummy");
 	else
@@ -1701,10 +1698,6 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 	 * event is not missed if the MAC negotiates quickly.
 	 */
 	dpaa2_dev_set_link_up(dev);
-
-	/* Change the tx burst function if ordered queues are used */
-	if (priv->en_ordered)
-		dev->tx_pkt_burst = dpaa2_dev_tx_ordered;
 
 	for (i = 0; i < dev->data->nb_rx_queues; i++)
 		dev->data->rx_queue_state[i] = RTE_ETH_QUEUE_STATE_STARTED;
@@ -2970,8 +2963,7 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		cfg.destination.hold_active = 1;
 	}
 
-	if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ORDERED &&
-			!eth_priv->en_ordered) {
+	if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ORDERED) {
 		struct opr_cfg ocfg;
 
 		/* Restoration window size = 256 frames */
@@ -2995,8 +2987,6 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 			DPAA2_PMD_ERR("Error setting opr: ret: %d", ret);
 			return ret;
 		}
-
-		eth_priv->en_ordered = 1;
 	}
 
 	options |= DPNI_QUEUE_OPT_USER_CTX;

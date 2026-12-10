@@ -54,9 +54,21 @@
 /* Retain failed-probe resources independently of the vdev lifetime. */
 static struct dpaa2_eventdev *dpaa2_pending_cleanup;
 
+static __rte_always_inline struct rte_mbuf *
+dpaa2_eventdev_mbuf(const struct rte_event *ev)
+{
+	const struct rte_crypto_op *op;
+
+	if (ev->event_type == RTE_EVENT_TYPE_CRYPTODEV) {
+		op = ev->event_ptr;
+		return op->sym->m_src;
+	}
+	return ev->mbuf;
+}
+
 static uint16_t
 dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
-			     uint16_t nb_events)
+	uint16_t nb_events)
 {
 	struct dpaa2_port *dpaa2_portal = port;
 	struct dpaa2_dpio_dev *dpio_dev;
@@ -71,6 +83,10 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 	uint8_t channel_index;
 	const struct rte_event *event;
 	struct dpaa2_queue *dpci_txq;
+	struct rte_event *ev_tx[MAX_TX_RING_SLOTS];
+	struct rte_mbuf *mbufs[MAX_TX_RING_SLOTS], *mbuf;
+	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
+	uint32_t dca_flags[MAX_TX_RING_SLOTS];
 	bool invalid_event = false;
 
 	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
@@ -143,15 +159,20 @@ skip_linking:
 			qbman_eq_desc_set_no_orp(&eqdesc[loop], 0);
 			qbman_eq_desc_set_response(&eqdesc[loop], 0, 0);
 
-			if (event->sched_type == RTE_SCHED_TYPE_ATOMIC
-				&& *dpaa2_seqn(event->mbuf)) {
-				uint8_t dqrr_index =
-					*dpaa2_seqn(event->mbuf) - 1;
-
+			mbufs[loop] = NULL;
+			dca_flags[loop] = 0;
+			if (event->sched_type == RTE_SCHED_TYPE_ATOMIC) {
+				mbuf = dpaa2_eventdev_mbuf(event);
+				if ((*dpaa2_seqn(mbuf) & QBMAN_ENQUEUE_FLAG_DCA) &&
+					!(*dpaa2_seqn(mbuf) & DPAA2_ENQUEUE_FLAG_ORP)) {
+					mbufs[loop] = mbuf;
+					dca_flags[loop] = dpaa2_eq_atomic_flags(mbuf,
+						dpaa2_seq(mbuf), dpio_dev);
+				}
+			}
+			if (dca_flags[loop]) {
 				qbman_eq_desc_set_dca(&eqdesc[loop], 1,
-						      dqrr_index, 0);
-				DPAA2_PER_LCORE_DQRR_SIZE--;
-				DPAA2_PER_LCORE_DQRR_HELD &= ~(1 << dqrr_index);
+					dca_flags[loop] & QBMAN_EQCR_DCA_IDXMASK, 0);
 			}
 
 			memset(&fd_arr[loop], 0, sizeof(struct qbman_fd));
@@ -164,13 +185,12 @@ skip_linking:
 						sizeof(struct rte_event), 0);
 
 			if (!ev_temp) {
-				if (!loop)
-					return num_tx;
-				frames_to_send = loop;
 				DPAA2_EVENTDEV_ERR(
 					"Unable to allocate event object");
+				invalid_event = true;
 				goto send_partial;
 			}
+			ev_tx[loop] = ev_temp;
 			rte_memcpy(ev_temp, event, sizeof(struct rte_event));
 			DPAA2_SET_FD_ADDR((&fd_arr[loop]), (size_t)ev_temp);
 			DPAA2_SET_FD_LEN((&fd_arr[loop]),
@@ -181,14 +201,21 @@ send_partial:
 		loop = 0;
 		retry_count = 0;
 		while (loop < frames_to_send) {
+			dpaa2_eq_seq_prepare(&mbufs[loop], &saved[loop],
+				frames_to_send - loop);
 			ret = qbman_swp_enqueue_multiple_desc(swp,
 					&eqdesc[loop], &fd_arr[loop],
 					frames_to_send - loop);
-			if (unlikely(ret < 0)) {
+			dpaa2_eq_seq_finish(dpio_dev, &mbufs[loop], &saved[loop],
+				&dca_flags[loop], frames_to_send - loop, ret);
+			if (unlikely(ret <= 0)) {
 				retry_count++;
 				if (retry_count > DPAA2_EV_TX_RETRY_COUNT) {
 					num_tx += loop;
 					nb_events -= loop;
+					for (i = loop; i < (int)frames_to_send; i++)
+						rte_free(ev_tx[i]);
+					DPAA2_EVENTDEV_ERR("Event enqueue made no progress");
 					return num_tx;
 				}
 			} else {
@@ -252,16 +279,12 @@ dpaa2_eventdev_process_atomic(struct dpaa2_dpio_dev *dpio_dev,
 {
 	struct rte_event *ev_temp =
 		(struct rte_event *)(size_t)DPAA2_GET_FD_ADDR(fd);
-	uint8_t dqrr_index = qbman_get_dqrr_idx(dq);
 
 	RTE_SET_USED(rxq);
 
 	*ev = *ev_temp;
 	rte_free(ev_temp);
-	*dpaa2_seqn(ev->mbuf) = dqrr_index + 1;
-	dpio_dev->dpaa2_held_bufs.dqrr_size++;
-	dpio_dev->dpaa2_held_bufs.dqrr_held |= UINT64_C(1) << dqrr_index;
-	dpio_dev->dpaa2_held_bufs.mbuf[dqrr_index] = ev->mbuf;
+	dpaa2_dq_atomic_save(dq, dpaa2_eventdev_mbuf(ev), dpio_dev);
 }
 
 static uint16_t
@@ -319,16 +342,8 @@ dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 
 skip_linking:
 	/* Check if there are atomic contexts to be released */
-	while (DPAA2_PER_LCORE_DQRR_SIZE) {
-		if (DPAA2_PER_LCORE_DQRR_HELD & (1 << i)) {
-			qbman_swp_dqrr_idx_consume(swp, i);
-			DPAA2_PER_LCORE_DQRR_SIZE--;
-			*dpaa2_seqn(DPAA2_PER_LCORE_DQRR_MBUF(i)) =
-				DPAA2_INVALID_MBUF_SEQN;
-		}
-		i++;
-	}
-	DPAA2_PER_LCORE_DQRR_HELD = 0;
+	if (dpio_dev->dpaa2_held_bufs.dqrr_held)
+		dpaa2_dq_atomic_release(dpio_dev);
 
 	do {
 		dq = qbman_swp_dqrr_next(swp);
