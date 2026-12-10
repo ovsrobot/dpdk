@@ -81,6 +81,8 @@ struct dpaa2_event_port {
 	bool port_atomic;
 	bool cleanup_pending;
 	bool push_enabled;
+	bool worker_bound;
+	uint64_t bind_retry_tsc;
 	rte_spinlock_t port_lock;
 	uint32_t channel_mask;
 	uint32_t linked_queues;

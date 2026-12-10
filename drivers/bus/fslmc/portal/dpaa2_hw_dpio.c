@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <ctype.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <inttypes.h>
 #include <signal.h>
@@ -131,14 +133,14 @@ dpaa2_get_core_id(void)
 	rte_cpuset_t cpuset;
 	int i, ret, cpu_id = -1;
 
-	ret = pthread_getaffinity_np(pthread_self(), sizeof(cpu_set_t),
+	ret = pthread_getaffinity_np(pthread_self(), sizeof(cpuset),
 		&cpuset);
 	if (ret) {
 		DPAA2_BUS_ERR("pthread_getaffinity_np() failed");
-		return ret;
+		return -ret;
 	}
 
-	for (i = 0; i < RTE_MAX_LCORE; i++) {
+	for (i = 0; i < CPU_SETSIZE; i++) {
 		if (CPU_ISSET(i, &cpuset)) {
 			if (cpu_id == -1)
 				cpu_id = i;
@@ -151,59 +153,94 @@ dpaa2_get_core_id(void)
 	return cpu_id;
 }
 
-static void
-dpaa2_affine_dpio_intr_to_respective_core(int32_t dpio_id, int cpu_id)
+static int
+dpaa2_dpio_irq_number(const char *line, const char *match)
 {
-#define STRING_LEN	28
-#define AFFINITY_LEN	128
-	uint32_t cpu_mask = 1;
-	size_t len = 0;
-	char *temp = NULL, *token = NULL;
-	char string[STRING_LEN];
-	char smp_affinity[AFFINITY_LEN];
-	FILE *file;
+	const char *p = line;
+	char *end;
+	size_t len = strlen(match);
+	long irq;
+	unsigned char before, after;
 
-	snprintf(string, STRING_LEN, "dpio.%d", dpio_id);
-	file = fopen("/proc/interrupts", "r");
-	if (!file) {
-		DPAA2_BUS_WARN("Failed to open /proc/interrupts file");
-		return;
+	while ((p = strstr(p, match))) {
+		before = p == line ? ' ' : p[-1];
+		after = p[len];
+		if (!(isalnum(before) || before == '_' || before == '.' || before == '-') &&
+			!(isalnum(after) || after == '_' || after == '.' || after == '-'))
+			break;
+		p += len;
 	}
-	while (getline(&temp, &len, file) != -1) {
-		if ((strstr(temp, string)) != NULL) {
-			token = strtok(temp, ":");
+	if (!p)
+		return -ENOENT;
+
+	while (isspace((unsigned char)*line))
+		line++;
+	if (!isdigit((unsigned char)*line))
+		return -EINVAL;
+	errno = 0;
+	irq = strtol(line, &end, 10);
+	if (errno || *end != ':' || irq > INT_MAX)
+		return -EINVAL;
+	return irq;
+}
+
+static int
+dpaa2_dpio_intr_affinity_set(struct dpaa2_dpio_dev *dpio_dev, int cpu_id)
+{
+	char *line = NULL, match[32], path[64];
+	size_t capacity = 0;
+	FILE *fp;
+	int irq = -ENOENT, ret = 0;
+
+	if (cpu_id < 0 || cpu_id >= CPU_SETSIZE) {
+		DPAA2_BUS_ERR("Invalid physical CPU %d", cpu_id);
+		return -EINVAL;
+	}
+
+	snprintf(match, sizeof(match), "dpio.%d", dpio_dev->hw_id);
+	fp = fopen("/proc/interrupts", "r");
+	if (!fp) {
+		ret = -errno;
+		DPAA2_BUS_ERR("Failed to open /proc/interrupts: %d", ret);
+		return ret;
+	}
+	for (;;) {
+		errno = 0;
+		if (getline(&line, &capacity, fp) < 0) {
+			if (!feof(fp))
+				ret = errno ? -errno : -EIO;
 			break;
 		}
+		irq = dpaa2_dpio_irq_number(line, match);
+		if (irq != -ENOENT)
+			break;
+	}
+	free(line);
+	if (fclose(fp) && !ret)
+		ret = -errno;
+	if (!ret && irq < 0)
+		ret = irq;
+	if (ret) {
+		DPAA2_BUS_ERR("Failed to find IRQ for %s: %d", match, ret);
+		return ret;
 	}
 
-	if (!token) {
-		DPAA2_BUS_WARN("Failed to get interrupt id for dpio.%d",
-			       dpio_id);
-		free(temp);
-		fclose(file);
-		return;
+	snprintf(path, sizeof(path), "/proc/irq/%d/smp_affinity_list", irq);
+	fp = fopen(path, "w");
+	if (!fp) {
+		ret = -errno;
+		DPAA2_BUS_ERR("Failed to open %s: %d", path, ret);
+		return ret;
 	}
-
-	cpu_mask = cpu_mask << cpu_id;
-	snprintf(smp_affinity, AFFINITY_LEN, "/proc/irq/%s/smp_affinity", token);
-	free(temp);
-	fclose(file);
-
-	file = fopen(smp_affinity, "w");
-	if (file == NULL) {
-		DPAA2_BUS_WARN("Failed to open %s", smp_affinity);
-		return;
-	}
-	fprintf(file, "%X\n", cpu_mask);
-	fflush(file);
-
-	if (ferror(file)) {
-		fclose(file);
-		DPAA2_BUS_WARN("Failed to write to %s", smp_affinity);
-		return;
-	}
-
-	fclose(file);
+	if (fprintf(fp, "%d\n", cpu_id) < 0 || fflush(fp))
+		ret = errno ? -errno : -EIO;
+	if (fclose(fp) && !ret)
+		ret = -errno;
+	if (ret)
+		DPAA2_BUS_ERR("Failed to write %s: %d", path, ret);
+	else
+		DPAA2_BUS_DEBUG("%s IRQ %d affined to CPU %d", match, irq, cpu_id);
+	return ret;
 }
 
 /* Pin the dpio's MSI IRQ to the calling lcore's core (best-effort), so a
@@ -211,12 +248,15 @@ dpaa2_affine_dpio_intr_to_respective_core(int32_t dpio_id, int cpu_id)
  */
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_affine_intr_to_core)
 void
-dpaa2_dpio_affine_intr_to_core(int32_t dpio_id)
+dpaa2_dpio_affine_intr_to_core(struct dpaa2_dpio_dev *dpio_dev)
 {
-	int cpu_id = dpaa2_get_core_id();
+	int cpu_id = dpaa2_get_core_id(), ret;
 
-	if (cpu_id >= 0)
-		dpaa2_affine_dpio_intr_to_respective_core(dpio_id, cpu_id);
+	if (cpu_id >= 0) {
+		ret = dpaa2_dpio_intr_affinity_set(dpio_dev, cpu_id);
+		if (ret)
+			DPAA2_BUS_ERR("Failed(%d) to affinity interrupt on core.%d", ret, cpu_id);
+	}
 }
 
 /* threshold: DQRR fill raising DQRI (< ring depth); timeout: holdoff in ITP units.
@@ -241,6 +281,13 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 	if (dpio_dev->epoll_fd >= 0) {
 		DPAA2_BUS_ERR("DPIO.%d has pending epoll cleanup", dpio_dev->hw_id);
 		return -EBUSY;
+	}
+	if (dpio_dev->intr_index < 0) {
+		ret = rte_dpaa2_vfio_setup_intr(dpio_dev->intr_handle,
+			dpio_dev->vfio_fd, dpio_dev->num_irqs, VFIO_IRQ_INFO_EVENTFD);
+		if (ret < 0)
+			return ret;
+		dpio_dev->intr_index = ret;
 	}
 
 	/* The event PMD dequeues by sleeping on a private epoll instance owned
@@ -282,7 +329,7 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 		}
 	}
 
-	ret = rte_dpaa2_intr_enable(dpio_dev->intr_handle, 0);
+	ret = rte_dpaa2_intr_enable(dpio_dev->intr_handle, dpio_dev->intr_index);
 	if (ret) {
 		DPAA2_BUS_ERR("Failed(%d) to enable dpio interrupt", ret);
 		goto cleanup;
@@ -311,7 +358,7 @@ int dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev)
 
 	if (dpio_dev->intr_enabled) {
 		qbman_swp_interrupt_set_inhibit(dpio_dev->sw_portal, 1);
-		ret = rte_dpaa2_intr_disable(dpio_dev->intr_handle, 0);
+		ret = rte_dpaa2_intr_disable(dpio_dev->intr_handle, dpio_dev->intr_index);
 		if (ret) {
 			DPAA2_BUS_ERR("DPIO interrupt disable failed: %d", ret);
 			return ret;
@@ -371,6 +418,24 @@ dpaa2_configure_stashing(struct dpaa2_dpio_dev *dpio_dev, int cpu_id)
 	}
 
 	return 0;
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_bind_to_current_cpu)
+int
+dpaa2_dpio_bind_to_current_cpu(struct dpaa2_dpio_dev *dpio_dev)
+{
+	int cpu = dpaa2_get_core_id();
+	int ret;
+
+	if (cpu < 0) {
+		DPAA2_BUS_WARN("DPIO.%d worker is not pinned to one physical CPU",
+			dpio_dev->hw_id);
+		return -EINVAL;
+	}
+	ret = dpaa2_configure_stashing(dpio_dev, cpu);
+	if (ret)
+		return ret;
+	return dpaa2_dpio_intr_affinity_set(dpio_dev, cpu);
 }
 
 static int dpaa2_put_qbman_swp(struct dpaa2_dpio_dev *dpio_dev, bool orphan)
@@ -611,8 +676,11 @@ rte_dpaa2_alloc_dpio_device(bool interrupt, uint32_t threshold, int32_t cpu)
 			DPAA2_BUS_ERR("DPIO.%d interrupt setup failed: %d", dpio_dev->hw_id, ret);
 			goto release;
 		}
-		if (cpu >= 0)
-			dpaa2_affine_dpio_intr_to_respective_core(dpio_dev->hw_id, cpu);
+		if (cpu >= 0) {
+			ret = dpaa2_dpio_intr_affinity_set(dpio_dev, cpu);
+			if (ret)
+				goto release;
+		}
 	}
 
 	return dpio_dev;
@@ -658,7 +726,8 @@ dpaa2_close_dpio_device(int object_id)
 			rte_free(dpio_dev->dpio);
 		}
 		TAILQ_REMOVE(&dpio_dev_list, dpio_dev, next);
-		rte_intr_fd_close(dpio_dev->intr_handle);
+		if (dpio_dev->intr_index >= 0)
+			rte_intr_fd_close(dpio_dev->intr_handle);
 		/* dev_fd is closed by caller, clear reference here. */
 		rte_intr_dev_fd_set(dpio_dev->intr_handle, -1);
 		rte_intr_instance_free(dpio_dev->intr_handle);
@@ -712,6 +781,9 @@ dpaa2_create_dpio_device(int vdev_fd,
 
 	dpio_dev->dpio = NULL;
 	dpio_dev->epoll_fd = -1;
+	dpio_dev->intr_index = -1;
+	dpio_dev->vfio_fd = vdev_fd;
+	dpio_dev->num_irqs = obj_info->num_irqs;
 	dpio_dev->hw_id = object_id;
 	if (soc_family == SVR_LX2160A) {
 		dpio_dev->max_pull_size = DPAA2_LX2_DQRR_RING_SIZE;
@@ -731,6 +803,11 @@ dpaa2_create_dpio_device(int vdev_fd,
 		DPAA2_BUS_ERR("Failed to allocate intr handle");
 		goto err;
 	}
+	ret = rte_intr_fd_set(dpio_dev->intr_handle, -1);
+	if (ret) {
+		DPAA2_BUS_ERR("Failed to initialize DPIO interrupt fd: %d", ret);
+		goto err;
+	}
 
 	dpio_dev->dpio = rte_zmalloc(NULL, sizeof(struct fsl_mc_io),
 				     RTE_CACHE_LINE_SIZE);
@@ -740,8 +817,7 @@ dpaa2_create_dpio_device(int vdev_fd,
 	}
 
 	dpio_dev->dpio->regs = dpio_dev->mc_portal;
-	if (dpio_open(dpio_dev->dpio, CMD_PRI_LOW, dpio_dev->hw_id,
-		      &dpio_dev->token)) {
+	if (dpio_open(dpio_dev->dpio, CMD_PRI_LOW, dpio_dev->hw_id, &dpio_dev->token)) {
 		DPAA2_BUS_ERR("Failed to allocate IO space");
 		goto err;
 	}
@@ -756,8 +832,7 @@ dpaa2_create_dpio_device(int vdev_fd,
 		goto err;
 	}
 
-	if (dpio_get_attributes(dpio_dev->dpio, CMD_PRI_LOW,
-				dpio_dev->token, &attr)) {
+	if (dpio_get_attributes(dpio_dev->dpio, CMD_PRI_LOW, dpio_dev->token, &attr)) {
 		DPAA2_BUS_ERR("DPIO Get attribute failed");
 		goto err;
 	}
@@ -774,8 +849,7 @@ dpaa2_create_dpio_device(int vdev_fd,
 
 	dpio_dev->ce_size = reg_info.size;
 	dpio_dev->qbman_portal_ce_paddr = (size_t)mmap(NULL, reg_info.size,
-				PROT_WRITE | PROT_READ, MAP_SHARED,
-				vdev_fd, reg_info.offset);
+		PROT_WRITE | PROT_READ, MAP_SHARED, vdev_fd, reg_info.offset);
 
 	reg_info.index = DPAA2_SWP_CINH_REGION;
 	if (ioctl(vdev_fd, VFIO_DEVICE_GET_REGION_INFO, &reg_info)) {
@@ -785,8 +859,7 @@ dpaa2_create_dpio_device(int vdev_fd,
 
 	dpio_dev->ci_size = reg_info.size;
 	dpio_dev->qbman_portal_ci_paddr = (size_t)mmap(NULL, reg_info.size,
-				PROT_WRITE | PROT_READ, MAP_SHARED,
-				vdev_fd, reg_info.offset);
+		PROT_WRITE | PROT_READ, MAP_SHARED, vdev_fd, reg_info.offset);
 
 	/* Configure & setup SW portal */
 	p_des.block = NULL;
@@ -809,12 +882,6 @@ dpaa2_create_dpio_device(int vdev_fd,
 	io_space_count++;
 	dpio_dev->index = io_space_count;
 
-	if (rte_dpaa2_vfio_setup_intr(dpio_dev->intr_handle, vdev_fd, 1)) {
-		DPAA2_BUS_ERR("Fail to setup interrupt for %d",
-			      dpio_dev->hw_id);
-		goto err;
-	}
-
 	dpio_dev->eqresp = rte_zmalloc(NULL, MAX_EQ_RESP_ENTRIES *
 				     (sizeof(struct qbman_result) +
 				     sizeof(struct eqresp_metadata)),
@@ -826,8 +893,6 @@ dpaa2_create_dpio_device(int vdev_fd,
 	dpio_dev->eqresp_meta = (struct eqresp_metadata *)(dpio_dev->eqresp +
 				MAX_EQ_RESP_ENTRIES);
 
-
-	TAILQ_INSERT_TAIL(&dpio_dev_list, dpio_dev, next);
 
 	if (!dpaa2_portal_key) {
 		/* create the key, supplying a function that'll be invoked
@@ -842,6 +907,7 @@ dpaa2_create_dpio_device(int vdev_fd,
 		}
 	}
 
+	TAILQ_INSERT_TAIL(&dpio_dev_list, dpio_dev, next);
 	return 0;
 
 err:

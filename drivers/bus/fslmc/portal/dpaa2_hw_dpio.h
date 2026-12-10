@@ -77,7 +77,7 @@ int dpaa2_affine_qbman_swp(void);
 __rte_internal
 int dpaa2_affine_qbman_ethrx_swp(void);
 
-/* set up / tear down a DPIO portal's DQRI interrupt (rx-queue interrupt mode) */
+/* Lazily create the eventfd once per DPIO lifetime and arm its DQRI interrupt. */
 __rte_internal
 int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 	uint32_t timeout, bool build_epoll);
@@ -86,9 +86,15 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 __rte_internal
 int dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev);
 
-/* pin a DPIO's MSI IRQ to the calling lcore's core (rx-queue interrupt mode) */
+/* Pin a DPIO's MSI IRQ to the caller's physical CPU (rx-queue interrupt mode). */
 __rte_internal
-void dpaa2_dpio_affine_intr_to_core(int32_t dpio_id);
+void dpaa2_dpio_affine_intr_to_core(struct dpaa2_dpio_dev *dpio_dev);
+
+/* Bind stashing and IRQ affinity; caller must exclusively own the portal.
+ * Requires a thread pinned to one physical CPU. Returns 0 or a negative error.
+ */
+__rte_internal
+int dpaa2_dpio_bind_to_current_cpu(struct dpaa2_dpio_dev *dpio_dev);
 
 /* Allocate FQ dequeue storage for the largest supported pull, before DPIO binding. */
 __rte_internal

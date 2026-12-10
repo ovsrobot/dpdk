@@ -235,6 +235,9 @@ dpaa2_eventdev_port_lookup(struct dpaa2_event_port *ev_port, bool create,
 		if (!runtime->dpio_dev) {
 			DPAA2_EVENTDEV_ERR("No local DPIO for event port%u", ev_port->port_id);
 			rte_errno = ENODEV;
+		} else {
+			runtime->worker_bound = false;
+			runtime->bind_retry_tsc = 0;
 		}
 	}
 	if (runtime && !runtime->dpio_dev)
@@ -398,6 +401,8 @@ dpaa2_eventdev_runtime_cleanup(struct dpaa2_event_port *runtime)
 	if (ret)
 		return ret;
 	runtime->dpio_dev = NULL;
+	runtime->worker_bound = false;
+	runtime->bind_retry_tsc = 0;
 	return 0;
 }
 
@@ -424,6 +429,8 @@ dpaa2_eventdev_process_cleanup(const struct rte_eventdev_data *data, int port_id
 				ev_port->pending_dq = NULL;
 				ev_port->channel_mask = 0;
 				ev_port->push_enabled = false;
+				ev_port->worker_bound = false;
+				ev_port->bind_retry_tsc = 0;
 			} else {
 				ret = dpaa2_eventdev_runtime_cleanup(ev_port);
 				if (ret)
@@ -840,6 +847,24 @@ dpaa2_eventdev_process_atomic(struct dpaa2_dpio_dev *dpio_dev,
 	ev->impl_opaque = qbman_get_dqrr_idx(dq) + 1;
 }
 
+static void
+dpaa2_eventdev_bind_worker(struct dpaa2_event_port *runtime)
+{
+	uint64_t now = rte_get_timer_cycles();
+	int ret;
+
+	if (now < runtime->bind_retry_tsc)
+		return;
+	ret = dpaa2_dpio_bind_to_current_cpu(runtime->dpio_dev);
+	if (ret) {
+		DPAA2_EVENTDEV_WARN("Event port%u worker binding failed: %d; will retry",
+			runtime->port_id, ret);
+		runtime->bind_retry_tsc = now + rte_get_timer_hz();
+		return;
+	}
+	runtime->worker_bound = true;
+}
+
 static uint16_t
 dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 	uint16_t nb_events, uint64_t timeout_ms)
@@ -872,6 +897,8 @@ dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 		dpaa2_dq_atomic_release(dpio_dev);
 	if (!nb_events)
 		goto flush;
+	if (unlikely(!ev_port->port_atomic && !runtime->worker_bound))
+		dpaa2_eventdev_bind_worker(runtime);
 
 	do {
 		dq = runtime->pending_dq;

@@ -168,6 +168,9 @@ Event-port DPIOs use a private epoll instance, DQRR interrupt threshold one,
 and zero holdoff. Polling/Tx portals and standalone push schedulers do not
 enable interrupts during allocation. Ethernet Rx queue interrupts are
 initialized on demand by the net driver and use the application's epoll.
+DPIO eventfds are created on first interrupt initialization, not discovery.
+The eventfd and selected VFIO IRQ index survive disable/re-enable and are
+released only when the DPIO is destroyed.
 ``DPAA2_PORTAL_INTR_THRESHOLD`` and ``DPAA2_PORTAL_INTR_TIMEOUT`` are no
 longer read.
 
@@ -198,6 +201,13 @@ The lock belongs to the shared logical port configuration and serializes
 calls from different processes as well as different threads.
 A blocking dequeue holds this lock until the call returns.
 Link changes and port configuration still require application serialization.
+
+On the first nonzero dequeue request, a non-serialized port attempts to bind
+its process-local DPIO's stashing and IRQ affinity to the worker's physical CPU.
+Pin the worker to one CPU; an EAL lcore ID is not a physical CPU ID.
+Failures are logged and retried at most once per second without stopping Rx.
+Successful binding lasts until DPIO release; tear down and set up the port
+before changing worker CPU. Serialized ports skip this binding.
 
 Serialization applies to individual calls, not the entire event-processing
 interval between dequeue and forward or release.

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
@@ -1505,9 +1506,10 @@ int rte_dpaa2_intr_enable(struct rte_intr_handle *intr_handle, int index)
 	vfio_dev_fd = rte_intr_dev_fd_get(intr_handle);
 	ret = ioctl(vfio_dev_fd, VFIO_DEVICE_SET_IRQS, irq_set);
 	if (ret) {
+		ret = -errno;
 		DPAA2_BUS_ERR("Error:dpaa2 SET IRQs fd=%d, err = %d(%s)",
-			      rte_intr_fd_get(intr_handle), errno,
-			      strerror(errno));
+			      rte_intr_fd_get(intr_handle), -ret,
+			      strerror(-ret));
 		return ret;
 	}
 
@@ -1532,65 +1534,73 @@ int rte_dpaa2_intr_disable(struct rte_intr_handle *intr_handle, int index)
 
 	vfio_dev_fd = rte_intr_dev_fd_get(intr_handle);
 	ret = ioctl(vfio_dev_fd, VFIO_DEVICE_SET_IRQS, irq_set);
-	if (ret)
+	if (ret) {
+		ret = -errno;
 		DPAA2_BUS_ERR("Error disabling dpaa2 interrupts for fd %d",
 			rte_intr_fd_get(intr_handle));
+	}
 
 	return ret;
 }
 
-/* set up interrupt support (but not enable interrupts) */
+/* Set up one eventfd; the caller retains it until device teardown. */
 int
 rte_dpaa2_vfio_setup_intr(struct rte_intr_handle *intr_handle,
-			  int vfio_dev_fd,
-			  int num_irqs)
+	int vfio_dev_fd, uint32_t num_irqs, uint32_t flag)
 {
-	int i, ret;
+	uint32_t i;
+	int ret, fd;
 
-	/* start from MSI-X interrupt type */
+	if (!intr_handle || num_irqs > INT_MAX) {
+		DPAA2_BUS_ERR("Invalid VFIO interrupt setup parameters");
+		return -EINVAL;
+	}
+
+	/* Find an eventfd-capable interrupt with the requested flags. */
 	for (i = 0; i < num_irqs; i++) {
 		struct vfio_irq_info irq_info = { .argsz = sizeof(irq_info) };
-		int fd = -1;
 
 		irq_info.index = i;
 
 		ret = ioctl(vfio_dev_fd, VFIO_DEVICE_GET_IRQ_INFO, &irq_info);
 		if (ret < 0) {
-			DPAA2_BUS_ERR("Cannot get IRQ(%d) info, error %i (%s)",
-				      i, errno, strerror(errno));
+			ret = -errno;
+			DPAA2_BUS_ERR("Failed(%d) to get IRQ(%u) info (%s)",
+				ret, i, strerror(-ret));
 			return ret;
 		}
 
-		/* if this vector cannot be used with eventfd,
-		 * fail if we explicitly
-		 * specified interrupt type, otherwise continue
-		 */
-		if ((irq_info.flags & VFIO_IRQ_INFO_EVENTFD) == 0)
+		if (!irq_info.count || !(irq_info.flags & VFIO_IRQ_INFO_EVENTFD) ||
+			(irq_info.flags & flag) != flag)
 			continue;
 
 		/* set up an eventfd for interrupts */
 		fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 		if (fd < 0) {
-			DPAA2_BUS_ERR("Cannot set up eventfd, error %i (%s)",
-				errno, strerror(errno));
-			return fd;
+			ret = -errno;
+			DPAA2_BUS_ERR("Cannot set up eventfd, error %d (%s)",
+				ret, strerror(-ret));
+			return ret;
 		}
 
-		if (rte_intr_fd_set(intr_handle, fd) ||
-				rte_intr_type_set(intr_handle, RTE_INTR_HANDLE_VFIO_MSI) ||
-				rte_intr_dev_fd_set(intr_handle, vfio_dev_fd)) {
-			int error = -rte_errno;
-
-			close(fd);
-			rte_intr_fd_set(intr_handle, -1);
-			rte_intr_dev_fd_set(intr_handle, -1);
-			return error;
+		ret = rte_intr_type_set(intr_handle, RTE_INTR_HANDLE_VFIO_MSI);
+		if (!ret)
+			ret = rte_intr_dev_fd_set(intr_handle, vfio_dev_fd);
+		/* Publish the fd after all other fallible setup is complete. */
+		if (!ret)
+			ret = rte_intr_fd_set(intr_handle, fd);
+		if (ret) {
+			DPAA2_BUS_ERR("Failed to configure interrupt handle: %d", ret);
+			if (close(fd))
+				DPAA2_BUS_ERR("Failed to close new eventfd: %s", strerror(errno));
+			return ret;
 		}
 
-		return 0;
+		return i;
 	}
 
 	/* if we're here, we haven't found a suitable interrupt vector */
+	DPAA2_BUS_ERR("No usable VFIO eventfd interrupt vector");
 	return -EIO;
 }
 
@@ -1609,9 +1619,10 @@ fslmc_vfio_dev_setup(struct rte_dpaa2_device *dev)
 	}
 
 	if (dev->dev_type == DPAA2_ETH) {
+		/* DPNI link interrupts use fixed IRQ index zero. */
 		ret = rte_dpaa2_vfio_setup_intr(dev->intr_handle, dev_fd,
-						device_info.num_irqs);
-		if (ret) {
+			RTE_MIN(device_info.num_irqs, 1U), VFIO_IRQ_INFO_EVENTFD);
+		if (ret < 0) {
 			DPAA2_BUS_ERR("Interrupt setup failed for %s: %d",
 				      dev->device.name, ret);
 			fslmc_vfio_dev_close(dev);
