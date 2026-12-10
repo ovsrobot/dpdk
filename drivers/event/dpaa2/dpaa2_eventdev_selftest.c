@@ -112,6 +112,36 @@ test_atomic_seq_metadata(void)
 	return 0;
 }
 
+static int
+test_event_priority_mapping(void)
+{
+	uint16_t priority;
+	uint8_t levels, previous, mapped;
+
+	for (levels = 1; levels <= 8; levels++) {
+		previous = 0;
+		for (priority = 0; priority <= RTE_EVENT_DEV_PRIORITY_LOWEST; priority++) {
+			mapped = dpaa2_event_priority((uint8_t)priority, levels);
+			RTE_TEST_ASSERT(mapped < levels,
+				"Priority %u exceeds %u levels", priority, levels);
+			RTE_TEST_ASSERT(mapped >= previous,
+				"Priority mapping is not monotonic");
+			previous = mapped;
+		}
+		RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(RTE_EVENT_DEV_PRIORITY_HIGHEST,
+			levels), 0, "Highest priority mapped incorrectly");
+		RTE_TEST_ASSERT_EQUAL(previous, levels - 1,
+			"Lowest priority mapped incorrectly");
+	}
+	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(31, 8), 0,
+		"First priority bucket ended early");
+	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(32, 8), 1,
+		"Second priority bucket started late");
+	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(RTE_EVENT_DEV_PRIORITY_NORMAL, 8), 4,
+		"Normal priority mapped incorrectly");
+	return 0;
+}
+
 struct event_attr {
 	uint32_t flow_id;
 	uint8_t event_type;
@@ -873,6 +903,8 @@ test_eventdev_dpaa2(void)
 
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_atomic_seq_metadata);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_event_priority_mapping);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_simple_enqdeq_atomic);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,

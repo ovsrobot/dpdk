@@ -4259,8 +4259,7 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 	else
 		return -EINVAL;
 
-	priority = (RTE_EVENT_DEV_PRIORITY_LOWEST / event->priority) *
-		   (dpcon->num_priorities - 1);
+	priority = dpaa2_event_priority(event->priority, dpcon->num_priorities);
 
 	memset(&cfg, 0, sizeof(struct dpseci_rx_queue_cfg));
 	cfg.options = DPSECI_QUEUE_OPT_DEST;
