@@ -615,12 +615,15 @@ void e1000_write_vfta(struct e1000_hw *hw, u32 offset, u32 value)
  *  Updates the Multicast Table Array.
  *  The caller must have a packed mc_addr_list of multicast addresses.
  **/
-void e1000_update_mc_addr_list(struct e1000_hw *hw, u8 *mc_addr_list,
-			       u32 mc_addr_count)
+s32
+e1000_update_mc_addr_list(struct e1000_hw *hw, u8 *mc_addr_list,
+			 u32 mc_addr_count)
 {
-	if (hw->mac.ops.update_mc_addr_list)
-		hw->mac.ops.update_mc_addr_list(hw, mc_addr_list,
-						mc_addr_count);
+	if (hw->mac.ops.update_mc_addr_list != NULL)
+		return hw->mac.ops.update_mc_addr_list(hw, mc_addr_list,
+						       mc_addr_count);
+
+	return E1000_SUCCESS;
 }
 
 /**

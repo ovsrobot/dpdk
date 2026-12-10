@@ -2428,7 +2428,9 @@ eth_igbvf_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 	struct e1000_hw *hw = E1000_DEV_PRIVATE_TO_HW(dev->data->dev_private);
 
 	dev_info->min_rx_bufsize = 256; /* See BSIZE field of RCTL register. */
-	dev_info->max_rx_pktlen  = 0x3FFF; /* See RLPML register. */
+	dev_info->max_rx_pktlen = RTE_ETHER_MAX_JUMBO_FRAME_LEN;
+	dev_info->max_mtu = dev_info->max_rx_pktlen -
+			E1000_ETH_OVERHEAD - VLAN_TAG_SIZE;
 	dev_info->max_mac_addrs = hw->mac.rar_entry_count;
 	dev_info->tx_offload_capa = RTE_ETH_TX_OFFLOAD_VLAN_INSERT |
 				RTE_ETH_TX_OFFLOAD_IPV4_CKSUM  |
@@ -4799,6 +4801,7 @@ eth_igb_set_mc_addr_list(struct rte_eth_dev *dev,
 			 uint32_t nb_mc_addr)
 {
 	struct e1000_hw *hw;
+	s32 ret;
 
 	/*
 	 * This function calls into the base driver, which in turn will use
@@ -4809,7 +4812,10 @@ eth_igb_set_mc_addr_list(struct rte_eth_dev *dev,
 		return -E_RTE_SECONDARY;
 
 	hw = E1000_DEV_PRIVATE_TO_HW(dev->data->dev_private);
-	e1000_update_mc_addr_list(hw, (u8 *)mc_addr_set, nb_mc_addr);
+	ret = e1000_update_mc_addr_list(hw, (u8 *)mc_addr_set, nb_mc_addr);
+	if (ret != E1000_SUCCESS)
+		return -EIO;
+
 	return 0;
 }
 

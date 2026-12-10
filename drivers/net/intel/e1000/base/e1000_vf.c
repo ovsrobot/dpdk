@@ -18,7 +18,8 @@ STATIC s32 e1000_get_link_up_info_vf(struct e1000_hw *hw, u16 *speed,
 				     u16 *duplex);
 STATIC s32 e1000_init_hw_vf(struct e1000_hw *hw);
 STATIC s32 e1000_reset_hw_vf(struct e1000_hw *hw);
-STATIC void e1000_update_mc_addr_list_vf(struct e1000_hw *hw, u8 *, u32);
+static s32 e1000_update_mc_addr_list_vf(struct e1000_hw *hw,
+				       u8 *mc_addr_list, u32 mc_addr_count);
 STATIC int  e1000_rar_set_vf(struct e1000_hw *, u8 *, u32);
 STATIC s32 e1000_read_mac_addr_vf(struct e1000_hw *);
 
@@ -353,15 +354,28 @@ STATIC u32 e1000_hash_mc_addr_vf(struct e1000_hw *hw, u8 *mc_addr)
 	return hash_value;
 }
 
-STATIC void e1000_write_msg_read_ack(struct e1000_hw *hw,
-				     u32 *msg, u16 size)
+static s32
+e1000_write_msg_read_ack(struct e1000_hw *hw, u32 *msg, u16 size)
 {
 	struct e1000_mbx_info *mbx = &hw->mbx;
 	u32 retmsg[E1000_VFMAILBOX_SIZE];
-	s32 retval = mbx->ops.write_posted(hw, msg, size, 0);
+	s32 retval;
 
-	if (!retval)
-		mbx->ops.read_posted(hw, retmsg, E1000_VFMAILBOX_SIZE, 0);
+	retval = mbx->ops.write_posted(hw, msg, size, 0);
+	if (retval != E1000_SUCCESS)
+		return retval;
+
+	retval = mbx->ops.read_posted(hw, retmsg, E1000_VFMAILBOX_SIZE, 0);
+	if (retval != E1000_SUCCESS)
+		return retval;
+
+	if ((retmsg[0] & E1000_VT_MSGTYPE_NACK) != 0)
+		return -E1000_ERR_MBX;
+
+	if ((retmsg[0] & E1000_VT_MSGTYPE_ACK) == 0)
+		return -E1000_ERR_MBX;
+
+	return E1000_SUCCESS;
 }
 
 /**
@@ -373,8 +387,9 @@ STATIC void e1000_write_msg_read_ack(struct e1000_hw *hw,
  *  Updates the Multicast Table Array.
  *  The caller must have a packed mc_addr_list of multicast addresses.
  **/
-void e1000_update_mc_addr_list_vf(struct e1000_hw *hw,
-				  u8 *mc_addr_list, u32 mc_addr_count)
+static s32
+e1000_update_mc_addr_list_vf(struct e1000_hw *hw, u8 *mc_addr_list,
+			    u32 mc_addr_count)
 {
 	u32 msgbuf[E1000_VFMAILBOX_SIZE] = {0};
 	u16 *hash_list = (u16 *)&msgbuf[1];
@@ -410,7 +425,7 @@ void e1000_update_mc_addr_list_vf(struct e1000_hw *hw,
 		mc_addr_list += ETH_ADDR_LEN;
 	}
 
-	e1000_write_msg_read_ack(hw, msgbuf, E1000_VFMAILBOX_SIZE);
+	return e1000_write_msg_read_ack(hw, msgbuf, E1000_VFMAILBOX_SIZE);
 }
 
 /**
@@ -436,14 +451,15 @@ void e1000_vfta_set_vf(struct e1000_hw *hw, u16 vid, bool set)
  *  @hw: pointer to the HW structure
  *  @max_size: value to assign to max frame size
  **/
-void e1000_rlpml_set_vf(struct e1000_hw *hw, u16 max_size)
+s32
+e1000_rlpml_set_vf(struct e1000_hw *hw, u16 max_size)
 {
 	u32 msgbuf[2];
 
 	msgbuf[0] = E1000_VF_SET_LPE;
 	msgbuf[1] = max_size;
 
-	e1000_write_msg_read_ack(hw, msgbuf, 2);
+	return e1000_write_msg_read_ack(hw, msgbuf, 2);
 }
 
 /**

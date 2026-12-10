@@ -2633,8 +2633,10 @@ eth_igbvf_rx_init(struct rte_eth_dev *dev)
 	hw = E1000_DEV_PRIVATE_TO_HW(dev->data->dev_private);
 
 	/* setup MTU */
-	max_len = dev->data->mtu + E1000_ETH_OVERHEAD;
-	e1000_rlpml_set_vf(hw, (uint16_t)(max_len + VLAN_TAG_SIZE));
+	max_len = dev->data->mtu + E1000_ETH_OVERHEAD + VLAN_TAG_SIZE;
+	ret = e1000_rlpml_set_vf(hw, (uint16_t)max_len);
+	if (ret != E1000_SUCCESS)
+		return -EIO;
 
 	/* Configure and enable each RX queue. */
 	rctl_bsize = 0;

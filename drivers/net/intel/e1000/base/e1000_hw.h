@@ -756,7 +756,8 @@ struct e1000_mac_operations {
 	s32  (*get_link_up_info)(struct e1000_hw *, u16 *, u16 *);
 	s32  (*led_on)(struct e1000_hw *);
 	s32  (*led_off)(struct e1000_hw *);
-	void (*update_mc_addr_list)(struct e1000_hw *, u8 *, u32);
+	s32  (*update_mc_addr_list)(struct e1000_hw *hw, u8 *mc_addr_list,
+				   u32 mc_addr_count);
 	s32  (*reset_hw)(struct e1000_hw *);
 	s32  (*init_hw)(struct e1000_hw *);
 	s32  (*set_eee)(struct e1000_hw *, bool, bool, bool);
