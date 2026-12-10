@@ -32,6 +32,7 @@
 #include <rte_mbuf_dyn.h>
 
 #include <fslmc_vfio.h>
+#include <mc/fsl_dpmng.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,6 +88,24 @@ enum rte_dpaa2_dev_type {
 	DPAA2_DEVTYPE_MAX,
 };
 
+struct rte_fslmc_bus_info {
+	struct mc_version mc_rev;
+	uint32_t svr;
+	uint32_t pvr;
+};
+
+/**
+ * Get the SoC family with revision and variant bits masked out.
+ *
+ * @param svr
+ *   Full system version register value.
+ * @return
+ *   SoC family.
+ */
+__rte_internal
+uint32_t
+rte_fslmc_get_svr_family(uint32_t svr);
+
 /**
  * A structure describing a DPAA2 device.
  */
@@ -100,6 +119,7 @@ struct rte_dpaa2_device {
 	char ep_name[RTE_DEV_NAME_MAX_LEN];
 	struct rte_intr_handle *intr_handle; /**< Interrupt handle */
 	char name[RTE_DEV_NAME_MAX_LEN];
+	const struct rte_fslmc_bus_info *bus_info;
 	bool control_initialized; /**< Control-device setup completed. */
 };
 

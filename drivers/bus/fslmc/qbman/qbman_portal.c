@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  * Copyright (C) 2014-2016 Freescale Semiconductor, Inc.
- * Copyright 2018-2020,2023-2024 NXP
+ * Copyright 2018-2020,2023-2024,2026 NXP
  *
  */
 
@@ -327,7 +327,7 @@ struct qbman_swp *qbman_swp_init(const struct qbman_swp_desc *d)
 		qbman_swp_release_ptr = qbman_swp_release_mem_back;
 	}
 
-	if (dpaa2_svr_family == SVR_LS1080A) {
+	if (d->soc_family == SVR_LS1080A) {
 		qbman_swp_enqueue_ring_mode_ptr =
 			qbman_swp_enqueue_ring_mode_cinh_read_direct;
 		qbman_swp_enqueue_multiple_ptr =
@@ -383,6 +383,7 @@ void qbman_swp_finish(struct qbman_swp *p)
 	free(p);
 }
 
+RTE_EXPORT_INTERNAL_SYMBOL(qbman_swp_get_desc)
 const struct qbman_swp_desc *qbman_swp_get_desc(struct qbman_swp *p)
 {
 	return &p->desc;

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2018-2022 NXP
+ * Copyright 2018-2022,2026 NXP
  */
 
 #include <sys/queue.h>
@@ -4489,7 +4489,7 @@ dpaa2_configure_flow_fs_action(struct dpaa2_dev_priv *priv,
 			dpaa2_flc_stashing_set(DPAA2_FLC_DATA_STASHING,
 				1, &flc);
 		}
-		if ((dpaa2_svr_family & 0xffff0000) != SVR_LX2160A) {
+		if (priv->svr_family != SVR_LX2160A) {
 			dpaa2_flc_stashing_set(DPAA2_FLC_ANNO_STASHING,
 				1, &flc);
 		}

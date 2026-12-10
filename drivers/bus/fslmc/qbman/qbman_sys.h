@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  * Copyright (C) 2014-2016 Freescale Semiconductor, Inc.
- * Copyright 2019-2020 NXP
+ * Copyright 2019-2020,2026 NXP
  */
 /* qbman_sys_decl.h and qbman_sys.h are the two platform-specific files in the
  * driver. They are only included via qbman_private.h, which is itself a
@@ -443,9 +443,6 @@ static inline uint32_t qbman_set_swp_cfg(uint8_t max_fill, uint8_t wn,
 #define SVR_LS2088A	0x87090000
 #define SVR_LX2160A	0x87360000
 
-/* Variable to store DPAA2 platform type */
-extern uint32_t dpaa2_svr_family;
-
 static inline int qbman_swp_sys_init(struct qbman_swp_sys *s,
 				     const struct qbman_swp_desc *d,
 				     uint8_t dqrr_size)
@@ -494,7 +491,7 @@ static inline int qbman_swp_sys_init(struct qbman_swp_sys *s,
 			dccivac(s->addr_cena + i);
 	}
 
-	if (dpaa2_svr_family == SVR_LS1080A)
+	if (d->soc_family == SVR_LS1080A)
 		est = 0;
 
 	if (s->eqcr_mode == qman_eqcr_vb_array) {
@@ -571,7 +568,7 @@ static inline int qbman_swp_sys_update(struct qbman_swp_sys *s,
 			dccivac(s->addr_cena + i);
 	}
 
-	if (dpaa2_svr_family == SVR_LS1080A)
+	if (d->soc_family == SVR_LS1080A)
 		est = 0;
 
 	if (s->eqcr_mode == qman_eqcr_vb_array) {

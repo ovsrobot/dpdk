@@ -122,6 +122,42 @@ enum {
 	FSLMC_VFIO_SOCKET_REQ_MEM
 };
 
+#define DPAA2_SVR_MASK 0xffff0000
+
+struct fslmc_soc_type {
+	uint32_t svr;
+	uint32_t cluster_base;
+	uint32_t cluster_size;
+};
+
+static const struct fslmc_soc_type s_soc_type[] = {
+	{ SVR_LS2080A, 4, 2 },
+	{ SVR_LS2088A, 4, 2 },
+	{ SVR_LS1080A, 2, 4 },
+	{ SVR_LX2160A, 0, 2 },
+};
+
+int
+fslmc_vfio_core_cluster_sdest(uint32_t cpu_id, uint32_t svr)
+{
+	size_t i;
+	uint32_t cluster_base = 0, cluster_size = 0;
+
+	for (i = 0; i < RTE_DIM(s_soc_type); i++) {
+		if ((svr & DPAA2_SVR_MASK) == s_soc_type[i].svr) {
+			cluster_base = s_soc_type[i].cluster_base;
+			cluster_size = s_soc_type[i].cluster_size;
+			break;
+		}
+	}
+	if (!cluster_size) {
+		DPAA2_BUS_ERR("Invalid SoC type(0x%08x)", svr);
+		return -ENODEV;
+	}
+
+	return cluster_base + cpu_id / cluster_size;
+}
+
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_get_mcp_ptr)
 void *
 dpaa2_get_mcp_ptr(int portal_idx)
@@ -130,6 +166,13 @@ dpaa2_get_mcp_ptr(int portal_idx)
 		return rte_mcp_ptr_list[portal_idx];
 	else
 		return NULL;
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_fslmc_get_svr_family)
+uint32_t
+rte_fslmc_get_svr_family(uint32_t svr)
+{
+	return svr & DPAA2_SVR_MASK;
 }
 
 static uint64_t
@@ -188,6 +231,44 @@ fslmc_io_virt2phy(const void *virtaddr)
 
 	fclose(fp);
 	return RTE_BAD_IOVA;
+}
+
+static int
+fslmc_vfio_get_bus_info(void *regs, struct rte_fslmc_bus_info *bus_info)
+{
+	struct fsl_mc_io mc_io = {0};
+	struct mc_version mc_ver_info = {0};
+	struct mc_soc_version mc_plat_info;
+	int ret;
+
+	mc_io.regs = regs;
+	ret = mc_get_version(&mc_io, CMD_PRI_LOW, &mc_ver_info);
+	if (ret) {
+		DPAA2_BUS_ERR("Failed(%d) to obtain MC version.", ret);
+		return ret;
+	}
+	DPAA2_BUS_INFO("MC version is %" PRIu32 ".%" PRIu32 ".%" PRIu32 ".",
+		mc_ver_info.major, mc_ver_info.minor, mc_ver_info.revision);
+
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY &&
+	    (mc_ver_info.major != MC_VER_MAJOR || mc_ver_info.minor < MC_VER_MINOR)) {
+		DPAA2_BUS_ERR("Incompatible MC version %" PRIu32 ".%" PRIu32 ".%" PRIu32
+			": major != %d or minor < %d",
+			mc_ver_info.major, mc_ver_info.minor, mc_ver_info.revision,
+			MC_VER_MAJOR, MC_VER_MINOR);
+		return -EINVAL;
+	}
+
+	ret = mc_get_soc_version(&mc_io, CMD_PRI_LOW, &mc_plat_info);
+	if (ret) {
+		DPAA2_BUS_ERR("Unable to get SoC version err:%d", ret);
+		return ret;
+	}
+
+	bus_info->mc_rev = mc_ver_info;
+	bus_info->svr = mc_plat_info.svr;
+	bus_info->pvr = mc_plat_info.pvr;
+	return 0;
 }
 
 static const char *
@@ -1368,9 +1449,10 @@ fslmc_vfio_release_device(const char *dev_addr)
 	return ret;
 }
 
-static intptr_t vfio_map_mcp_obj(const char *mcp_obj)
+static void *
+fslmc_vfio_map_mcp_obj(const char *mcp_obj, size_t *map_size)
 {
-	intptr_t v_addr = (intptr_t)MAP_FAILED;
+	void *v_addr = MAP_FAILED;
 	int32_t ret, mc_fd;
 	struct vfio_group_status status = { .argsz = sizeof(status) };
 
@@ -1386,9 +1468,11 @@ static intptr_t vfio_map_mcp_obj(const char *mcp_obj)
 		goto MC_FAILURE;
 	}
 
-	v_addr = (size_t)mmap(NULL, reg_info.size,
+	v_addr = mmap(NULL, reg_info.size,
 		PROT_WRITE | PROT_READ, MAP_SHARED,
 		mc_fd, reg_info.offset);
+	if (v_addr != MAP_FAILED)
+		*map_size = reg_info.size;
 
 MC_FAILURE:
 	close(mc_fd);
@@ -1565,12 +1649,11 @@ fslmc_vfio_dev_close(struct rte_dpaa2_device *dev)
 }
 
 int
-fslmc_vfio_process_mcp(struct rte_dpaa2_device *dev)
+fslmc_vfio_process_mcp(struct rte_dpaa2_device *dev, struct rte_fslmc_bus_info *bus_info)
 {
 	int ret;
-	intptr_t v_addr;
-	struct fsl_mc_io dpmng  = {0};
-	struct mc_version mc_ver_info = {0};
+	void *v_addr = MAP_FAILED;
+	size_t map_size = 0;
 
 	rte_mcp_ptr_list = malloc(sizeof(void *) * (MC_PORTAL_INDEX + 1));
 	if (!rte_mcp_ptr_list) {
@@ -1579,45 +1662,23 @@ fslmc_vfio_process_mcp(struct rte_dpaa2_device *dev)
 		goto cleanup;
 	}
 
-	v_addr = vfio_map_mcp_obj(dev->device.name);
-	if (v_addr == (intptr_t)MAP_FAILED) {
+	v_addr = fslmc_vfio_map_mcp_obj(dev->device.name, &map_size);
+	if (v_addr == MAP_FAILED) {
 		DPAA2_BUS_ERR("Error mapping region (errno = %d)", errno);
 		ret = -1;
 		goto cleanup;
 	}
 
-	/* check the MC version compatibility */
-	dpmng.regs = (void *)v_addr;
-
-	/* In case of secondary processes, MC version check is no longer
-	 * required.
-	 */
-	if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
-		rte_mcp_ptr_list[MC_PORTAL_INDEX] = (void *)v_addr;
-		return 0;
-	}
-
-	if (mc_get_version(&dpmng, CMD_PRI_LOW, &mc_ver_info)) {
-		DPAA2_BUS_ERR("Unable to obtain MC version");
-		ret = -1;
+	ret = fslmc_vfio_get_bus_info(v_addr, bus_info);
+	if (ret)
 		goto cleanup;
-	}
-
-	if ((mc_ver_info.major != MC_VER_MAJOR) ||
-	    (mc_ver_info.minor < MC_VER_MINOR)) {
-		DPAA2_BUS_ERR("DPAA2 MC version not compatible!"
-			      " Expected %d.%d.x, Detected %d.%d.%d",
-			      MC_VER_MAJOR, MC_VER_MINOR,
-			      mc_ver_info.major, mc_ver_info.minor,
-			      mc_ver_info.revision);
-		ret = -1;
-		goto cleanup;
-	}
-	rte_mcp_ptr_list[MC_PORTAL_INDEX] = (void *)v_addr;
+	rte_mcp_ptr_list[MC_PORTAL_INDEX] = v_addr;
 
 	return 0;
 
 cleanup:
+	if (v_addr != MAP_FAILED && munmap(v_addr, map_size))
+		DPAA2_BUS_ERR("Unable to unmap MC portal: %s", strerror(errno));
 	if (rte_mcp_ptr_list) {
 		free(rte_mcp_ptr_list);
 		rte_mcp_ptr_list = NULL;

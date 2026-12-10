@@ -19,7 +19,7 @@
 static inline uint32_t dpaa2_get_burst_max(struct dpaa2_dev_priv *priv)
 {
 	if (dpaa2_dev_cmp_dpni_ver(priv, 8, 7) >= 0)
-		return (dpaa2_svr_family == SVR_LX2160A) ? 229375 : 0xF7FF;
+		return (priv->svr_family == SVR_LX2160A) ? 229375 : 0xF7FF;
 
 	return 0xF7FF;
 }

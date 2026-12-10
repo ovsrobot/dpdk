@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  *   Copyright (c) 2016 Freescale Semiconductor, Inc. All rights reserved.
- *   Copyright 2016-2024 NXP
+ *   Copyright 2016-2024,2026 NXP
  *
  */
 
@@ -336,7 +336,7 @@ dpaa2_dev_rx_parse(struct rte_mbuf *mbuf, void *hw_annot_addr)
 
 static inline struct rte_mbuf *__rte_hot
 eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
-		  int port_id)
+		  int port_id, uint32_t svr_family)
 {
 	struct qbman_sge *sgt, *sge;
 	size_t sg_addr, fd_addr;
@@ -365,7 +365,7 @@ eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
 	first_seg->nb_segs = 1;
 	first_seg->next = NULL;
 	first_seg->port = port_id;
-	if (dpaa2_svr_family == SVR_LX2160A)
+	if (svr_family == SVR_LX2160A)
 		dpaa2_dev_rx_parse_new(first_seg, fd, hw_annot_addr);
 	else
 		first_seg->packet_type =
@@ -410,7 +410,7 @@ eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
 
 static inline struct rte_mbuf *__rte_hot
 eth_fd_to_mbuf(const struct qbman_fd *fd,
-	       int port_id)
+	       int port_id, uint32_t svr_family)
 {
 	void *v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
 	void *hw_annot_addr = (void *)((size_t)v_addr + DPAA2_FD_PTA_SIZE);
@@ -440,7 +440,7 @@ eth_fd_to_mbuf(const struct qbman_fd *fd,
 	 * the private - sw annotation area
 	 */
 
-	if (dpaa2_svr_family == SVR_LX2160A)
+	if (svr_family == SVR_LX2160A)
 		dpaa2_dev_rx_parse_new(mbuf, fd, hw_annot_addr);
 	else
 		mbuf->packet_type = dpaa2_dev_rx_parse(mbuf, hw_annot_addr);
@@ -688,6 +688,7 @@ return 0;
 static void
 dump_err_pkts(struct dpaa2_queue *dpaa2_q)
 {
+	const struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
 	/* Function receive frames for a given device and VQ */
 	struct qbman_result *dq_storage;
 	uint32_t fqid = dpaa2_q->fqid;
@@ -758,9 +759,9 @@ dump_err_pkts(struct dpaa2_queue *dpaa2_q)
 		fas = hw_annot_addr;
 
 		if (DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg)
-			mbuf = eth_sg_fd_to_mbuf(fd, eth_data->port_id);
+			mbuf = eth_sg_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
 		else
-			mbuf = eth_fd_to_mbuf(fd, eth_data->port_id);
+			mbuf = eth_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
 
 		if (!dpaa2_print_parser_result) {
 			/** Don't print parse result twice.*/
@@ -820,6 +821,7 @@ dpaa2_dev_prefetch_rx_common(void *queue, struct rte_mbuf **bufs,
 	struct qbman_pull_desc pulldesc;
 	struct queue_storage_info_t *q_storage;
 	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
+	struct dpaa2_dev_priv *priv = eth_data->dev_private;
 
 	q_storage = dpaa2_q->q_storage[rte_lcore_id()];
 
@@ -827,8 +829,6 @@ dpaa2_dev_prefetch_rx_common(void *queue, struct rte_mbuf **bufs,
 	 * the channel/interrupt path owns the ethrx portal, so skip it there
 	 */
 	if (!by_channel) {
-		struct dpaa2_dev_priv *priv = eth_data->dev_private;
-
 		if (unlikely(priv->flags & DPAA2_RX_ERROR_QUEUE_FLAG))
 			dump_err_pkts(priv->rx_err_vq);
 	}
@@ -932,19 +932,17 @@ dpaa2_dev_prefetch_rx_common(void *queue, struct rte_mbuf **bufs,
 			if (unlikely((status & QBMAN_DQ_STAT_VALIDFRAME) == 0))
 				continue;
 		}
-		if (dpaa2_svr_family != SVR_LX2160A)
+		if (priv->svr_family != SVR_LX2160A)
 			/** Packet type is parsed from FRC for LX2160A.*/
 			dpaa2_dev_prefetch_next_psr(dq_storage);
 
 		fd = qbman_result_DQ_fd(dq_storage);
 		if (unlikely(DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg))
-			bufs[num_rx] = eth_sg_fd_to_mbuf(fd, eth_data->port_id);
+			bufs[num_rx] = eth_sg_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
 		else
-			bufs[num_rx] = eth_fd_to_mbuf(fd, eth_data->port_id);
+			bufs[num_rx] = eth_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
 #if defined(RTE_LIBRTE_IEEE1588)
 		if (bufs[num_rx]->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST) {
-			struct dpaa2_dev_priv *priv = eth_data->dev_private;
-
 			priv->rx_timestamp =
 				*dpaa2_timestamp_dynfield(bufs[num_rx]);
 		}
@@ -1006,6 +1004,8 @@ dpaa2_dev_process_parallel_event(struct qbman_swp *swp,
 				 struct dpaa2_queue *rxq,
 				 struct rte_event *ev)
 {
+	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
+
 	rte_prefetch0((void *)(size_t)(DPAA2_GET_FD_ADDR(fd) +
 		DPAA2_FD_PTA_SIZE + 16));
 
@@ -1017,7 +1017,7 @@ dpaa2_dev_process_parallel_event(struct qbman_swp *swp,
 	ev->queue_id = rxq->ev.queue_id;
 	ev->priority = rxq->ev.priority;
 
-	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id);
+	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id, priv->svr_family);
 
 	qbman_swp_dqrr_consume(swp, dq);
 }
@@ -1029,6 +1029,7 @@ dpaa2_dev_process_atomic_event(struct qbman_swp *swp __rte_unused,
 			       struct dpaa2_queue *rxq,
 			       struct rte_event *ev)
 {
+	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
 	uint8_t dqrr_index;
 
 	rte_prefetch0((void *)(size_t)(DPAA2_GET_FD_ADDR(fd) +
@@ -1042,7 +1043,7 @@ dpaa2_dev_process_atomic_event(struct qbman_swp *swp __rte_unused,
 	ev->queue_id = rxq->ev.queue_id;
 	ev->priority = rxq->ev.priority;
 
-	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id);
+	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id, priv->svr_family);
 
 	dqrr_index = qbman_get_dqrr_idx(dq);
 	*dpaa2_seqn(ev->mbuf) = dqrr_index + 1;
@@ -1058,6 +1059,8 @@ dpaa2_dev_process_ordered_event(struct qbman_swp *swp,
 				struct dpaa2_queue *rxq,
 				struct rte_event *ev)
 {
+	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
+
 	rte_prefetch0((void *)(size_t)(DPAA2_GET_FD_ADDR(fd) +
 		DPAA2_FD_PTA_SIZE + 16));
 
@@ -1069,7 +1072,7 @@ dpaa2_dev_process_ordered_event(struct qbman_swp *swp,
 	ev->queue_id = rxq->ev.queue_id;
 	ev->priority = rxq->ev.priority;
 
-	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id);
+	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id, priv->svr_family);
 
 	*dpaa2_seqn(ev->mbuf) = DPAA2_ENQUEUE_FLAG_ORP;
 	*dpaa2_seqn(ev->mbuf) |= qbman_result_DQ_odpid(dq) << DPAA2_EQCR_OPRID_SHIFT;
@@ -1174,17 +1177,17 @@ dpaa2_dev_rx_common(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts,
 					QBMAN_DQ_STAT_VALIDFRAME) == 0))
 					continue;
 			}
-			if (dpaa2_svr_family != SVR_LX2160A)
+			if (priv->svr_family != SVR_LX2160A)
 				/** Packet type is parsed from FRC for LX2160A.*/
 				dpaa2_dev_prefetch_next_psr(dq_storage);
 
 			fd = qbman_result_DQ_fd(dq_storage);
 			if (unlikely(DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg))
 				bufs[num_rx] = eth_sg_fd_to_mbuf(fd,
-							eth_data->port_id);
+							eth_data->port_id, priv->svr_family);
 			else
 				bufs[num_rx] = eth_fd_to_mbuf(fd,
-							eth_data->port_id);
+							eth_data->port_id, priv->svr_family);
 
 #if defined(RTE_LIBRTE_IEEE1588)
 		if (bufs[num_rx]->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST) {
@@ -1225,6 +1228,8 @@ uint16_t dpaa2_dev_tx_conf(void *queue)
 {
 	/* Function receive frames for a given device and VQ */
 	struct dpaa2_queue *dpaa2_q = (struct dpaa2_queue *)queue;
+	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
+	struct dpaa2_dev_priv *priv = eth_data->dev_private;
 	struct qbman_result *dq_storage;
 	uint32_t fqid = dpaa2_q->fqid;
 	int ret, num_tx_conf = 0, num_pulled;
@@ -1236,8 +1241,6 @@ uint16_t dpaa2_dev_tx_conf(void *queue)
 	uint32_t bpid;
 	uint64_t buf;
 #if defined(RTE_LIBRTE_IEEE1588)
-	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
-	struct dpaa2_dev_priv *priv = eth_data->dev_private;
 	struct dpaa2_annot_hdr *annotation;
 	void *v_addr;
 	struct rte_mbuf *mbuf;
@@ -1298,7 +1301,7 @@ uint16_t dpaa2_dev_tx_conf(void *queue)
 					QBMAN_DQ_STAT_VALIDFRAME) == 0))
 					continue;
 			}
-			if (dpaa2_svr_family != SVR_LX2160A)
+			if (priv->svr_family != SVR_LX2160A)
 				/** Packet type is parsed from FRC for LX2160A.*/
 				dpaa2_dev_prefetch_next_psr(dq_storage);
 
@@ -1645,7 +1648,7 @@ dpaa2_dev_free_eqresp_buf(uint16_t eqresp_ci,
 	fd = qbman_result_eqresp_fd(&dpio_dev->eqresp[eqresp_ci]);
 
 	/* Setting port id does not matter as we are to free the mbuf */
-	m = eth_fd_to_mbuf(fd, 0);
+	m = eth_fd_to_mbuf(fd, 0, qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family);
 	rte_pktmbuf_free(m);
 }
 

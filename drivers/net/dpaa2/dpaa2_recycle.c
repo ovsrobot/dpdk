@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2019-2021 NXP
+ * Copyright 2019-2021,2026 NXP
  */
 
 #include <time.h>
@@ -631,13 +631,13 @@ dpaa2_dev_recycle_config(struct rte_eth_dev *eth_dev)
 		/** For dpmac-dpni connection,
 		 * try setting serdes loopback as recycle device at first.
 		 */
-		if (dpaa2_svr_family == SVR_LS2088A) {
+		if (priv->svr_family == SVR_LS2088A) {
 			ret = ls_serdes_eth_lpbk(dpaa2_dev->ep_object_id, 1);
 			if (!ret) {
 				priv->flags |= DPAA2_TX_SERDES_LOOPBACK_MODE;
 				return 0;
 			}
-		} else if (dpaa2_svr_family == SVR_LX2160A) {
+		} else if (priv->svr_family == SVR_LX2160A) {
 			ret = lx_serdes_eth_lpbk(dpaa2_dev->ep_object_id, 1);
 			if (!ret) {
 				priv->flags |= DPAA2_TX_SERDES_LOOPBACK_MODE;
@@ -645,7 +645,7 @@ dpaa2_dev_recycle_config(struct rte_eth_dev *eth_dev)
 			}
 		} else {
 			DPAA2_PMD_DEBUG("Serdes loopback not support SoC(0x%08x)",
-				dpaa2_svr_family);
+				priv->svr_family);
 		}
 
 		/** If serdes loopback is not supported for this mac,
@@ -690,7 +690,7 @@ dpaa2_dev_recycle_deconfig(struct rte_eth_dev *eth_dev)
 		return 0;
 
 	if (priv->flags & DPAA2_TX_SERDES_LOOPBACK_MODE) {
-		if (dpaa2_svr_family == SVR_LS2088A) {
+		if (priv->svr_family == SVR_LS2088A) {
 			ret = ls_serdes_eth_lpbk(dpaa2_dev->ep_object_id, 0);
 			if (ret) {
 				DPAA2_PMD_WARN("Error(%d) to disable Serdes loopback",
@@ -698,7 +698,7 @@ dpaa2_dev_recycle_deconfig(struct rte_eth_dev *eth_dev)
 			} else {
 				priv->flags &= ~DPAA2_TX_SERDES_LOOPBACK_MODE;
 			}
-		} else if (dpaa2_svr_family == SVR_LX2160A) {
+		} else if (priv->svr_family == SVR_LX2160A) {
 			ret = lx_serdes_eth_lpbk(dpaa2_dev->ep_object_id, 0);
 			if (ret) {
 				DPAA2_PMD_WARN("Error(%d) to disable Serdes loopback",
@@ -708,7 +708,7 @@ dpaa2_dev_recycle_deconfig(struct rte_eth_dev *eth_dev)
 			}
 		} else {
 			DPAA2_PMD_DEBUG("Serdes loopback not support SoC(0x%08x)",
-				dpaa2_svr_family);
+				priv->svr_family);
 		}
 	}
 

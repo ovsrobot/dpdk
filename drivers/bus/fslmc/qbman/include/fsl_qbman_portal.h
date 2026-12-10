@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  * Copyright (C) 2014 Freescale Semiconductor, Inc.
- * Copyright 2015-2020 NXP
+ * Copyright 2015-2020,2026 NXP
  *
  */
 #ifndef _FSL_QBMAN_PORTAL_H
@@ -14,9 +14,6 @@
 #define SVR_LS2080A	0x87010000
 #define SVR_LS2088A	0x87090000
 #define SVR_LX2160A	0x87360000
-
-/* Variable to store DPAA2 platform type */
-extern uint32_t dpaa2_svr_family;
 
 /**
  * DOC - QBMan portal APIs to implement the following functions:
@@ -73,6 +70,7 @@ void qbman_swp_invalidate(struct qbman_swp *p);
  *
  * Return the descriptor for this portal.
  */
+__rte_internal
 const struct qbman_swp_desc *qbman_swp_get_desc(struct qbman_swp *p);
 
 	/**************/

@@ -4255,7 +4255,7 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 		/* Restoration window size = 256 frames */
 		ocfg.oprrws = 3;
 		/* Restoration window size = 512 frames for LX2 */
-		if (dpaa2_svr_family == SVR_LX2160A)
+		if (priv->svr_family == SVR_LX2160A)
 			ocfg.oprrws = 4;
 		/* Auto advance NESN window enabled */
 		ocfg.oa = 1;
@@ -4547,6 +4547,7 @@ cryptodev_dpaa2_sec_probe(struct rte_dpaa2_driver *dpaa2_drv __rte_unused,
 			  struct rte_dpaa2_device *dpaa2_dev)
 {
 	struct rte_cryptodev *cryptodev;
+	struct dpaa2_sec_dev_private *priv;
 	int retval;
 	struct rte_cryptodev_pmd_init_params init_params = {
 		.name = "",
@@ -4564,7 +4565,11 @@ cryptodev_dpaa2_sec_probe(struct rte_dpaa2_driver *dpaa2_drv __rte_unused,
 		return -ENOMEM;
 	}
 
-	if (dpaa2_svr_family == SVR_LX2160A)
+	priv = cryptodev->data->dev_private;
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
+		priv->svr_family = rte_fslmc_get_svr_family(dpaa2_dev->bus_info->svr);
+
+	if (priv->svr_family == SVR_LX2160A)
 		rta_set_sec_era(RTA_SEC_ERA_10);
 	else
 		rta_set_sec_era(RTA_SEC_ERA_8);

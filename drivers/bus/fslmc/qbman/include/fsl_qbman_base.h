@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  * Copyright (C) 2014 Freescale Semiconductor, Inc.
- * Copyright 2017-2024 NXP
+ * Copyright 2017-2024,2026 NXP
  *
  */
 #ifndef _FSL_QBMAN_BASE_H
@@ -50,6 +50,7 @@ enum qbman_cena_access_mode {
  * @irq: -1 if unused (or unassigned)
  * @idx: SWPs within a QBMan are indexed. -1 if opaque to the user.
  * @qman_version: the qman version.
+ * @soc_family: SoC family used to select platform-specific portal access.
  * @eqcr_mode: Select the eqcr mode, currently only valid bit ring mode and
  * valid bit array mode are supported.
  * @cena_access_mode: Mode used to access the CENA region, direct
@@ -69,6 +70,7 @@ struct qbman_swp_desc {
 	int irq;
 	int idx;
 	uint32_t qman_version;
+	uint32_t soc_family;
 	enum qbman_eqcr_mode eqcr_mode;
 	enum qbman_cena_access_mode cena_access_mode;
 };

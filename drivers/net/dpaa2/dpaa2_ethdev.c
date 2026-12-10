@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Copyright (c) 2016 Freescale Semiconductor, Inc. All rights reserved.
- * Copyright 2016-2025 NXP
+ * Copyright 2016-2026 NXP
  */
 
 #include <time.h>
@@ -330,24 +330,15 @@ dpaa2_fw_version_get(struct rte_eth_dev *dev,
 	char *fw_version, size_t fw_size)
 {
 	int ret;
-	struct fsl_mc_io *dpni = dev->process_private;
-	struct mc_soc_version mc_plat_info = {0};
-	struct mc_version mc_ver_info = {0};
+	const struct rte_dpaa2_device *dpaa2_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *dpaa2_dev);
+	const struct rte_fslmc_bus_info *bus_info = dpaa2_dev->bus_info;
 
 	PMD_INIT_FUNC_TRACE();
 
-	if (mc_get_soc_version(dpni, CMD_PRI_LOW, &mc_plat_info))
-		DPAA2_PMD_WARN("\tmc_get_soc_version failed");
-
-	if (mc_get_version(dpni, CMD_PRI_LOW, &mc_ver_info))
-		DPAA2_PMD_WARN("\tmc_get_version failed");
-
 	ret = snprintf(fw_version, fw_size,
-		       "%x-%d.%d.%d",
-		       mc_plat_info.svr,
-		       mc_ver_info.major,
-		       mc_ver_info.minor,
-		       mc_ver_info.revision);
+		"SVR(0x%08x)-mc(%u.%u.%u)", bus_info->svr,
+		bus_info->mc_rev.major, bus_info->mc_rev.minor,
+		bus_info->mc_rev.revision);
 	if (ret < 0)
 		return -EINVAL;
 
@@ -424,7 +415,7 @@ fallback:
 	speed_capa = RTE_ETH_LINK_SPEED_1G | RTE_ETH_LINK_SPEED_2_5G |
 		RTE_ETH_LINK_SPEED_10G;
 
-	if (dpaa2_svr_family == SVR_LX2160A)
+	if (priv->svr_family == SVR_LX2160A)
 		speed_capa |= RTE_ETH_LINK_SPEED_25G | RTE_ETH_LINK_SPEED_40G |
 			RTE_ETH_LINK_SPEED_50G | RTE_ETH_LINK_SPEED_100G;
 
@@ -863,7 +854,7 @@ dpaa2_eth_dev_configure(struct rte_eth_dev *dev)
 	 * stashing. For LX2 this is fixed in hardware and thus hash result and
 	 * parse results can be received in FD using this option.
 	 */
-	if (dpaa2_svr_family == SVR_LX2160A) {
+	if (priv->svr_family == SVR_LX2160A) {
 		ret = dpni_set_offload(dpni, CMD_PRI_LOW, priv->token,
 				       DPNI_FLCTYPE_HASH, true);
 		if (ret) {
@@ -1037,7 +1028,7 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 
 	/*if ls2088 or rev2 device, enable the stashing */
 
-	if ((dpaa2_svr_family & 0xffff0000) != SVR_LS2080A) {
+	if (priv->svr_family != SVR_LS2080A) {
 		options |= DPNI_QUEUE_OPT_FLC;
 		cfg.flc.stash_control = true;
 		dpaa2_flc_stashing_clear_all(&cfg.flc.value);
@@ -1050,7 +1041,7 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 				&cfg.flc.value);
 			dpaa2_q->data_stashing_off = 0;
 		}
-		if ((dpaa2_svr_family & 0xffff0000) != SVR_LX2160A) {
+		if (priv->svr_family != SVR_LX2160A) {
 			dpaa2_flc_stashing_set(DPAA2_FLC_ANNO_STASHING, 1,
 				&cfg.flc.value);
 		}
@@ -2869,7 +2860,7 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		/* Restoration window size = 256 frames */
 		ocfg.oprrws = 3;
 		/* Restoration window size = 512 frames for LX2 */
-		if (dpaa2_svr_family == SVR_LX2160A)
+		if (eth_priv->svr_family == SVR_LX2160A)
 			ocfg.oprrws = 4;
 		/* Auto advance NESN window enabled */
 		ocfg.oa = 1;
@@ -3498,6 +3489,8 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 
 	dpaa2_dev = RTE_CLASS_TO_BUS_DEVICE(eth_dev, *dpaa2_dev);
 
+	priv->svr_family = rte_fslmc_get_svr_family(dpaa2_dev->bus_info->svr);
+	priv->mc_rev = dpaa2_dev->bus_info->mc_rev;
 	hw_id = dpaa2_dev->object_id;
 	ret = dpni_open(dpni_dev, CMD_PRI_LOW, hw_id, &priv->token);
 	if (ret) {
@@ -3748,15 +3741,10 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	priv->speed_capa = dpaa2_dev_get_speed_capability(eth_dev);
 
 	/* mac_statistics supported on MC version > 10.39.0 */
-	{
-		struct mc_version mc_ver_info = {0};
-
-		if (!mc_get_version(dpni_dev, CMD_PRI_LOW, &mc_ver_info) &&
-		    mc_ver_info.major >= MC_VER_MAJOR &&
-		    mc_ver_info.minor >= MC_VER_MINOR &&
-		    mc_ver_info.revision > 0)
-			dpaa2_dev_mac_setup_stats(eth_dev);
-	}
+	if (priv->mc_rev.major >= MC_VER_MAJOR &&
+		priv->mc_rev.minor >= MC_VER_MINOR &&
+		priv->mc_rev.revision > 0)
+		dpaa2_dev_mac_setup_stats(eth_dev);
 
 	return 0;
 init_err:

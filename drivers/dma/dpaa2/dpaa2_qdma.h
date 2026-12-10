@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2018-2024 NXP
+ * Copyright 2018-2024,2026 NXP
  */
 
 #ifndef _DPAA2_QDMA_H_
@@ -239,6 +239,7 @@ struct dpaa2_dpdmai_dev {
 	TAILQ_ENTRY(dpaa2_qdma_device) next;
 	/** HW ID for DPDMAI object */
 	uint32_t dpdmai_id;
+	uint32_t svr_family;
 	/** Tocken of this device */
 	uint16_t token;
 	/** Number of queue in this DPDMAI device */

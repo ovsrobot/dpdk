@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2018-2024 NXP
+ * Copyright 2018-2024,2026 NXP
  */
 
 #include <rte_eal.h>
@@ -1650,14 +1650,18 @@ dpaa2_dpdmai_dev_uninit(struct rte_dma_dev *dev)
 static int
 dpaa2_dpdmai_dev_init(struct rte_dma_dev *dev, uint32_t dpdmai_id)
 {
+	const struct rte_dpaa2_device *dpaa2_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *dpaa2_dev);
 	struct dpaa2_dpdmai_dev *dpdmai_dev = dev->data->dev_private;
 	struct dpdmai_attr attr;
 	int ret, err;
 
 	DPAA2_QDMA_FUNC_TRACE();
 
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
+		dpdmai_dev->svr_family = rte_fslmc_get_svr_family(dpaa2_dev->bus_info->svr);
+
 	if (!dpaa2_coherent_no_alloc_cache) {
-		if (dpaa2_svr_family == SVR_LX2160A) {
+		if (dpdmai_dev->svr_family == SVR_LX2160A) {
 			dpaa2_coherent_no_alloc_cache =
 				DPAA2_LX2_COHERENT_NO_ALLOCATE_CACHE;
 			dpaa2_coherent_alloc_cache =

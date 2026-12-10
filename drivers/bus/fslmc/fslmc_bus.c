@@ -31,6 +31,7 @@
 
 struct rte_bus rte_fslmc_bus;
 static int fslmc_bus_device_count[DPAA2_DEVTYPE_MAX];
+static struct rte_fslmc_bus_info fslmc_bus_info;
 static struct rte_dpaa2_object_list fslmc_control_handlers =
 	TAILQ_HEAD_INITIALIZER(fslmc_control_handlers);
 
@@ -269,6 +270,7 @@ fslmc_scan_one_device(char *dev_name)
 	}
 	dev->device.name = dev->name;
 	dev->device.devargs = rte_bus_find_devargs(&rte_fslmc_bus, dev_name);
+	dev->bus_info = &fslmc_bus_info;
 
 	switch (dev_type) {
 	case DPAA2_ETH:
@@ -633,7 +635,7 @@ fslmc_bus_process_ctrldevs(void)
 		dev = RTE_BUS_DEVICE(rte_dev, *dev);
 		if (dev->dev_type != DPAA2_MPORTAL)
 			continue;
-		ret = fslmc_vfio_process_mcp(dev);
+		ret = fslmc_vfio_process_mcp(dev, &fslmc_bus_info);
 		if (ret) {
 			DPAA2_BUS_ERR("Unable to map MC Portal");
 			return ret;

@@ -14,6 +14,11 @@
 /* Pathname of FSL-MC devices directory. */
 #define SYSFS_FSL_MC_DEVICES	"/sys/bus/fsl-mc/devices"
 
+#define SVR_LS1080A	0x87030000
+#define SVR_LS2080A	0x87010000
+#define SVR_LS2088A	0x87090000
+#define SVR_LX2160A	0x87360000
+
 __rte_internal
 int rte_dpaa2_intr_enable(struct rte_intr_handle *intr_handle, int index);
 
@@ -23,5 +28,7 @@ int rte_dpaa2_intr_disable(struct rte_intr_handle *intr_handle, int index);
 int rte_dpaa2_vfio_setup_intr(struct rte_intr_handle *intr_handle,
 			      int vfio_dev_fd,
 			      int num_irqs);
+
+int fslmc_vfio_core_cluster_sdest(uint32_t cpu_id, uint32_t svr);
 
 #endif /* _FSLMC_VFIO_H_ */

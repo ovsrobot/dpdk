@@ -12,7 +12,8 @@
 extern struct rte_bus rte_fslmc_bus;
 
 int fslmc_vfio_setup_group(void);
-int fslmc_vfio_process_mcp(struct rte_dpaa2_device *dev);
+int fslmc_vfio_process_mcp(struct rte_dpaa2_device *dev,
+	struct rte_fslmc_bus_info *bus_info);
 int fslmc_vfio_setup_device(const char *dev_addr, int *vfio_dev_fd,
 	struct vfio_device_info *device_info);
 int fslmc_vfio_release_device(const char *dev_addr);
