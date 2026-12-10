@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  *   Copyright (c) 2016 Freescale Semiconductor, Inc. All rights reserved.
- *   Copyright 2016-2019,2022-2025 NXP
+ *   Copyright 2016-2019,2022-2026 NXP
  *
  */
 
@@ -401,8 +401,9 @@ rte_dpaa2_mbuf_alloc_bulk(struct rte_mempool *pool,
 	uint16_t bpid;
 	uint64_t bufs[DPAA2_MBUF_MAX_ACQ_REL];
 	int i, ret;
-	unsigned int n = 0;
+	uint32_t n = 0, j;
 	struct dpaa2_bp_info *bp_info;
+	struct rte_mbuf *m;
 
 	bp_info = mempool_to_bpinfo(pool);
 
@@ -470,6 +471,13 @@ iova_pa_acquire:
 	}
 
 acquire_success:
+	/* Hardware recycling bypasses rte_pktmbuf_prefree_seg(). */
+	for (j = 0; j < n; j++) {
+		m = obj_table[j];
+		m->nb_segs = 1;
+		m->next = NULL;
+		rte_mbuf_refcnt_set(m, 1);
+	}
 #ifdef RTE_LIBRTE_DPAA2_DEBUG_DRIVER
 	alloc += n;
 	DPAA2_MEMPOOL_DP_DEBUG("Total = %d , req = %d done = %d",
