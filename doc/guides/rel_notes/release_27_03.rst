@@ -56,6 +56,12 @@ New Features
      =======================================================
 
 
+* **Updated NXP FSLMC bus.**
+
+  Added type-level device argument matching, with object-level arguments
+  taking precedence.
+
+
 Removed Items
 -------------
 

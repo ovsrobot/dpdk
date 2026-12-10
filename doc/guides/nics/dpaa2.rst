@@ -468,6 +468,17 @@ Refer to the document :doc:`build_and_test` for details.
       testpmd>
 
 
+FSLMC device arguments support both object-level and type-level matching:
+
+``fslmc:<device>.N,...``
+   Applies only to object ``<device>.N``.
+
+``fslmc:<device>,...``
+   Applies to all ``<device>.*`` objects, for example ``fslmc:dpni,...``.
+
+When both are present, the complete object-level argument set takes precedence;
+it is not merged with the type-level argument set.
+
 * Use dev arg option ``drv_loopback=1`` to loopback packets at
   driver level. Any packet received will be reflected back by the
   driver on same port. e.g. ``fslmc:dpni.1,drv_loopback=1``

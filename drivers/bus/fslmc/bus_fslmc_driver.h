@@ -121,6 +121,7 @@ struct rte_dpaa2_device {
 	char name[RTE_DEV_NAME_MAX_LEN];
 	const struct rte_fslmc_bus_info *bus_info;
 	bool control_initialized; /**< Control-device setup completed. */
+	bool devargs_owned; /**< Device owns a copy of type-level arguments. */
 };
 
 /**
