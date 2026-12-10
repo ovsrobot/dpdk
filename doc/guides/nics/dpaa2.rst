@@ -582,6 +582,12 @@ so the last valid value takes precedence.
   packets, so that user can check what is wrong with those packets.
   e.g. ``fslmc:dpni.1,drv_err_queue=1``
 
+  When the error queue is polled, packet payloads are dumped directly to
+  ``stderr`` through the common DPAA2 dump helper, preserving the original
+  titles, offsets, hexadecimal bytes, and ASCII representation, independently
+  of the DPDK log level and configured log stream.
+  Error summaries remain at the ``ERR`` log level.
+
   Error-queue parser dumps remain enabled independently of
   ``drv_rx_print_parser_result``.
 
@@ -636,6 +642,15 @@ which are lower than logging ``level``.
 
 Using ``pmd.net.dpaa2`` as log matching criteria, all PMD logs can be enabled
 which are lower than logging ``level``.
+
+Flow-control dumps enabled by ``DPAA2_FLOW_CONTROL_LOG`` use the
+``pmd.net.dpaa2`` log type at ``NOTICE`` level and the configured DPDK log stream.
+Use ``--log-level=pmd.net.dpaa2:notice`` and ensure the global log level permits
+``NOTICE`` messages to see these dumps.
+Each extract is logged on a separate line; key and mask bytes are
+logged in hexadecimal with up to 16 bytes per line.
+Rx error packet payload dumps retain the direct ``stderr`` behavior described
+above and are not filtered by this log level.
 
 Allowing & Blocking
 -------------------

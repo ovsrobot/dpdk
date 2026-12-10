@@ -15,7 +15,6 @@
 #include <rte_memcpy.h>
 #include <rte_string_fns.h>
 #include <dev_driver.h>
-#include <rte_hexdump.h>
 
 #include <bus_fslmc_driver.h>
 #include <fslmc_vfio.h>
@@ -1001,7 +1000,7 @@ dpaa2_dev_free_unsent_copy(const struct qbman_fd *fd)
 }
 
 static void
-dump_err_pkts(struct dpaa2_queue *dpaa2_q)
+dpaa2_dev_rx_err_pkts_dump(struct dpaa2_queue *dpaa2_q)
 {
 	const struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
 	/* Function receive frames for a given device and VQ */
@@ -1098,16 +1097,16 @@ dump_err_pkts(struct dpaa2_queue *dpaa2_q)
 				int i = 0;
 
 				while (seg) {
-					sprintf(title, "Payload seg[%d]", i);
-					rte_hexdump(stderr, title,
-						(char *)seg->buf_addr + seg->data_off,
+					snprintf(title, sizeof(title), "Payload seg[%d]", i);
+					dpaa2_dump_hex_print(stderr, title,
+						rte_pktmbuf_mtod(seg, const uint8_t *),
 						seg->data_len);
 					seg = seg->next;
 					i++;
 				}
 			} else {
-				rte_hexdump(stderr, "Payload",
-					(char *)mbuf->buf_addr + mbuf->data_off,
+				dpaa2_dump_hex_print(stderr, "Payload",
+					rte_pktmbuf_mtod(mbuf, const uint8_t *),
 					mbuf->data_len);
 			}
 			rte_pktmbuf_free(mbuf);
@@ -1143,7 +1142,7 @@ dpaa2_dev_prefetch_rx_common(void *queue, struct rte_mbuf **bufs,
 	q_storage = dpaa2_q->q_storage[rte_lcore_id()];
 
 	if (!by_channel && unlikely(priv->flags & DPAA2_RX_ERROR_QUEUE_FLAG))
-		dump_err_pkts(priv->rx_err_vq);
+		dpaa2_dev_rx_err_pkts_dump(priv->rx_err_vq);
 
 	if (unlikely(!DPAA2_PER_LCORE_ETHRX_DPIO)) {
 		ret = dpaa2_affine_qbman_ethrx_swp();
@@ -1404,7 +1403,7 @@ dpaa2_dev_rx_common(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts,
 	 * the channel/interrupt path owns the ethrx portal, so skip it there
 	 */
 	if (!by_channel && unlikely(priv->flags & DPAA2_RX_ERROR_QUEUE_FLAG))
-		dump_err_pkts(priv->rx_err_vq);
+		dpaa2_dev_rx_err_pkts_dump(priv->rx_err_vq);
 
 	if (by_channel) {
 		if (unlikely(!DPAA2_PER_LCORE_ETHRX_DPIO)) {

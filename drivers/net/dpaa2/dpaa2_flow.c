@@ -194,7 +194,7 @@ static const struct rte_flow_item_pppoe dpaa2_flow_item_pppoe_mask = {
 #endif
 
 
-#define DPAA2_FLOW_DUMP printf
+#define DPAA2_FLOW_DUMP dpaa2_dump_print
 
 static inline void
 dpaa2_prot_field_string(uint32_t prot, uint32_t field,
@@ -320,11 +320,8 @@ dpaa2_flow_qos_extracts_log(const struct dpaa2_dev_priv *priv)
 				extract->extract.from_parse.offset,
 				extract->extract.from_parse.size);
 		}
-		DPAA2_FLOW_DUMP("%s", string);
-		if ((idx + 1) < dpkg->num_extracts)
-			DPAA2_FLOW_DUMP(" / ");
+		DPAA2_FLOW_DUMP("extract[%d]: %s\r\n", idx, string);
 	}
-	DPAA2_FLOW_DUMP("\r\n");
 }
 
 static inline void
@@ -362,18 +359,14 @@ dpaa2_flow_fs_extracts_log(const struct dpaa2_dev_priv *priv,
 				extract->extract.from_parse.offset,
 				extract->extract.from_parse.size);
 		}
-		DPAA2_FLOW_DUMP("%s", string);
-		if ((idx + 1) < dpkg->num_extracts)
-			DPAA2_FLOW_DUMP(" / ");
+		DPAA2_FLOW_DUMP("extract[%d]: %s\r\n", idx, string);
 	}
-	DPAA2_FLOW_DUMP("\r\n");
 }
 
 static inline void
 dpaa2_flow_qos_entry_log(const char *log_info,
 	const struct dpaa2_dev_flow *flow, int qos_index)
 {
-	int idx;
 	uint8_t *key, *mask;
 
 	if (!dpaa2_flow_control_log)
@@ -395,20 +388,16 @@ dpaa2_flow_qos_entry_log(const char *log_info,
 	mask = flow->qos_mask_addr;
 
 	DPAA2_FLOW_DUMP("key:\r\n");
-	for (idx = 0; idx < flow->qos_rule_size; idx++)
-		DPAA2_FLOW_DUMP("%02x ", key[idx]);
+	dpaa2_dump_hex_print(NULL, NULL, key, flow->qos_rule_size);
 
-	DPAA2_FLOW_DUMP("\r\nmask:\r\n");
-	for (idx = 0; idx < flow->qos_rule_size; idx++)
-		DPAA2_FLOW_DUMP("%02x ", mask[idx]);
-	DPAA2_FLOW_DUMP("\r\n");
+	DPAA2_FLOW_DUMP("mask:\r\n");
+	dpaa2_dump_hex_print(NULL, NULL, mask, flow->qos_rule_size);
 }
 
 static inline void
 dpaa2_flow_fs_entry_log(const char *log_info,
 	const struct dpaa2_dev_flow *flow)
 {
-	int idx;
 	uint8_t *key, *mask;
 
 	if (!dpaa2_flow_control_log)
@@ -423,13 +412,10 @@ dpaa2_flow_fs_entry_log(const char *log_info,
 	mask = flow->fs_mask_addr;
 
 	DPAA2_FLOW_DUMP("key:\r\n");
-	for (idx = 0; idx < flow->fs_rule_size; idx++)
-		DPAA2_FLOW_DUMP("%02x ", key[idx]);
+	dpaa2_dump_hex_print(NULL, NULL, key, flow->fs_rule_size);
 
-	DPAA2_FLOW_DUMP("\r\nmask:\r\n");
-	for (idx = 0; idx < flow->fs_rule_size; idx++)
-		DPAA2_FLOW_DUMP("%02x ", mask[idx]);
-	DPAA2_FLOW_DUMP("\r\n");
+	DPAA2_FLOW_DUMP("mask:\r\n");
+	dpaa2_dump_hex_print(NULL, NULL, mask, flow->fs_rule_size);
 }
 
 static int
