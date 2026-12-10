@@ -106,6 +106,7 @@
 #define DPAA2_RX_DATA_STASHING_OFF_FLAG		RTE_BIT32(10)
 
 #define DPAA2_RX_ERROR_QUEUE_FLAG	RTE_BIT32(11)
+#define DPAA2_RX_PRINT_PSR_RESULT_FLAG RTE_BIT32(12)
 
 /* DPDMUX index for DPMAC */
 #define DPAA2_DPDMUX_DPMAC_IDX 0
@@ -197,8 +198,6 @@ extern int dpaa2_timestamp_dynfield_offset;
 extern const struct rte_flow_ops dpaa2_flow_ops;
 
 extern const struct rte_tm_ops dpaa2_tm_ops;
-
-extern bool dpaa2_print_parser_result;
 
 #define DPAA2_FAPR_SIZE \
 	(sizeof(struct dpaa2_annot_hdr) - \
@@ -502,7 +501,7 @@ dpaa2_dev_rx_print_parser_result(const struct dpaa2_dev_priv *priv,
 	size_t fd_addr;
 	void *hw_annot_addr;
 
-	if (likely(!dpaa2_print_parser_result))
+	if (likely(!(priv->flags & DPAA2_RX_PRINT_PSR_RESULT_FLAG)))
 		return;
 
 	if (priv->svr_family == SVR_LX2160A)
@@ -519,7 +518,7 @@ dpaa2_dev_rx_print_mbuf_result(const struct dpaa2_dev_priv *priv,
 {
 	uint32_t i;
 
-	if (likely(!dpaa2_print_parser_result))
+	if (likely(!(priv->flags & DPAA2_RX_PRINT_PSR_RESULT_FLAG)))
 		return;
 
 	if (!(m->ol_flags & RTE_MBUF_F_RX_FDIR) &&

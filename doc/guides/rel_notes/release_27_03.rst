@@ -66,6 +66,16 @@ New Features
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
   class must share a mempool; hardware pool configuration is applied at port start.
 
+  Added the per-port ``drv_rx_print_parser_result`` device argument.
+  The legacy ``DPAA2_PRINT_RX_PARSER_RESULT`` environment variable remains
+  supported and, when present, overrides an explicit zero device argument.
+
+  Added ``drv_strict_order`` to select strict ordering for ordered event queues.
+
+  Updated integer switches: zero disables an option and nonzero enables it.
+  Repeated options use the last valid value; invalid values are warned about
+  and ignored without changing the setting.
+
   Removed runtime soft-parser image loading and support for the
   ``DPAA2_ENABLE_SOFT_PARSER`` environment variable.
   A compatible image must be installed by boot firmware instead.

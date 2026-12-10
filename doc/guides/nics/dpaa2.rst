@@ -513,6 +513,14 @@ FSLMC device arguments support both object-level and type-level matching:
 When both are present, the complete object-level argument set takes precedence;
 it is not merged with the type-level argument set.
 
+The device arguments below use zero to disable an option and a nonzero value
+to enable it.
+Invalid values produce a warning and leave the current setting unchanged.
+If the entire devargs list cannot be parsed, a warning is logged and none
+of its options are applied; existing settings, including defaults, are retained.
+Repeated options are applied in command-line order,
+so the last valid value takes precedence.
+
 * Use dev arg option ``drv_loopback=1`` to loopback packets at
   driver level. Any packet received will be reflected back by the
   driver on same port. e.g. ``fslmc:dpni.1,drv_loopback=1``
@@ -529,11 +537,30 @@ it is not merged with the type-level argument set.
   to start dropping the error packets in hardware (parse errors).
   e.g. ``fslmc:dpni.1,drv_rx_parse_drop=1``
 
-* Use dev arg option  ``drv_error_queue=1`` to enable Packets in Error queue.
+* Use dev arg option ``drv_rx_print_parser_result=1`` to print hardware parser
+  annotations for received packets on this port.
+  Disabled by default; this is a debug option that reduces Rx performance.
+  The legacy ``DPAA2_PRINT_RX_PARSER_RESULT`` environment variable remains supported.
+  e.g. ``fslmc:dpni.1,drv_rx_print_parser_result=1``
+
+* Use dev arg option  ``drv_err_queue=1`` to enable Packets in Error queue.
   DPAA2 hardware drops the error packet in hardware. This option enables the
   hardware to not drop the error packet and let the driver dump the error
   packets, so that user can check what is wrong with those packets.
-  e.g. ``fslmc:dpni.1,drv_error_queue=1``
+  e.g. ``fslmc:dpni.1,drv_err_queue=1``
+
+  Error-queue parser dumps remain enabled independently of
+  ``drv_rx_print_parser_result``.
+
+* Use dev arg option ``drv_strict_order=1`` to enable strict ordering.
+  By default, loose ordering is set for ordered schedule type event.
+  e.g. ``fslmc:dpni.1,drv_strict_order=1``
+
+The presence of the legacy environment variables ``DPAA2_DATA_STASHING_OFF``,
+``DPAA2_PRINT_RX_PARSER_RESULT`` and ``DPAA2_STRICT_ORDERING_ENABLE``
+overrides the corresponding device
+arguments, including an explicit zero.
+Builds with IEEE1588 support force Tx confirmation on even with ``drv_tx_conf=0``.
 
 Enabling logs
 -------------

@@ -784,7 +784,7 @@ dump_err_pkts(struct dpaa2_queue *dpaa2_q)
 		fas = hw_annot_addr;
 		fas_status = fas->status;
 
-		if (dpaa2_print_parser_result)
+		if (priv->flags & DPAA2_RX_PRINT_PSR_RESULT_FLAG)
 			dpaa2_dev_rx_print_parser_result(priv, fd);
 		else
 			dpaa2_print_parse_result(hw_annot_addr, priv->sp_protocol);
