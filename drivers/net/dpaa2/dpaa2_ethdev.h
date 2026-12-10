@@ -9,6 +9,7 @@
 #define _DPAA2_ETHDEV_H
 
 #include <rte_compat.h>
+#include <rte_stdatomic.h>
 #include <rte_event_eth_rx_adapter.h>
 #include <rte_pmd_dpaa2.h>
 
@@ -144,12 +145,8 @@ dpaa2_napi_sub_dpio_set(struct dpaa2_queue_napi *napi, struct dpaa2_dpio_dev *dp
 
 #define DPAA2_TX_DPNI_LOOPBACK_MODE	RTE_BIT32(7)
 
-/* Tx confirmation enabled */
 #define DPAA2_TX_CONF_ENABLE	RTE_BIT32(8)
 
-/* Tx dynamic confirmation enabled,
- * only valid with Tx confirmation enabled.
- */
 #define DPAA2_TX_DYNAMIC_CONF_ENABLE	RTE_BIT32(9)
 
 /* Disable data stashing (prefetch of packet data into CPU cache) */
@@ -233,15 +230,6 @@ dpaa2_napi_sub_dpio_set(struct dpaa2_queue_napi *napi, struct dpaa2_dpio_dev *dp
 #define DPAA2_POOL_SIZE 2048
 /* SG pool cache size */
 #define DPAA2_POOL_CACHE_SIZE 256
-/* structure to free external and indirect
- * buffers.
- */
-struct sw_buf_free {
-	/* To which packet this segment belongs */
-	uint16_t pkt_id;
-	/* The actual segment */
-	struct rte_mbuf *seg;
-};
 
 /* enable timestamp in mbuf*/
 extern bool dpaa2_enable_ts[];
@@ -471,6 +459,12 @@ enum dpaa2_rx_intr_dpio_mode {
 	DPAA2_RX_INTR_DPIO_PER_QUEUE = 1
 };
 
+enum dpaa2_tx_conf_type {
+	DPAA2_TX_NO_CONF,
+	DPAA2_TX_ABSOLUTE_CONF,
+	DPAA2_TX_DYNAMIC_CONF
+};
+
 struct dpaa2_dev_priv {
 	void *hw;
 	int32_t hw_id;
@@ -490,6 +484,11 @@ struct dpaa2_dev_priv {
 	bool tx_sg_pool_owned; /**< False when borrowing an application Rx pool */
 	void *tx_conf_vq[MAX_TX_QUEUES];
 	void *rx_err_vq;
+	enum dpaa2_tx_conf_type tx_conf_type;
+	bool tx_conf_requested;
+	bool tx_dyn_conf_requested;
+
+	RTE_ATOMIC(uint64_t) tx_conf_pending;
 	uint32_t flags; /*dpaa2 config flags */
 	uint8_t max_mac_filters;
 	uint8_t max_vlan_filters;
@@ -525,10 +524,10 @@ struct dpaa2_dev_priv {
 	uint64_t rx_timestamp;
 	/*stores timestamp of last received tx confirmation packet on dev*/
 	uint64_t tx_timestamp;
-	/* stores pointer to next tx_conf queue that should be processed,
+	/* stores next tx queue to be confirmed that should be processed,
 	 * it corresponds to last packet transmitted
 	 */
-	struct dpaa2_queue *next_tx_conf_queue;
+	struct dpaa2_queue *next_txq_to_cnf;
 
 	rte_spinlock_t lpbk_qp_lock;
 
@@ -721,7 +720,8 @@ uint16_t dpaa2_dev_tx_multi_txq_ordered(void **queue,
 
 struct rte_mbuf *dpaa2_dev_eqresp_cb(const struct qbman_fd *fd, void *dpaa2_q);
 void dpaa2_flow_clean(struct rte_eth_dev *dev);
-uint16_t dpaa2_dev_tx_conf(void *queue)  __rte_unused;
+uint16_t dpaa2_dev_tx_conf(void *txq, int drain);
+int dpaa2_dev_tx_conf_drain(struct rte_eth_dev *dev);
 
 int dpaa2_timesync_enable(struct rte_eth_dev *dev);
 int dpaa2_timesync_disable(struct rte_eth_dev *dev);

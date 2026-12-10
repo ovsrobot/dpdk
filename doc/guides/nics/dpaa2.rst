@@ -562,9 +562,43 @@ so the last valid value takes precedence.
   of the packet pull command which is issued  in the previous cycle.
   e.g. ``fslmc:dpni.1,drv_no_prefetch=1``
 
-* Use dev arg option  ``drv_tx_conf=1`` to enable TX confirmation mode.
-  In this mode tx conf queues need to be polled to free the buffers.
+* Use dev arg option  ``drv_tx_conf=1`` to enable absolute TX confirmation mode.
+  In this mode every transmitted buffer is returned on a tx conf queue which
+  needs to be polled to free the buffers.
   e.g. ``fslmc:dpni.1,drv_tx_conf=1``
+
+  The driver loopback path also polls Tx confirmations in this mode.
+  Loopback frames retain their Rx buffer-pool identifiers and are reclaimed
+  from their frame descriptors, rather than treating the Rx FLC as an mbuf
+  pointer. Outstanding loopback confirmations are included in the stop drain.
+
+* Use dev arg option  ``drv_tx_dyn_conf=1`` to enable dynamic TX confirmation
+  mode. In this mode only buffers that cannot be released directly by the
+  hardware (for example indirect, external or shared buffers) are returned on
+  a tx conf queue which needs to be polled to free the buffers.
+  e.g. ``fslmc:dpni.1,drv_tx_dyn_conf=1``
+
+  The two confirmation options are mutually exclusive: enabling both
+  causes initialization to fail. Setting either option to zero disables
+  only that option, not the other confirmation mode.
+
+  Copy fallback retains the original buffers until enqueue accepts the
+  corresponding frames. A short Tx return leaves the unsent packets owned
+  by the caller and releases their temporary copies and S/G tables.
+
+  Stop all worker accesses to the port before stopping it.
+  The driver reclaims prefetched confirmations from every lcore and waits
+  for outstanding confirmations before taking the link down and disabling
+  the device. It also consumes this port's per-Tx-queue ordered enqueue
+  responses, reclaiming rejected frames without consuming responses
+  belonging to other ports or devices.
+  The drain has a shared one-second timeout, including enqueue-response
+  and portal waits.
+  If confirmations do not complete, port stop returns ``-ETIMEDOUT``
+  without disabling the device or freeing its queues.
+  Resolve the outstanding traffic and retry stop before closing the port.
+  Close and device removal also check confirmations before resetting
+  the device and releasing queue storage.
 
 * Use dev arg option ``drv_rx_parse_drop=1`` to configure the system
   to start dropping the error packets in hardware (parse errors).

@@ -531,7 +531,7 @@ dpaa2_dev_set_rx_pools(struct rte_eth_dev *dev)
 		bpool_cfg.pools[0].priority_mask = 0;
 
 	/* ... rx buffer layout ... */
-	if (priv->flags & DPAA2_TX_DYNAMIC_CONF_ENABLE) {
+	if (priv->tx_conf_type == DPAA2_TX_DYNAMIC_CONF) {
 		/** Additional headroom layout for IPSec with TX configure
 		 * dynamic enabled.
 		 */

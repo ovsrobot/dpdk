@@ -70,11 +70,27 @@ dpaa2_dev_args_set_rx_intr_dpio_mode(void *vdev, const char *key, int val)
 	priv->rx_intr_dpio_mode = val;
 }
 
+#define DRIVER_TX_CONF "drv_tx_conf"
+#define DRIVER_TX_DYNAMIC_CONF "drv_tx_dyn_conf"
+
+static void
+dpaa2_dev_args_set_tx_conf(void *vdev, const char *key, int val)
+{
+	struct rte_eth_dev *dev = vdev;
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+
+	if (!strcmp(DRIVER_TX_CONF, key))
+		priv->tx_conf_requested = !!val;
+	else if (!strcmp(DRIVER_TX_DYNAMIC_CONF, key))
+		priv->tx_dyn_conf_requested = !!val;
+}
+
 /* Generate the parse table and registered keys from the same list. */
 #define DPAA2_DEVARGS(ENTRY) \
 	ENTRY("drv_loopback", NULL, DPAA2_RX_LOOPBACK_MODE) \
 	ENTRY("drv_no_prefetch", NULL, DPAA2_NO_PREFETCH_RX) \
-	ENTRY("drv_tx_conf", NULL, DPAA2_TX_CONF_ENABLE) \
+	ENTRY(DRIVER_TX_CONF, dpaa2_dev_args_set_tx_conf, 0) \
+	ENTRY(DRIVER_TX_DYNAMIC_CONF, dpaa2_dev_args_set_tx_conf, 0) \
 	ENTRY("drv_rx_parse_drop", NULL, DPAA2_PARSE_ERR_DROP) \
 	ENTRY("drv_rx_rss_hash", NULL, DPAA2_RX_RSS_HASH_FLAG) \
 	ENTRY("drv_rx_print_parser_result", NULL, DPAA2_RX_PRINT_PSR_RESULT_FLAG) \
@@ -572,7 +588,7 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 
 	PMD_INIT_FUNC_TRACE();
 
-	if (priv->flags & DPAA2_TX_CONF_ENABLE)
+	if (priv->tx_conf_type != DPAA2_TX_NO_CONF)
 		tot_queues = priv->nb_rx_queues + 2 * priv->nb_tx_queues;
 	else
 		tot_queues = priv->nb_rx_queues + priv->nb_tx_queues;
@@ -630,7 +646,7 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 		}
 	}
 
-	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
+	if (priv->tx_conf_type != DPAA2_TX_NO_CONF) {
 		/*Setup tx confirmation queues*/
 		for (i = 0; i < priv->nb_tx_queues; i++) {
 			mc_q->eth_data = dev->data;
@@ -921,7 +937,7 @@ dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 			rte_free(dpaa2_q->cscn);
 			priv->tx_vq[i] = NULL;
 		}
-		if (priv->flags & DPAA2_TX_CONF_ENABLE) {
+		if (priv->tx_conf_type != DPAA2_TX_NO_CONF) {
 			/* cleanup tx conf queue storage */
 			for (i = 0; i < priv->nb_tx_queues; i++) {
 				dpaa2_q = priv->tx_conf_vq[i];
@@ -1761,7 +1777,7 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 		return ret;
 	}
 
-	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
+	if (priv->tx_conf_type != DPAA2_TX_NO_CONF) {
 		tc_id = dpaa2_tx_conf_q->tc_index;
 		flow_id = dpaa2_tx_conf_q->flow_id;
 		dpaa2_q->tx_conf_queue = dpaa2_tx_conf_q;
@@ -2198,6 +2214,11 @@ dpaa2_dev_stop(struct rte_eth_dev *dev)
 					     dpaa2_interrupt_handler,
 					     (void *)dev);
 	}
+	if (priv->tx_conf_type != DPAA2_TX_NO_CONF) {
+		ret = dpaa2_dev_tx_conf_drain(dev);
+		if (ret)
+			return ret;
+	}
 
 	dpaa2_dev_set_link_down(dev);
 
@@ -2260,7 +2281,11 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 	ret = dpaa2_quiesce_rx_intr_queues(dev);
 	if (ret)
 		return ret;
-
+	if (priv->tx_conf_type != DPAA2_TX_NO_CONF) {
+		ret = dpaa2_dev_tx_conf_drain(dev);
+		if (ret)
+			return ret;
+	}
 	if (priv->q_base) {
 		for (i = 0; i < priv->nb_tx_queues; i++) {
 			if (!priv->tx_vq[i])
@@ -4210,17 +4235,33 @@ dpaa2_dev_ep_init(struct rte_dpaa2_device *dpaa2_dev,
 	return 0;
 }
 
-static void __rte_noinline
+static int __rte_noinline
 dpaa2_dev_args_init(struct rte_eth_dev *eth_dev)
 {
 	struct dpaa2_dev_priv *priv = eth_dev->data->dev_private;
 
 	priv->flags = 0;
 	priv->en_loose_ordered = 1;
+	priv->tx_conf_requested = false;
+	priv->tx_dyn_conf_requested = false;
+	priv->tx_conf_type = DPAA2_TX_NO_CONF;
 	priv->rx_intr_dpio_mode = DPAA2_RX_INTR_DPIO_PER_LCORE;
 	if (priv->svr_family == SVR_LX2160A)
 		priv->flags |= DPAA2_RX_RSS_HASH_FLAG;
 	dpaax_get_devargs(s_dpaa2_devargs, eth_dev, &priv->flags, dpaa2_logtype_pmd);
+	if (priv->tx_conf_requested && priv->tx_dyn_conf_requested) {
+		DPAA2_PMD_ERR("drv_tx_conf and drv_tx_dyn_conf are mutually exclusive");
+		return -EINVAL;
+	}
+	if (priv->tx_conf_requested)
+		priv->tx_conf_type = DPAA2_TX_ABSOLUTE_CONF;
+	else if (priv->tx_dyn_conf_requested)
+		priv->tx_conf_type = DPAA2_TX_DYNAMIC_CONF;
+	priv->flags &= ~(DPAA2_TX_CONF_ENABLE | DPAA2_TX_DYNAMIC_CONF_ENABLE);
+	if (priv->tx_conf_type == DPAA2_TX_ABSOLUTE_CONF)
+		priv->flags |= DPAA2_TX_CONF_ENABLE;
+	else if (priv->tx_conf_type == DPAA2_TX_DYNAMIC_CONF)
+		priv->flags |= DPAA2_TX_CONF_ENABLE | DPAA2_TX_DYNAMIC_CONF_ENABLE;
 	if ((priv->flags & DPAA2_RX_RSS_HASH_FLAG) && priv->svr_family != SVR_LX2160A) {
 		DPAA2_PMD_WARN("RSS hash reporting enables hash FLC; "
 			"on LS2 this disables data/annotation stashing for hash FLC frames");
@@ -4236,6 +4277,8 @@ dpaa2_dev_args_init(struct rte_eth_dev *eth_dev)
 		priv->flags |= DPAA2_RX_PRINT_PSR_RESULT_FLAG;
 	if (getenv("DPAA2_STRICT_ORDERING_ENABLE"))
 		priv->en_loose_ordered = 0;
+
+	return 0;
 }
 
 static int
@@ -4268,7 +4311,13 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
 		priv->svr_family = rte_fslmc_get_svr_family(dpaa2_dev->bus_info->svr);
-		dpaa2_dev_args_init(eth_dev);
+		ret = dpaa2_dev_args_init(eth_dev);
+		if (ret) {
+			DPAA2_PMD_ERR("Invalid DPAA2 devargs");
+			rte_free(dpni_dev);
+			eth_dev->process_private = NULL;
+			return ret;
+		}
 	}
 
 	eth_dev->dev_ops = &dpaa2_ethdev_ops;
@@ -4395,8 +4444,13 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	priv->options = attr.options;
 	priv->max_mac_filters = attr.mac_filter_entries;
 	priv->max_vlan_filters = attr.vlan_filter_entries;
+	rte_atomic_store_explicit(&priv->tx_conf_pending, 0, rte_memory_order_relaxed);
 #if defined(RTE_LIBRTE_IEEE1588)
 	DPAA2_PMD_INFO("DPDK IEEE1588 is enabled");
+	priv->tx_conf_requested = true;
+	priv->tx_dyn_conf_requested = false;
+	priv->tx_conf_type = DPAA2_TX_ABSOLUTE_CONF;
+	priv->flags &= ~DPAA2_TX_DYNAMIC_CONF_ENABLE;
 	priv->flags |= DPAA2_TX_CONF_ENABLE;
 #endif
 	/* Allocate memory for hardware structure for queues */
@@ -4408,7 +4462,7 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 
 	for (i = 0; i < priv->num_channels; i++) {
 		/*Set tx-conf and error configuration*/
-		if (priv->flags & DPAA2_TX_CONF_ENABLE) {
+		if (priv->tx_conf_type == DPAA2_TX_ABSOLUTE_CONF) {
 			ret = dpni_set_tx_confirmation_mode(dpni_dev,
 				CMD_PRI_LOW, priv->token, i, DPNI_CONF_AFFINE);
 		} else {
@@ -4425,12 +4479,11 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	 * Table of mac_filter_entries size is allocated so that RTE ether lib
 	 * can add MAC entries when rte_eth_dev_mac_addr_add is called.
 	 */
-	eth_dev->data->mac_addrs = rte_zmalloc("dpni",
+	eth_dev->data->mac_addrs = rte_zmalloc(NULL,
 		RTE_ETHER_ADDR_LEN * attr.mac_filter_entries, 0);
-	if (eth_dev->data->mac_addrs == NULL) {
-		DPAA2_PMD_ERR(
-		   "Failed to allocate %d bytes needed to store MAC addresses",
-		   RTE_ETHER_ADDR_LEN * attr.mac_filter_entries);
+	if (!eth_dev->data->mac_addrs) {
+		DPAA2_PMD_ERR("Failed to allocate memory for %d MAC filter entries",
+			attr.mac_filter_entries);
 		ret = -ENOMEM;
 		goto init_err;
 	}
@@ -4445,34 +4498,23 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 
 	/* ... tx buffer layout ... */
 	memset(&layout, 0, sizeof(struct dpni_buffer_layout));
-	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
-		layout.options = DPNI_BUF_LAYOUT_OPT_FRAME_STATUS |
-				 DPNI_BUF_LAYOUT_OPT_TIMESTAMP;
+	layout.options = DPNI_BUF_LAYOUT_OPT_FRAME_STATUS;
+	if (priv->tx_conf_type != DPAA2_TX_NO_CONF) {
+		layout.options |= DPNI_BUF_LAYOUT_OPT_TIMESTAMP;
 		layout.pass_timestamp = true;
-	} else {
-		layout.options = DPNI_BUF_LAYOUT_OPT_FRAME_STATUS;
 	}
 	layout.pass_frame_status = 1;
 	ret = dpni_set_buffer_layout(dpni_dev, CMD_PRI_LOW, priv->token,
-				     DPNI_QUEUE_TX, &layout);
+		DPNI_QUEUE_TX, &layout);
 	if (ret) {
 		DPAA2_PMD_ERR("Error (%d) in setting tx buffer layout", ret);
 		goto init_err;
 	}
-
-	/* ... tx-conf and error buffer layout ... */
-	memset(&layout, 0, sizeof(struct dpni_buffer_layout));
-	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
-		layout.options = DPNI_BUF_LAYOUT_OPT_TIMESTAMP;
-		layout.pass_timestamp = true;
-	}
-	layout.options |= DPNI_BUF_LAYOUT_OPT_FRAME_STATUS;
-	layout.pass_frame_status = 1;
+	/** Tx conf has same layout as TX.*/
 	ret = dpni_set_buffer_layout(dpni_dev, CMD_PRI_LOW, priv->token,
-				     DPNI_QUEUE_TX_CONFIRM, &layout);
+		DPNI_QUEUE_TX_CONFIRM, &layout);
 	if (ret) {
-		DPAA2_PMD_ERR("Error (%d) in setting tx-conf buffer layout",
-			     ret);
+		DPAA2_PMD_ERR("Error (%d) in setting tx-conf buffer layout", ret);
 		goto init_err;
 	}
 

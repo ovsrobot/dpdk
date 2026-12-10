@@ -449,7 +449,6 @@ struct __rte_cache_aligned dpaa2_queue {
 	struct dpaa2_queue *tx_conf_queue;
 	int32_t eventfd;	/*!< Event Fd of this queue */
 	uint16_t nb_desc;
-	uint16_t tm_sw_td;	/*!< TM software taildrop */
 	uint64_t offloads;
 	uint64_t lpbk_cntx;
 	uint8_t data_stashing_off;
@@ -660,7 +659,9 @@ enum qbman_fd_format {
 	(((uint64_t)((fd)->simple.flc_hi) << 32) + (fd)->simple.flc_lo)
 #define DPAA2_GET_FD_ERR(fd)   ((fd)->simple.ctrl & 0x000000FF)
 #define DPAA2_GET_FD_FA_ERR(fd)   ((fd)->simple.ctrl & 0x00000040)
-#define DPAA2_GET_FLE_OFFSET(fle) (((fle)->fin_bpid_offset & 0x0FFF0000) >> 16)
+#define DPAA2_FLE_OFFSET_MASK 0xFFF
+#define DPAA2_GET_FLE_OFFSET(fle) \
+	(((fle)->fin_bpid_offset >> 16) & DPAA2_FLE_OFFSET_MASK)
 #define DPAA2_SET_FLE_SG_EXT(fle) ((fle)->fin_bpid_offset |= (uint64_t)1 << 29)
 #define DPAA2_IS_SET_FLE_SG_EXT(fle)	\
 	(((fle)->fin_bpid_offset & ((uint64_t)1 << 29)) ? 1 : 0)
@@ -674,6 +675,7 @@ enum qbman_fd_format {
 } while (0)
 #define DPAA2_FD_GET_FORMAT(fd)	(((fd)->simple.bpid_offset >> 28) & 0x3)
 
+#define DPAA2_SG_OFFSET_MASK 0xFFF
 #define DPAA2_SG_SET_FORMAT(sg, format)	do {				\
 		(sg)->fin_bpid_offset &= 0xCFFFFFFF;			\
 		(sg)->fin_bpid_offset |= (uint32_t)format << 28;	\
@@ -684,6 +686,8 @@ enum qbman_fd_format {
 		(sg)->fin_bpid_offset |= (uint32_t)fin << 31;		\
 } while (0)
 #define DPAA2_SG_IS_FINAL(sg) (!!((sg)->fin_bpid_offset >> 31))
+#define DPAA2_GET_SG_IVP(sg) \
+	(((sg)->fin_bpid_offset & 0x00004000) >> 14)
 /* Only Enqueue Error responses will be
  * pushed on FQID_ERR of Enqueue FQ
  */

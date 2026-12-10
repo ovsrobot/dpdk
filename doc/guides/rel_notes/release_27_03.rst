@@ -87,6 +87,12 @@ New Features
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
   class must share a mempool; hardware pool configuration is applied at port start.
 
+  Added dynamic Tx confirmation with ``drv_tx_dyn_conf=1``, mutually exclusive
+  with absolute confirmation selected by ``drv_tx_conf=1``.
+  For enabled confirmation modes, stop/close drain outstanding confirmations
+  with a shared one-second timeout and return ``-ETIMEDOUT`` if drain cannot
+  complete.
+
   Aligned Tx queue mapping with the DPNI channel/traffic-class topology,
   exposing one sender-flow-zero queue per pair, up to 16 channels and
   128 queues while retaining complete TC sets.

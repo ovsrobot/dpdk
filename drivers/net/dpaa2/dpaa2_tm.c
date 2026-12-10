@@ -679,7 +679,7 @@ dpaa2_tm_configure_queue(struct rte_eth_dev *dev, struct dpaa2_tm_node *node)
 		return ret;
 	}
 
-	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
+	if (priv->tx_conf_type != DPAA2_TX_NO_CONF) {
 		struct dpaa2_queue *conf_q = priv->tx_conf_vq[node->id];
 		struct dpni_queue conf_cfg = {0};
 		uint16_t param = DPNI_BUILD_PARAM(node->parent->channel_id, tc_id);
@@ -707,7 +707,6 @@ dpaa2_tm_configure_queue(struct rte_eth_dev *dev, struct dpaa2_tm_node *node)
 	dpaa2_q->flow_id = flow_id;
 	dpaa2_q->tc_index = tc_id;
 	dpaa2_q->fqid = tx_fqid;
-	dpaa2_q->tm_sw_td = true;
 	node->parent->tc_id++;
 
 	return 0;
