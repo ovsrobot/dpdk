@@ -214,29 +214,18 @@ dpaa2_dpio_affine_intr_to_core(int32_t dpio_id)
  * serves a single mode).
  */
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_intr_init)
-int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, int threshold,
-			 int timeout, bool build_epoll)
+int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
+	uint32_t timeout, bool build_epoll)
 {
-	int eventfd, dpio_epoll_fd, ret;
+	int eventfd, dpio_epoll_fd = -1, ret;
 	struct epoll_event epoll_ev;
 
+	if (threshold >= qbman_swp_portal_dqrr_size(dpio_dev->sw_portal)) {
+		DPAA2_BUS_ERR("Invalid DPIO interrupt threshold %u", threshold);
+		return -EINVAL;
+	}
 	if (dpio_dev->intr_enabled)
 		return 0;
-
-	ret = rte_dpaa2_intr_enable(dpio_dev->intr_handle, 0);
-	if (ret) {
-		DPAA2_BUS_ERR("Interrupt registration failed");
-		return -1;
-	}
-
-	qbman_swp_interrupt_set_trigger(dpio_dev->sw_portal,
-					QBMAN_SWP_INTERRUPT_DQRI);
-	qbman_swp_interrupt_clear_status(dpio_dev->sw_portal, 0xffffffff);
-	qbman_swp_interrupt_set_inhibit(dpio_dev->sw_portal, 0);
-	qbman_swp_dqrr_thrshld_write(dpio_dev->sw_portal, threshold);
-	qbman_swp_intr_timeout_write(dpio_dev->sw_portal, timeout);
-
-	dpio_dev->epoll_fd = -1;
 
 	/* The event PMD dequeues by sleeping on a private epoll instance owned
 	 * by the portal, so build it here. The net rx-queue-interrupt path
@@ -246,9 +235,9 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, int threshold,
 	if (build_epoll) {
 		dpio_epoll_fd = epoll_create1(EPOLL_CLOEXEC);
 		if (dpio_epoll_fd < 0) {
-			DPAA2_BUS_ERR("epoll_create failed");
-			rte_dpaa2_intr_disable(dpio_dev->intr_handle, 0);
-			return -1;
+			ret = -errno;
+			DPAA2_BUS_ERR("epoll_create failed: %d", ret);
+			return ret;
 		}
 
 		eventfd = rte_intr_fd_get(dpio_dev->intr_handle);
@@ -257,17 +246,31 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, int threshold,
 
 		ret = epoll_ctl(dpio_epoll_fd, EPOLL_CTL_ADD, eventfd, &epoll_ev);
 		if (ret < 0) {
-			DPAA2_BUS_ERR("epoll_ctl failed");
-			rte_dpaa2_intr_disable(dpio_dev->intr_handle, 0);
-			close(dpio_epoll_fd);
-			return -1;
+			ret = -errno;
+			DPAA2_BUS_ERR("epoll_ctl failed: %d", ret);
+			goto close_epoll;
 		}
-		dpio_dev->epoll_fd = dpio_epoll_fd;
 	}
 
-	dpio_dev->intr_enabled = 1;
+	ret = rte_dpaa2_intr_enable(dpio_dev->intr_handle, 0);
+	if (ret) {
+		DPAA2_BUS_ERR("Failed(%d) to enable dpio interrupt", ret);
+		goto close_epoll;
+	}
 
+	qbman_swp_interrupt_set_trigger(dpio_dev->sw_portal, QBMAN_SWP_INTERRUPT_DQRI);
+	qbman_swp_interrupt_clear_status(dpio_dev->sw_portal, QBMAN_SWP_INTERRUPT_ALL);
+	qbman_swp_dqrr_thrshld_write(dpio_dev->sw_portal, threshold);
+	qbman_swp_intr_timeout_write(dpio_dev->sw_portal, timeout);
+	qbman_swp_interrupt_set_inhibit(dpio_dev->sw_portal, 0);
+	dpio_dev->epoll_fd = dpio_epoll_fd;
+	dpio_dev->intr_enabled = 1;
 	return 0;
+
+close_epoll:
+	if (dpio_epoll_fd >= 0 && close(dpio_epoll_fd))
+		DPAA2_BUS_ERR("Failed to close DPIO epoll fd: %s", strerror(errno));
+	return ret;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_intr_deinit)
@@ -290,7 +293,7 @@ void dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev)
 }
 
 static int
-dpaa2_configure_stashing(struct dpaa2_dpio_dev *dpio_dev, int cpu_id, bool ethrx)
+dpaa2_configure_stashing(struct dpaa2_dpio_dev *dpio_dev, int cpu_id)
 {
 	int sdest, ret;
 	const struct qbman_swp_desc *desc = qbman_swp_get_desc(dpio_dev->sw_portal);
@@ -307,29 +310,6 @@ dpaa2_configure_stashing(struct dpaa2_dpio_dev *dpio_dev, int cpu_id, bool ethrx
 		DPAA2_BUS_ERR("%d ERROR in SDEST",  ret);
 		return ret;
 	}
-
-#ifdef RTE_EVENT_DPAA2
-	/* Only the event PMD's portal is set up here (coalesced DQRI, private
-	 * epoll). The net rx-interrupt portal (ethrx) is configured by the net
-	 * PMD in rx_queue_intr_enable, so do not touch it here.
-	 */
-	if (!ethrx) {
-		int threshold = 3, timeout = 0xFF;
-
-		if (getenv("DPAA2_PORTAL_INTR_THRESHOLD"))
-			threshold = atoi(getenv("DPAA2_PORTAL_INTR_THRESHOLD"));
-		if (getenv("DPAA2_PORTAL_INTR_TIMEOUT"))
-			sscanf(getenv("DPAA2_PORTAL_INTR_TIMEOUT"), "%x", &timeout);
-
-		if (dpaa2_dpio_intr_init(dpio_dev, threshold, timeout, true)) {
-			DPAA2_BUS_ERR("Interrupt registration failed for dpio");
-			return -1;
-		}
-		dpaa2_affine_dpio_intr_to_respective_core(dpio_dev->hw_id, cpu_id);
-	}
-#else
-	RTE_SET_USED(ethrx);
-#endif
 
 	return 0;
 }
@@ -370,35 +350,17 @@ dpaa2_reserve_qbman_swp(void)
 	return dpio_dev;
 }
 
-static struct dpaa2_dpio_dev *dpaa2_get_qbman_swp(bool ethrx)
+static struct dpaa2_dpio_dev *dpaa2_get_qbman_swp(void)
 {
 	struct dpaa2_dpio_dev *dpio_dev;
-	int cpu_id;
+	int cpu_id = dpaa2_get_core_id();
 	int ret;
 
-	dpio_dev = dpaa2_reserve_qbman_swp();
+	if (cpu_id < 0)
+		DPAA2_BUS_WARN("Thread not affined to a single core");
+	dpio_dev = rte_dpaa2_alloc_dpio_device(false, 0, cpu_id);
 	if (!dpio_dev)
 		return NULL;
-
-	/* Set the Stashing Destination */
-	cpu_id = dpaa2_get_core_id();
-	if (cpu_id < 0) {
-		DPAA2_BUS_WARN("Thread not affined to a single core");
-		if (qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family != SVR_LX2160A) {
-			ret = qbman_swp_update(dpio_dev->sw_portal, 1);
-			if (ret) {
-				DPAA2_BUS_ERR("DPIO.%d non-affine portal setup failed: %d",
-					dpio_dev->hw_id, ret);
-				goto release;
-			}
-		}
-	} else {
-		ret = dpaa2_configure_stashing(dpio_dev, cpu_id, ethrx);
-		if (ret) {
-			DPAA2_BUS_ERR("dpaa2_configure_stashing failed");
-			goto release;
-		}
-	}
 
 	ret = pthread_setspecific(dpaa2_portal_key, (void *)dpio_dev);
 	if (ret) {
@@ -422,7 +384,7 @@ dpaa2_affine_qbman_swp(void)
 
 	/* Populate the dpaa2_io_portal structure */
 	if (!RTE_PER_LCORE(_dpaa2_io).dpio_dev) {
-		dpio_dev = dpaa2_get_qbman_swp(false);
+		dpio_dev = dpaa2_get_qbman_swp();
 		if (!dpio_dev) {
 			DPAA2_BUS_ERR("Error in software portal allocation");
 			return -1;
@@ -444,7 +406,7 @@ dpaa2_affine_qbman_ethrx_swp(void)
 
 	/* Populate the dpaa2_io_portal structure */
 	if (!RTE_PER_LCORE(_dpaa2_io).ethrx_dpio_dev) {
-		dpio_dev = dpaa2_get_qbman_swp(true);
+		dpio_dev = dpaa2_get_qbman_swp();
 		if (!dpio_dev) {
 			DPAA2_BUS_ERR("Error in software portal allocation");
 			return -1;
@@ -469,7 +431,7 @@ static void dpaa2_portal_finish(void *arg)
 
 RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_alloc_dpio_device)
 struct dpaa2_dpio_dev *
-rte_dpaa2_alloc_dpio_device(void)
+rte_dpaa2_alloc_dpio_device(bool interrupt, uint32_t threshold, int32_t cpu)
 {
 	struct dpaa2_dpio_dev *dpio_dev;
 	int ret;
@@ -478,7 +440,13 @@ rte_dpaa2_alloc_dpio_device(void)
 	if (!dpio_dev)
 		return NULL;
 
-	if (qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family != SVR_LX2160A) {
+	if (cpu >= 0) {
+		ret = dpaa2_configure_stashing(dpio_dev, cpu);
+		if (ret) {
+			DPAA2_BUS_ERR("DPIO.%d stashing setup failed: %d", dpio_dev->hw_id, ret);
+			goto release;
+		}
+	} else if (qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family != SVR_LX2160A) {
 		ret = qbman_swp_update(dpio_dev->sw_portal, 1);
 		if (ret) {
 			DPAA2_BUS_ERR("DPIO.%d non-affine portal setup failed: %d",
@@ -487,12 +455,20 @@ rte_dpaa2_alloc_dpio_device(void)
 		}
 	}
 
-#ifdef RTE_EVENT_DPAA2
-	if (dpaa2_dpio_intr_init(dpio_dev, 1, 0, true)) {
-		DPAA2_BUS_ERR("Interrupt registration failed for dpio");
-		goto release;
+	if (interrupt) {
+		if (threshold >= qbman_swp_portal_dqrr_size(dpio_dev->sw_portal)) {
+			DPAA2_BUS_ERR("DPIO.%d invalid interrupt threshold %u",
+				dpio_dev->hw_id, threshold);
+			goto release;
+		}
+		ret = dpaa2_dpio_intr_init(dpio_dev, threshold, 0, true);
+		if (ret) {
+			DPAA2_BUS_ERR("DPIO.%d interrupt setup failed: %d", dpio_dev->hw_id, ret);
+			goto release;
+		}
+		if (cpu >= 0)
+			dpaa2_affine_dpio_intr_to_respective_core(dpio_dev->hw_id, cpu);
 	}
-#endif
 
 	return dpio_dev;
 

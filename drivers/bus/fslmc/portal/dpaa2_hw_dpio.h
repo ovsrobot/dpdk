@@ -79,8 +79,8 @@ int dpaa2_affine_qbman_ethrx_swp(void);
 
 /* set up / tear down a DPIO portal's DQRI interrupt (rx-queue interrupt mode) */
 __rte_internal
-int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, int threshold,
-			 int timeout, bool build_epoll);
+int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
+	uint32_t timeout, bool build_epoll);
 
 __rte_internal
 void dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev);
@@ -104,9 +104,24 @@ __rte_internal
 uint32_t
 dpaa2_free_eq_descriptors(void);
 
+/**
+ * Allocate a DPIO and configure its stashing destination before interrupts.
+ *
+ * @param interrupt
+ *   Enable DQRI with a private epoll instance. Polling users must pass false;
+ *   Ethernet Rx interrupt users initialize DQRI separately when arming queues.
+ * @param threshold
+ *   DQRR interrupt threshold, less than this portal's DQRR depth.
+ *   Ignored when interrupt is false. Interrupt holdoff is zero.
+ * @param cpu
+ *   Physical CPU for stashing and optional IRQ affinity, or a negative value
+ *   for non-affine access without IRQ pinning.
+ * @return
+ *   Owned DPIO, or NULL on failure with an error logged.
+ */
 __rte_internal
 struct dpaa2_dpio_dev *
-rte_dpaa2_alloc_dpio_device(void);
+rte_dpaa2_alloc_dpio_device(bool interrupt, uint32_t threshold, int32_t cpu);
 
 __rte_internal
 void

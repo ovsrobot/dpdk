@@ -164,6 +164,13 @@ Each process reconciles its local dequeue channels with the logical links.
 Serialize link, unlink and port configuration across the device, and
 serialize link changes with datapath access to the affected port.
 
+Event-port DPIOs use a private epoll instance, DQRR interrupt threshold one,
+and zero holdoff. Polling/Tx portals and standalone push schedulers do not
+enable interrupts during allocation. Ethernet Rx queue interrupts are
+initialized on demand by the net driver and use the application's epoll.
+``DPAA2_PORTAL_INTR_THRESHOLD`` and ``DPAA2_PORTAL_INTR_TIMEOUT`` are no
+longer read.
+
 Queues configured with ``RTE_EVENT_QUEUE_CFG_SINGLE_LINK`` have one
 logical event port owner. Repeated links to that port succeed.
 Linking another port returns the accepted prefix and sets ``rte_errno``

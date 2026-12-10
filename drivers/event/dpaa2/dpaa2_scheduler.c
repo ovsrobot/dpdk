@@ -287,7 +287,7 @@ rte_dpaa2_scheduler_init(enum rte_dpaa2_sch_mode sch_mode)
 		return NULL;
 	}
 	if (sch_mode == RTE_DPAA2_SCH_PUSH) {
-		sch_dev->dpio_dev = rte_dpaa2_alloc_dpio_device();
+		sch_dev->dpio_dev = rte_dpaa2_alloc_dpio_device(false, 0, -1);
 		if (!sch_dev->dpio_dev) {
 			dpaa2_scheduler_error(ENODEV, "No DPIO available for push scheduler");
 			rte_dpaa2_free_dpcon_dev(sch_dev->dpcon_dev);

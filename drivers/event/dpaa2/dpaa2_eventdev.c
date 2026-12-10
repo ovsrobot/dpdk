@@ -127,7 +127,7 @@ dpaa2_eventdev_port_alloc(struct rte_eventdev_data *data,
 	ev_port->port_id = port_id;
 	rte_spinlock_init(&ev_port->port_lock);
 	if (reserve) {
-		ev_port->dpio_dev = rte_dpaa2_alloc_dpio_device();
+		ev_port->dpio_dev = rte_dpaa2_alloc_dpio_device(true, 1, -1);
 		if (!ev_port->dpio_dev) {
 			DPAA2_EVENTDEV_ERR("No local DPIO for event port%u", port_id);
 			rte_errno = ENODEV;
@@ -231,7 +231,7 @@ dpaa2_eventdev_port_lookup(struct dpaa2_event_port *ev_port, bool create,
 		runtime = dpaa2_eventdev_port_alloc(ev_port->data,
 			ev_port->port_id, false, true);
 	} else if (runtime && !runtime->dpio_dev && create) {
-		runtime->dpio_dev = rte_dpaa2_alloc_dpio_device();
+		runtime->dpio_dev = rte_dpaa2_alloc_dpio_device(true, 1, -1);
 		if (!runtime->dpio_dev) {
 			DPAA2_EVENTDEV_ERR("No local DPIO for event port%u", ev_port->port_id);
 			rte_errno = ENODEV;
@@ -1008,7 +1008,7 @@ dpaa2_eventdev_drain_grace(const struct rte_eventdev *dev)
 		qbman_swp_dqrr_consume(dpio->sw_portal, NULL);
 	}
 	if (!dpio) {
-		priv->drain_dpio = rte_dpaa2_alloc_dpio_device();
+		priv->drain_dpio = rte_dpaa2_alloc_dpio_device(false, 0, -1);
 		dpio = priv->drain_dpio;
 		if (!dpio) {
 			DPAA2_EVENTDEV_ERR("No local DPIO available for event drain");
