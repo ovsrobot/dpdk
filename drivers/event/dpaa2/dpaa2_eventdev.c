@@ -26,6 +26,7 @@
 #include <rte_log.h>
 #include <rte_malloc.h>
 #include <rte_memcpy.h>
+#include <rte_mempool.h>
 #include <rte_memory.h>
 #include <rte_pause.h>
 #include <rte_pci.h>
@@ -648,12 +649,13 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 	uint16_t num_tx = 0, index, i;
 	int ret;
 	const struct rte_event *event;
-	struct dpaa2_queue *dpci_txq;
+	struct dpaa2_queue *dpci_txq[MAX_TX_RING_SLOTS];
 	struct rte_event *ev_tx[MAX_TX_RING_SLOTS];
 	struct rte_mbuf *mbufs[MAX_TX_RING_SLOTS], *mbuf;
 	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
 	uint32_t dca_flags[MAX_TX_RING_SLOTS];
 	bool invalid_event = false;
+	void *obj;
 
 	if (unlikely(priv->quiesced)) {
 		rte_errno = EBUSY;
@@ -699,11 +701,11 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 				invalid_event = true;
 				goto send_partial;
 			}
-			dpci_txq = evq_info->dpci_txqs[event->sched_type];
+			dpci_txq[loop] = evq_info->dpci_txqs[event->sched_type];
 
 			/* Prepare enqueue descriptor */
 			qbman_eq_desc_clear(&eqdesc[loop]);
-			qbman_eq_desc_set_fq(&eqdesc[loop], dpci_txq->fqid);
+			qbman_eq_desc_set_fq(&eqdesc[loop], dpci_txq[loop]->fqid);
 			qbman_eq_desc_set_no_orp(&eqdesc[loop], 0);
 			qbman_eq_desc_set_response(&eqdesc[loop], 0, 0);
 
@@ -726,24 +728,18 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 
 			memset(&fd_arr[loop], 0, sizeof(struct qbman_fd));
 
-			/*
-			 * todo - need to align with hw context data
-			 * to avoid copy
-			 */
-			struct rte_event *ev_temp = rte_malloc(NULL,
-						sizeof(struct rte_event), 0);
-
-			if (!ev_temp) {
-				DPAA2_EVENTDEV_ERR(
-					"Unable to allocate event object");
+			ret = rte_mempool_get(dpci_txq[loop]->event_ctx.env_pool, &obj);
+			if (ret) {
+				rte_errno = -ret;
+				DPAA2_EVENTDEV_ERR("Event object pool %s exhausted",
+					dpci_txq[loop]->event_ctx.env_pool->name);
 				invalid_event = true;
 				goto send_partial;
 			}
-			ev_tx[loop] = ev_temp;
-			rte_memcpy(ev_temp, event, sizeof(struct rte_event));
-			DPAA2_SET_FD_ADDR((&fd_arr[loop]), (size_t)ev_temp);
-			DPAA2_SET_FD_LEN((&fd_arr[loop]),
-					 sizeof(struct rte_event));
+			ev_tx[loop] = obj;
+			rte_memcpy(ev_tx[loop], event, sizeof(struct rte_event));
+			DPAA2_SET_FD_ADDR((&fd_arr[loop]), (size_t)ev_tx[loop]);
+			DPAA2_SET_FD_LEN((&fd_arr[loop]), sizeof(struct rte_event));
 		}
 send_partial:
 		frames_to_send = loop;
@@ -763,7 +759,8 @@ send_partial:
 					num_tx += loop;
 					nb_events -= loop;
 					for (i = loop; i < frames_to_send; i++)
-						rte_free(ev_tx[i]);
+						rte_mempool_put(dpci_txq[i]->event_ctx.env_pool,
+							ev_tx[i]);
 					DPAA2_EVENTDEV_ERR("Event enqueue made no progress");
 					goto quit;
 				}
@@ -805,13 +802,14 @@ dpaa2_eventdev_dequeue_wait(struct dpaa2_dpio_dev *dpio, uint64_t timeout_ms)
 }
 
 static void
-dpaa2_eventdev_rx_get_event(const struct qbman_fd *fd, struct rte_event *ev)
+dpaa2_eventdev_rx_get_event(const struct qbman_fd *fd,
+	const struct dpaa2_event_ctx *ctx, struct rte_event *ev)
 {
 	struct rte_event *event_obj = (void *)DPAA2_GET_FD_ADDR(fd);
 
 	*ev = *event_obj;
 	ev->impl_opaque = 0;
-	rte_free(event_obj);
+	rte_mempool_put(ctx->env_pool, event_obj);
 }
 
 static void
@@ -821,10 +819,7 @@ dpaa2_eventdev_process_parallel(struct dpaa2_dpio_dev *dpio_dev,
 	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
-	RTE_SET_USED(ctx);
-
-	dpaa2_eventdev_rx_get_event(fd, ev);
-
+	dpaa2_eventdev_rx_get_event(fd, ctx, ev);
 	qbman_swp_dqrr_consume(swp, dq);
 }
 
@@ -835,9 +830,7 @@ dpaa2_eventdev_process_atomic(struct dpaa2_dpio_dev *dpio_dev,
 	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
 	struct rte_mbuf *mbuf;
 
-	RTE_SET_USED(ctx);
-
-	dpaa2_eventdev_rx_get_event(fd, ev);
+	dpaa2_eventdev_rx_get_event(fd, ctx, ev);
 	mbuf = dpaa2_eventdev_mbuf(ev);
 	if (mbuf && (*dpaa2_seqn(mbuf) & DPAA2_ENQUEUE_FLAG_ORP))
 		mbuf = NULL;
@@ -968,6 +961,28 @@ dpaa2_eventdev_drain_expired(uint64_t start, uint64_t timeout)
 }
 
 static int
+dpaa2_eventdev_check_pending(const struct dpaa2_eventdev *priv)
+{
+	const struct dpaa2_dpci_dev *dpci;
+	uint32_t i, j;
+
+	for (i = 0; i < RTE_DIM(priv->evq_info); i++) {
+		dpci = priv->evq_info[i].dpci;
+		if (!dpci)
+			continue;
+		for (j = 0; j < dpci->rx_queue_num; j++) {
+			if (dpci->rx_queue[j].event_ctx.env_pool &&
+				rte_mempool_in_use_count(dpci->rx_queue[j].event_ctx.env_pool)) {
+				DPAA2_EVENTDEV_ERR("DPCI.%u Rx queue%u still has pending events",
+					dpci->dpci_id, j);
+				return -EBUSY;
+			}
+		}
+	}
+	return 0;
+}
+
+static int
 dpaa2_eventdev_drain_grace(const struct rte_eventdev *dev)
 {
 	struct dpaa2_eventdev *priv = dev->data->dev_private;
@@ -1075,6 +1090,8 @@ timed_out:
 	ret = -ETIMEDOUT;
 out:
 	priv->needs_drain = !!ret;
+	if (!ret)
+		ret = dpaa2_eventdev_check_pending(priv);
 	priv->drain_pending = !!ret;
 	if (!ret && priv->drain_dpio) {
 		rte_dpaa2_free_dpio_device(priv->drain_dpio);
@@ -1301,8 +1318,12 @@ dpaa2_eventdev_release_resources(struct dpaa2_eventdev *priv)
 {
 	struct dpaa2_eventq *evq;
 	int ret;
-	uint16_t i;
+	uint16_t i, j;
 	uint8_t port_id;
+
+	ret = dpaa2_eventdev_check_pending(priv);
+	if (ret)
+		return ret;
 
 	if (priv->drain_pending || priv->drain_dpio) {
 		DPAA2_EVENTDEV_ERR("Retaining event resources after an incomplete drain");
@@ -1337,8 +1358,13 @@ dpaa2_eventdev_release_resources(struct dpaa2_eventdev *priv)
 
 	for (i = 0; i < DPAA2_EVENT_MAX_QUEUES; i++) {
 		evq = &priv->evq_info[i];
-		if (evq->dpci)
+		if (evq->dpci) {
+			for (j = 0; j < evq->dpci->rx_queue_num; j++) {
+				rte_mempool_free(evq->dpci->rx_queue[j].event_ctx.env_pool);
+				evq->dpci->rx_queue[j].event_ctx.env_pool = NULL;
+			}
 			rte_dpaa2_free_dpci_dev(evq->dpci);
+		}
 		if (evq->dpcon)
 			rte_dpaa2_free_dpcon_dev(evq->dpcon);
 		memset(evq, 0, sizeof(*evq));
@@ -2191,7 +2217,9 @@ dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 	struct dpaa2_dpci_dev *dpci_dev = NULL;
 	struct dpaa2_eventq *evq_info;
 	struct dpaa2_event_port *ev_port;
-	uint32_t slot;
+	struct dpaa2_queue *rxq;
+	char pool_name[RTE_MEMPOOL_NAMESIZE];
+	uint32_t slot, i;
 	int ret, cleanup_ret;
 
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY && dpaa2_pending_cleanup) {
@@ -2256,6 +2284,28 @@ dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 			break;
 		}
 		evq_info->dpci = dpci_dev;
+
+		if (dpci_dev->rx_queue_num < DPAA2_EVENT_DPCI_MAX_QUEUES) {
+			DPAA2_EVENTDEV_ERR("DPCI.%u requires two Rx priorities",
+				dpci_dev->dpci_id);
+			ret = -EINVAL;
+			goto cleanup;
+		}
+		for (i = 0; i < DPAA2_EVENT_DPCI_MAX_QUEUES; i++) {
+			rxq = &dpci_dev->rx_queue[i];
+			snprintf(pool_name, sizeof(pool_name), "dpci%u_qid%u_env",
+				dpci_dev->dpci_id, i);
+			rxq->event_ctx.env_pool = rte_mempool_create(pool_name,
+				DPAA2_DPCI_EVENT_POOL_SIZE,
+				RTE_ALIGN(sizeof(struct rte_event), RTE_CACHE_LINE_SIZE),
+				0, 0, NULL, NULL, NULL, NULL, SOCKET_ID_ANY, 0);
+			if (!rxq->event_ctx.env_pool) {
+				ret = -rte_errno;
+				DPAA2_EVENTDEV_ERR("DPCI.%u Rx queue%u event pool creation failed: %d",
+					dpci_dev->dpci_id, i, ret);
+				goto cleanup;
+			}
+		}
 
 		ret = rte_dpaa2_dpci_link_attach(dpci_dev, DPCI_DEST_DPCON,
 			dpcon_dev->dpcon_id, 0,

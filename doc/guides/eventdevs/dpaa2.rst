@@ -99,6 +99,22 @@ but this does not confirm that the hardware destination was reset.
 For crypto queue pairs, an MC detach error is returned and software attachment
 state is retained.
 
+Software event object pools
+--------------------------
+
+Each event queue has separate 1024-object pools for parallel and atomic DPCI
+Rx priorities. The legacy ordered path shares the parallel pool; connected
+peer Tx queues use their destination Rx pools.
+
+Enqueue copies events into pooled objects, returned on dequeue independently
+of payload and atomic-context lifetime. RELEASE does not allocate objects.
+Pool exhaustion or backpressure may cause a short enqueue: only the accepted
+prefix transfers ownership; unsent events and payloads remain with the application.
+
+Follow the stop and multiprocess drain requirements in `Portal lifetime`_.
+Pools are released only after all objects are returned and DPCI Rx detach
+succeeds; failed cleanup retains them.
+
 Dequeue timeouts
 ---------------
 

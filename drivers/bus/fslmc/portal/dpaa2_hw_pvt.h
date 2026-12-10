@@ -268,6 +268,7 @@ typedef void (dpaa2_eventq_cb)(struct dpaa2_dpio_dev *dpio_dev,
 struct dpaa2_event_ctx {
 	const void *event_owner; /* Shared eventdev data, not a process-local handle. */
 	dpaa2_eventq_cb *cb;
+	struct rte_mempool *env_pool; /* Eventdev-managed Rx pool; peer Tx borrows it. */
 	struct rte_event ev;
 	bool attached;
 };

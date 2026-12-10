@@ -371,6 +371,7 @@ rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 	event_ctx->attached = true;
 
 	/* The peer's Tx queue targets the local Rx queue configured above. */
+	peer_dpci->tx_queue[i].event_ctx.env_pool = event_ctx->env_pool;
 	if (txq)
 		*txq = &peer_dpci->tx_queue[i];
 
@@ -381,6 +382,7 @@ RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_dpci_link_detach)
 int
 rte_dpaa2_dpci_link_detach(struct dpaa2_dpci_dev *dpci_dev)
 {
+	struct dpaa2_dpci_dev *peer_dpci = get_dpci_from_id(dpci_dev->peer_id);
 	struct dpci_rx_queue_cfg cfg = {
 		.options = DPCI_QUEUE_OPT_DEST | DPCI_QUEUE_OPT_USER_CTX,
 		.dest_cfg = { .dest_type = DPCI_DEST_NONE },
@@ -400,6 +402,8 @@ rte_dpaa2_dpci_link_detach(struct dpaa2_dpci_dev *dpci_dev)
 			return ret;
 		}
 		dpci_dev->rx_queue[i].event_ctx.attached = false;
+		if (peer_dpci)
+			peer_dpci->tx_queue[i].event_ctx.env_pool = NULL;
 	}
 
 	return 0;
