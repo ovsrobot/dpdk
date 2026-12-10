@@ -64,7 +64,8 @@ New Features
 * **Updated NXP DPAA2 event driver.**
 
   Added experimental standalone DPCON Rx scheduling for up to 64 configured
-  ethdev Rx queues without an event device, with plain or prefetch receive modes.
+  ethdev Rx queues without an event device, with per-handle plain pull,
+  prefetch pull or push modes. Push reserves a dedicated DPIO per handle.
   Failed destruction retains the handle and resources for retry.
   See :ref:`dpaa2_standalone_rx_scheduler`.
 

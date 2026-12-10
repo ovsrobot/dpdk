@@ -29,6 +29,10 @@
 
 struct dpaa2_sch_dev {
 	struct dpaa2_dpcon_dev *dpcon_dev;
+	struct dpaa2_dpio_dev *dpio_dev;
+	enum rte_dpaa2_sch_mode sch_mode;
+	uint8_t channel_index;
+	bool linked;
 	struct dpaa2_queue *port_queue[DPAA2_SCH_PORT_QUEUE_MAX_NUM];
 	uint16_t port_queue_num;
 	struct queue_storage_info_t q_storage[RTE_MAX_LCORE];
@@ -77,15 +81,31 @@ dpaa2_scheduler_pull(struct dpaa2_sch_dev *sch_dev,
 	set_swp_active_dqs(dpio->index, active);
 }
 
+static __rte_always_inline uint16_t
+dpaa2_scheduler_process_dq(const struct qbman_result *dq, struct rte_mbuf **mbuf)
+{
+	struct dpaa2_event_ctx *ev_ctx;
+	struct dpaa2_queue *rxq;
+	struct rte_mbuf *m;
+
+	if (unlikely(!(qbman_result_DQ_flags(dq) & QBMAN_DQ_STAT_VALIDFRAME)))
+		return 0;
+	ev_ctx = (void *)qbman_result_DQ_fqd_ctx(dq);
+	rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
+	m = dpaa2_dev_rx_fd_to_mbuf(rxq, qbman_result_DQ_fd(dq));
+	if (mbuf)
+		*mbuf = m;
+	else
+		rte_pktmbuf_free(m);
+	return 1;
+}
+
 static uint16_t
 dpaa2_scheduler_consume(struct dpaa2_sch_dev *sch_dev, unsigned int lcore,
 	struct rte_mbuf **mbufs, uint16_t count)
 {
 	struct queue_storage_info_t *storage = &sch_dev->q_storage[lcore];
 	struct qbman_result *result = storage->active_dqs;
-	struct dpaa2_event_ctx *ev_ctx;
-	struct dpaa2_queue *rxq;
-	struct rte_mbuf *m;
 	uint16_t received = 0;
 	bool complete;
 
@@ -102,16 +122,8 @@ dpaa2_scheduler_consume(struct dpaa2_sch_dev *sch_dev, unsigned int lcore,
 		while (!qbman_check_new_result(result))
 			rte_pause();
 		complete = qbman_result_DQ_is_pull_complete(result);
-		if (qbman_result_DQ_flags(result) & QBMAN_DQ_STAT_VALIDFRAME) {
-			ev_ctx = (void *)qbman_result_DQ_fqd_ctx(result);
-			rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
-			m = dpaa2_dev_rx_fd_to_mbuf(rxq, qbman_result_DQ_fd(result));
-			if (mbufs)
-				mbufs[received] = m;
-			else
-				rte_pktmbuf_free(m);
-			received++;
-		}
+		received += dpaa2_scheduler_process_dq(result,
+			mbufs ? &mbufs[received] : NULL);
 		result++;
 		sch_dev->next_result[lcore]++;
 		if (complete) {
@@ -119,6 +131,28 @@ dpaa2_scheduler_consume(struct dpaa2_sch_dev *sch_dev, unsigned int lcore,
 			sch_dev->next_result[lcore] = 0;
 		}
 	} while (!complete && received < count);
+	return received;
+}
+
+static uint16_t
+dpaa2_scheduler_push_recv(struct dpaa2_sch_dev *sch_dev,
+	struct rte_mbuf **mbufs, uint16_t count)
+{
+	struct qbman_swp *swp = sch_dev->dpio_dev->sw_portal;
+	const struct qbman_result *dq;
+	uint16_t received = 0;
+	uint16_t i;
+
+	for (i = 0; i < count; i++) {
+		dq = qbman_swp_dqrr_next(swp);
+		if (!dq)
+			break;
+		qbman_swp_prefetch_dqrr_next(swp);
+		received += dpaa2_scheduler_process_dq(dq,
+			mbufs ? &mbufs[received] : NULL);
+		qbman_swp_dqrr_consume(swp, dq);
+	}
+	qbman_swp_dqrr_consume(swp, NULL);
 	return received;
 }
 
@@ -146,7 +180,7 @@ dpaa2_scheduler_drain_pull(struct dpaa2_sch_dev *sch_dev,
 	qbman_pull_desc_set_storage(&desc, active,
 		storage->iova_dq_storage[storage->toggle], 1);
 	for (retry = 0; retry < DPAA2_SCH_DRAIN_PULL_RETRIES; retry++) {
-		ret = qbman_swp_pull(DPAA2_PER_LCORE_ETHRX_PORTAL, &desc);
+		ret = qbman_swp_pull(dpio->sw_portal, &desc);
 		if (ret != -EBUSY)
 			break;
 		rte_pause();
@@ -167,20 +201,22 @@ static int
 dpaa2_scheduler_drain(struct dpaa2_sch_dev *sch_dev)
 {
 	struct queue_storage_info_t *storage = &sch_dev->q_storage[0];
-	struct dpaa2_dpio_dev *dpio;
+	struct dpaa2_dpio_dev *dpio = sch_dev->dpio_dev;
 	uint32_t drained = 0, received, i;
 	int ret;
 
 	if (!sch_dev->port_queue_num)
 		return 0;
-	if (!DPAA2_PER_LCORE_ETHRX_DPIO) {
-		ret = dpaa2_affine_qbman_ethrx_swp();
-		if (ret) {
-			return dpaa2_scheduler_error(ENODEV,
-				"Failed(%d) to allocate scheduler drain portal", ret);
+	if (!dpio) {
+		if (!DPAA2_PER_LCORE_ETHRX_DPIO) {
+			ret = dpaa2_affine_qbman_ethrx_swp();
+			if (ret) {
+				return dpaa2_scheduler_error(ENODEV,
+					"Failed(%d) to allocate scheduler drain portal", ret);
+			}
 		}
+		dpio = DPAA2_PER_LCORE_ETHRX_DPIO;
 	}
-	dpio = DPAA2_PER_LCORE_ETHRX_DPIO;
 	if (!storage->dq_storage[0]) {
 		ret = dpaa2_alloc_dq_storage(storage);
 		if (ret) {
@@ -196,10 +232,13 @@ dpaa2_scheduler_drain(struct dpaa2_sch_dev *sch_dev)
 	}
 
 	for (i = 0; i < DPAA2_SCH_DRAIN_MAX_BURSTS; i++) {
+		received = 0;
+		if (sch_dev->dpio_dev)
+			received = dpaa2_scheduler_push_recv(sch_dev, NULL, DPAA2_MAX_PULL_SIZE);
 		ret = dpaa2_scheduler_drain_pull(sch_dev, storage, dpio);
 		if (ret)
 			return ret;
-		received = dpaa2_scheduler_consume(sch_dev, 0, NULL, UINT16_MAX);
+		received += dpaa2_scheduler_consume(sch_dev, 0, NULL, UINT16_MAX);
 		drained += received;
 		if (!received) {
 			if (drained)
@@ -223,7 +262,9 @@ rte_dpaa2_scheduler_init(enum rte_dpaa2_sch_mode sch_mode)
 		dpaa2_scheduler_error(EPERM, "%s: requires primary process", __func__);
 		return NULL;
 	}
-	if (sch_mode != RTE_DPAA2_SCH_PULL && sch_mode != RTE_DPAA2_SCH_PREFETCH_PULL) {
+	if (sch_mode != RTE_DPAA2_SCH_PULL &&
+		sch_mode != RTE_DPAA2_SCH_PREFETCH_PULL &&
+		sch_mode != RTE_DPAA2_SCH_PUSH) {
 		dpaa2_scheduler_error(EINVAL, "Invalid scheduler mode %d", sch_mode);
 		return NULL;
 	}
@@ -245,6 +286,16 @@ rte_dpaa2_scheduler_init(enum rte_dpaa2_sch_mode sch_mode)
 		rte_free(sch_dev);
 		return NULL;
 	}
+	if (sch_mode == RTE_DPAA2_SCH_PUSH) {
+		sch_dev->dpio_dev = rte_dpaa2_alloc_dpio_device();
+		if (!sch_dev->dpio_dev) {
+			dpaa2_scheduler_error(ENODEV, "No DPIO available for push scheduler");
+			rte_dpaa2_free_dpcon_dev(sch_dev->dpcon_dev);
+			rte_free(sch_dev);
+			return NULL;
+		}
+	}
+	sch_dev->sch_mode = sch_mode;
 	sch_dev->prefetch = sch_mode == RTE_DPAA2_SCH_PREFETCH_PULL;
 	sch_dev->rx_lcore = LCORE_ID_ANY;
 	return sch_dev;
@@ -255,15 +306,29 @@ int
 rte_dpaa2_scheduler_start(void *sch_handle)
 {
 	struct dpaa2_sch_dev *sch_dev = sch_handle;
+	struct dpaa2_dpio_dev *dpio;
 	int ret;
 
 	if (!sch_dev || sch_dev->destroying)
 		return dpaa2_scheduler_error(EINVAL, "Invalid or destroying scheduler");
 	if (sch_dev->started)
 		return 0;
+	dpio = sch_dev->dpio_dev;
+	if (dpio && !sch_dev->linked) {
+		ret = dpio_add_static_dequeue_channel(dpio->dpio, CMD_PRI_LOW,
+			dpio->token, sch_dev->dpcon_dev->dpcon_id, &sch_dev->channel_index);
+		if (ret) {
+			return dpaa2_scheduler_error(ret < 0 ? -ret : EIO,
+				"Failed(%d) to link scheduler DPCON %u to DPIO %d",
+				ret, sch_dev->dpcon_dev->dpcon_id, dpio->hw_id);
+		}
+		sch_dev->linked = true;
+	}
 	ret = rte_dpaa2_dpcon_start(sch_dev->dpcon_dev);
 	if (ret)
 		return ret;
+	if (dpio)
+		qbman_swp_push_set(dpio->sw_portal, sch_dev->channel_index, 1);
 	sch_dev->started = true;
 	return 0;
 }
@@ -321,6 +386,7 @@ int
 rte_dpaa2_scheduler_destroy(void *sch_handle)
 {
 	struct dpaa2_sch_dev *sch_dev = sch_handle;
+	struct dpaa2_dpio_dev *dpio;
 	uint32_t i;
 	int ret;
 
@@ -333,6 +399,9 @@ rte_dpaa2_scheduler_destroy(void *sch_handle)
 				sch_dev->port_queue[i]->eth_data->port_id);
 		}
 	}
+	dpio = sch_dev->dpio_dev;
+	if (dpio && sch_dev->linked)
+		qbman_swp_push_set(dpio->sw_portal, sch_dev->channel_index, 0);
 	for (i = 0; i < RTE_MAX_LCORE; i++)
 		dpaa2_scheduler_consume(sch_dev, i, NULL, UINT16_MAX);
 	ret = dpaa2_scheduler_drain(sch_dev);
@@ -342,6 +411,19 @@ rte_dpaa2_scheduler_destroy(void *sch_handle)
 	if (ret)
 		return ret;
 	sch_dev->started = false;
+	if (dpio) {
+		if (sch_dev->linked) {
+			ret = dpio_remove_static_dequeue_channel(dpio->dpio, CMD_PRI_LOW,
+				dpio->token, sch_dev->dpcon_dev->dpcon_id);
+			if (ret) {
+				return dpaa2_scheduler_error(ret < 0 ? -ret : EIO,
+					"Failed(%d) to unlink scheduler DPCON %u from DPIO %d",
+					ret, sch_dev->dpcon_dev->dpcon_id, dpio->hw_id);
+			}
+			sch_dev->linked = false;
+		}
+		dpaa2_scheduler_push_recv(sch_dev, NULL, UINT16_MAX);
+	}
 	for (i = 0; i < sch_dev->port_queue_num; i++) {
 		if (!sch_dev->port_queue[i]->event_ctx.attached)
 			continue;
@@ -353,6 +435,8 @@ rte_dpaa2_scheduler_destroy(void *sch_handle)
 	}
 	for (i = 0; i < RTE_MAX_LCORE; i++)
 		dpaa2_free_dq_storage(&sch_dev->q_storage[i]);
+	if (dpio)
+		rte_dpaa2_free_dpio_device(dpio);
 	rte_dpaa2_free_dpcon_dev(sch_dev->dpcon_dev);
 	rte_free(sch_dev);
 	return 0;
@@ -376,6 +460,8 @@ rte_dpaa2_scheduler_rx(void *sch_handle, struct rte_mbuf **mbufs, uint16_t nb_pk
 	}
 	if (!nb_pkts)
 		return 0;
+	if (sch_dev->sch_mode == RTE_DPAA2_SCH_PUSH)
+		return dpaa2_scheduler_push_recv(sch_dev, mbufs, nb_pkts);
 	storage = &sch_dev->q_storage[lcore];
 	if (!storage->dq_storage[0]) {
 		ret = dpaa2_alloc_dq_storage(storage);

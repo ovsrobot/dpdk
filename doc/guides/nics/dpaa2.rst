@@ -815,12 +815,15 @@ configuring an event device. The DPAA2 event driver must be built and linked
 or loaded because it implements these APIs.
 
 Initialize a handle with ``rte_dpaa2_scheduler_init(mode)`` using
-``RTE_DPAA2_SCH_PULL`` for plain receive or ``RTE_DPAA2_SCH_PREFETCH_PULL``
-for prefetch. Add queues with priorities from zero (highest) through
-``rte_dpaa2_scheduler_max_prio(handle)`` inclusive,
-before or after start. Starting an empty scheduler is allowed; an add failure
+``RTE_DPAA2_SCH_PULL`` for plain pull, ``RTE_DPAA2_SCH_PREFETCH_PULL`` for
+prefetch pull, or ``RTE_DPAA2_SCH_PUSH``. Add queues with priorities from zero
+(highest) through ``rte_dpaa2_scheduler_max_prio(handle)`` inclusive, before
+or after start. Starting an empty scheduler is allowed; an add failure
 leaves existing queues attached. Start before receiving, and retry start or
 destroy the handle if start fails.
+
+Push reserves one dedicated DPIO per handle, independent of the lcore's
+ETHRX portal. All modes use one DPCON per handle and require no DPCI.
 
 Serialize all calls on a handle. Control operations run in the primary process;
 receive runs on a registered EAL lcore in that process. Attached queues must not
@@ -831,9 +834,11 @@ Stop receive callers and attached ethdev ports before destroying the handle.
 Destroy frees buffered packets, drains hardware queues without prefetch, and
 restores destinations before releasing resources. On failure, retain the handle
 and retry destroy only; a drain burst-limit failure returns ``-EAGAIN``.
+Push teardown also disables push, removes its static channel and drains
+its DQRR before returning the DPIO.
 
-Both receive modes return at most the requested packet count. Excess prefetched
-results are retained for later calls; a zero-sized request issues no pull.
+All modes return at most the requested packet count. Excess prefetched results
+are retained for later calls; a zero-sized request performs no dequeue.
 
 Transmit queue mapping
 ----------------------

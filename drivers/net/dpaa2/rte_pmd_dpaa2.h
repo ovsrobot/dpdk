@@ -21,7 +21,8 @@
 /** Standalone DPCON Rx scheduling mode. */
 enum rte_dpaa2_sch_mode {
 	RTE_DPAA2_SCH_PULL = 0, /**< Pull without prefetch into per-lcore storage. */
-	RTE_DPAA2_SCH_PREFETCH_PULL = 1 /**< Pull with prefetch into per-lcore storage. */
+	RTE_DPAA2_SCH_PREFETCH_PULL = 1, /**< Pull with prefetch into per-lcore storage. */
+	RTE_DPAA2_SCH_PUSH = 2 /**< Push into a DPIO owned by the handle. */
 };
 
 /**
@@ -32,7 +33,11 @@ enum rte_dpaa2_sch_mode {
  * lcore in the same process. Do not poll, reconfigure, release or close attached
  * ethdev queues until destruction succeeds. Stop their ports before destruction.
  *
- * @param sch_mode RTE_DPAA2_SCH_PULL or RTE_DPAA2_SCH_PREFETCH_PULL.
+ * Push reserves a dedicated DPIO in addition to its DPCON, without using a DPCI
+ * or the lcore's ETHRX portal. All modes honor the requested packet count.
+ *
+ * @param sch_mode RTE_DPAA2_SCH_PULL, RTE_DPAA2_SCH_PREFETCH_PULL or
+ *   RTE_DPAA2_SCH_PUSH.
  * @return A handle, or NULL with rte_errno set on failure.
  */
 __rte_experimental
@@ -59,6 +64,7 @@ rte_dpaa2_scheduler_start(void *sch_handle);
  * free buffered packets and storage. On failure, retain the handle and retry
  * destroy only. Reaching the drain burst limit returns -EAGAIN; resources remain
  * owned until drain and detach succeed. On success, the handle is invalid.
+ * Push also removes its static channel and releases its dedicated DPIO.
  *
  * @param sch_handle Handle returned by rte_dpaa2_scheduler_init().
  * @return Zero on success, negative error code on failure.
@@ -102,7 +108,7 @@ rte_dpaa2_scheduler_add(void *sch_handle,
  * @param nb_pkts Maximum packets to return; zero performs no dequeue.
  * @return Number of packets, now owned by the caller. Zero also indicates an
  *   error, reported through rte_errno and the driver log. A burst may be shorter
- *   than requested even when more packets are available. Both modes honor
+ *   than requested even when more packets are available. All modes honor
  *   nb_pkts; excess prefetched results are retained for later calls.
  */
 __rte_experimental
