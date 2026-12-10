@@ -436,10 +436,14 @@ RTE_EXPORT_SYMBOL(rte_eth_find_next_owned_by)
 uint64_t
 rte_eth_find_next_owned_by(uint16_t port_id, const uint64_t owner_id)
 {
+	rte_spinlock_lock(rte_mcfg_ethdev_get_lock());
+
 	port_id = rte_eth_find_next(port_id);
 	while (port_id < RTE_MAX_ETHPORTS &&
 			rte_eth_devices[port_id].data->owner.id != owner_id)
 		port_id = rte_eth_find_next(port_id + 1);
+
+	rte_spinlock_unlock(rte_mcfg_ethdev_get_lock());
 
 	rte_eth_trace_find_next_owned_by(port_id, owner_id);
 
