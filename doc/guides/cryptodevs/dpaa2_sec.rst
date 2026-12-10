@@ -178,6 +178,15 @@ For enabling logs, use the following EAL parameter:
 Using ``crypto.dpaa2`` as log matching criteria, all Crypto PMD logs can be
 enabled which are lower than logging ``level``.
 
+Device arguments
+----------------
+
+Argument values must be valid integers.
+Values that cannot be parsed or represented as an integer produce a warning
+and leave the current setting unchanged.
+Repeated arguments are processed in command-line order;
+the last valid value takes precedence.
+
 Enabling debug prints
 ---------------------
 
@@ -186,6 +195,10 @@ error. There are 3 dump modes available 0, 1 and 2. Mode 0 means no dump print
 on error, mode 1 means dump HW error code and mode 2 means dump HW error code
 along with other useful debugging information like session, queue, descriptor
 data.
+The dump mode is configured independently for each device.
+Devices without an explicit setting use mode ``1``.
+Negative values produce a warning and leave the current setting unchanged.
+Values greater than ``2`` produce a warning and are adjusted to mode ``2``.
 e.g. ``fslmc:dpseci.1,drv_dump_mode=1``
 
 Alternatively, set the environment variable ``drv_dump_mode`` to the desired mode value.
@@ -198,7 +211,8 @@ Enable strict ordering
 ----------------------
 
 Use dev arg option ``drv_strict_order=1`` to enable strict ordering.
-By default, loose ordering is set for ordered schedule type event.
+A nonzero value enables strict ordering; zero selects loose ordering.
+Loose ordering is the default for ordered schedule type events.
 e.g. ``fslmc:dpseci.1,drv_strict_order=1``
 
 Alternatively, set the environment variable ``drv_strict_order=1``
