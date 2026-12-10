@@ -256,13 +256,24 @@ __rte_experimental
 const char *
 rte_pmd_dpaa2_ep_name(uint32_t eth_id);
 
-#if defined(RTE_LIBRTE_IEEE1588)
+/**
+ * Configure DPAA2 one-step TX timestamp parsing parameters.
+ *
+ * When timesync is disabled, this only updates the parameters used by the
+ * next rte_eth_timesync_enable() call. When timesync is enabled, the new
+ * parameters are applied immediately.
+ *
+ * @param port_id
+ *   The port identifier of the Ethernet device.
+ * @param offset
+ *   Offset of the PTP correction field from the frame start.
+ * @param udp
+ *   Nonzero for UDP-encapsulated PTP, zero for Ethernet PTP.
+ * @return
+ *   0 on success, negative error code on failure.
+ */
 __rte_experimental
 int
-rte_pmd_dpaa2_set_one_step_ts(uint16_t port_id, uint16_t offset, uint8_t ch_update);
+rte_pmd_dpaa2_timesync_one_step_set(uint16_t port_id, uint16_t offset, int udp);
 
-__rte_experimental
-int
-rte_pmd_dpaa2_get_one_step_ts(uint16_t port_id, bool mc_query);
-#endif
 #endif /* _RTE_PMD_DPAA2_H */

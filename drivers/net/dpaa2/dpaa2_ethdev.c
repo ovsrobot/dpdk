@@ -36,6 +36,7 @@
 #include "dpaa2_ethdev.h"
 #include <fsl_qbman_debug.h>
 #include <dpaax_devarg.h>
+#include <dpaax_ptp.h>
 
 static __rte_atomic dpaa2_eth_eventq_cleanup_t dpaa2_event_cleanup_cb;
 
@@ -149,11 +150,6 @@ static uint64_t dev_tx_offloads_nodis = RTE_ETH_TX_OFFLOAD_MULTI_SEGS;
 
 #define DPAA2_SP_PTYPE_COUNT \
 	(sizeof((const uint32_t[]){ DPAA2_SP_PTYPES }) / sizeof(uint32_t))
-
-/* enable timestamp in mbuf */
-bool dpaa2_enable_ts[RTE_MAX_ETHPORTS];
-uint64_t dpaa2_timestamp_rx_dynflag;
-int dpaa2_timestamp_dynfield_offset = -1;
 
 /* Rx descriptor limit when DPNI loads PFDRs in PEB */
 #define MAX_NB_RX_DESC_IN_PEB	11264
@@ -655,6 +651,7 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 			mc_q->fqid = DPAA2_INVALID_FQ_ID;
 			priv->tx_conf_vq[i] = mc_q++;
 			dpaa2_q = priv->tx_conf_vq[i];
+			rte_spinlock_init(&priv->tm_sync.tx_conf_lock[i]);
 			ret = dpaa2_queue_storage_alloc(dpaa2_q,
 					RTE_MAX_LCORE);
 			if (ret) {
@@ -905,6 +902,10 @@ dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 
 	PMD_INIT_FUNC_TRACE();
 
+	rte_atomic_store_explicit(&priv->tm_sync.txq, NULL, rte_memory_order_release);
+	rte_atomic_store_explicit(&priv->tm_sync.tx_timestamp_valid, false,
+		rte_memory_order_relaxed);
+
 	/* Queue allocation base */
 	if (priv->q_base) {
 		/* cleaning up queue storage */
@@ -971,9 +972,7 @@ dpaa2_eth_dev_configure(struct rte_eth_dev *dev)
 	int tx_l4_csum_offload = false;
 	int ret, tc_index;
 	uint32_t max_rx_pktlen;
-#if defined(RTE_LIBRTE_IEEE1588)
-	uint16_t ptp_correction_offset;
-#endif
+	struct dpaa2_dev_tm_sync *tm_sync = &priv->tm_sync;
 
 	PMD_INIT_FUNC_TRACE();
 
@@ -1059,25 +1058,19 @@ dpaa2_eth_dev_configure(struct rte_eth_dev *dev)
 		return ret;
 	}
 
-#if !defined(RTE_LIBRTE_IEEE1588)
-	if (rx_offloads & RTE_ETH_RX_OFFLOAD_TIMESTAMP)
-#endif
-	{
-		ret = rte_mbuf_dyn_rx_timestamp_register(
-				&dpaa2_timestamp_dynfield_offset,
-				&dpaa2_timestamp_rx_dynflag);
-		if (ret != 0) {
-			DPAA2_PMD_ERR("Error to register timestamp field/flag");
-			return -rte_errno;
+	if ((rx_offloads & RTE_ETH_RX_OFFLOAD_TIMESTAMP) || tm_sync->tx_tm_en) {
+		ret = rte_mbuf_dyn_rx_timestamp_register(&tm_sync->rx_ts_offset,
+			&tm_sync->rx_ts_flag);
+		if (ret) {
+			ret = -rte_errno;
+			DPAA2_PMD_ERR("Error to register timestamp field/flag: %d", ret);
+			return ret;
 		}
-		dpaa2_enable_ts[priv->port_id] = true;
+		tm_sync->rx_tm_en = true;
+	} else {
+		tm_sync->rx_tm_en = false;
+		tm_sync->rx_timestamp_valid = false;
 	}
-
-#if defined(RTE_LIBRTE_IEEE1588)
-	/* By default setting ptp correction offset for Ethernet SYNC packets */
-	ptp_correction_offset = RTE_ETHER_HDR_LEN + 8;
-	rte_pmd_dpaa2_set_one_step_ts(priv->port_id, ptp_correction_offset, 0);
-#endif
 	if (tx_offloads & RTE_ETH_TX_OFFLOAD_IPV4_CKSUM)
 		tx_l3_csum_offload = true;
 
@@ -2237,6 +2230,10 @@ dpaa2_dev_stop(struct rte_eth_dev *dev)
 		dev->data->rx_queue_state[i] = RTE_ETH_QUEUE_STATE_STOPPED;
 	for (i = 0; i < dev->data->nb_tx_queues; i++)
 		dev->data->tx_queue_state[i] = RTE_ETH_QUEUE_STATE_STOPPED;
+
+	rte_atomic_store_explicit(&priv->tm_sync.txq, NULL, rte_memory_order_release);
+	rte_atomic_store_explicit(&priv->tm_sync.tx_timestamp_valid, false,
+		rte_memory_order_relaxed);
 
 	return 0;
 }
@@ -4106,7 +4103,6 @@ static struct eth_dev_ops dpaa2_ethdev_ops = {
 	.rxq_info_get	      = dpaa2_rxq_info_get,
 	.txq_info_get	      = dpaa2_txq_info_get,
 	.tm_ops_get	      = dpaa2_tm_ops_get,
-#if defined(RTE_LIBRTE_IEEE1588)
 	.timesync_enable      = dpaa2_timesync_enable,
 	.timesync_disable     = dpaa2_timesync_disable,
 	.timesync_read_time   = dpaa2_timesync_read_time,
@@ -4114,7 +4110,6 @@ static struct eth_dev_ops dpaa2_ethdev_ops = {
 	.timesync_adjust_time = dpaa2_timesync_adjust_time,
 	.timesync_read_rx_timestamp = dpaa2_timesync_read_rx_timestamp,
 	.timesync_read_tx_timestamp = dpaa2_timesync_read_tx_timestamp,
-#endif
 };
 
 /* Populate the mac address from physically available (u-boot/firmware) and/or
@@ -4281,6 +4276,22 @@ dpaa2_dev_args_init(struct rte_eth_dev *eth_dev)
 	return 0;
 }
 
+static void
+dpaa2_dev_time_sync_init(struct dpaa2_dev_tm_sync *tm_sync)
+{
+	rte_spinlock_init(&tm_sync->rx_timestamp_lock);
+	rte_spinlock_init(&tm_sync->tx_timestamp_lock);
+	tm_sync->rx_timestamp_valid = false;
+	rte_atomic_store_explicit(&tm_sync->tx_tm_offset, RTE_ETHER_HDR_LEN +
+		offsetof(struct rte_dpaax_ptp_header, correction),
+		rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&tm_sync->tx_tm_udp, false, rte_memory_order_relaxed);
+	tm_sync->tx_tm_mismatch_warned = false;
+	rte_atomic_store_explicit(&tm_sync->txq, NULL, rte_memory_order_relaxed);
+	rte_atomic_store_explicit(&tm_sync->tx_timestamp_valid, false,
+		rte_memory_order_relaxed);
+}
+
 static int
 dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 {
@@ -4445,14 +4456,7 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	priv->max_mac_filters = attr.mac_filter_entries;
 	priv->max_vlan_filters = attr.vlan_filter_entries;
 	rte_atomic_store_explicit(&priv->tx_conf_pending, 0, rte_memory_order_relaxed);
-#if defined(RTE_LIBRTE_IEEE1588)
-	DPAA2_PMD_INFO("DPDK IEEE1588 is enabled");
-	priv->tx_conf_requested = true;
-	priv->tx_dyn_conf_requested = false;
-	priv->tx_conf_type = DPAA2_TX_ABSOLUTE_CONF;
-	priv->flags &= ~DPAA2_TX_DYNAMIC_CONF_ENABLE;
-	priv->flags |= DPAA2_TX_CONF_ENABLE;
-#endif
+	dpaa2_dev_time_sync_init(&priv->tm_sync);
 	/* Allocate memory for hardware structure for queues */
 	ret = dpaa2_alloc_rx_tx_queues(eth_dev);
 	if (ret) {
@@ -4608,61 +4612,6 @@ rte_pmd_dpaa2_ep_name(uint32_t eth_id)
 
 	return priv->ep_name;
 }
-
-#if defined(RTE_LIBRTE_IEEE1588)
-RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_pmd_dpaa2_get_one_step_ts, 24.11)
-int
-rte_pmd_dpaa2_get_one_step_ts(uint16_t port_id, bool mc_query)
-{
-	struct rte_eth_dev *dev = &rte_eth_devices[port_id];
-	struct dpaa2_dev_priv *priv = dev->data->dev_private;
-	struct fsl_mc_io *dpni = dev->process_private;
-	struct dpni_single_step_cfg ptp_cfg;
-	int err;
-
-	if (!mc_query)
-		return priv->ptp_correction_offset;
-
-	err = dpni_get_single_step_cfg(dpni, CMD_PRI_LOW, priv->token, &ptp_cfg);
-	if (err) {
-		DPAA2_PMD_ERR("Failed to retrieve onestep configuration");
-		return err;
-	}
-
-	if (!ptp_cfg.ptp_onestep_reg_base) {
-		DPAA2_PMD_ERR("1588 onestep reg not available");
-		return -1;
-	}
-
-	priv->ptp_correction_offset = ptp_cfg.offset;
-
-	return priv->ptp_correction_offset;
-}
-
-RTE_EXPORT_EXPERIMENTAL_SYMBOL(rte_pmd_dpaa2_set_one_step_ts, 24.11)
-int
-rte_pmd_dpaa2_set_one_step_ts(uint16_t port_id, uint16_t offset, uint8_t ch_update)
-{
-	struct rte_eth_dev *dev = &rte_eth_devices[port_id];
-	struct dpaa2_dev_priv *priv = dev->data->dev_private;
-	struct fsl_mc_io *dpni = dev->process_private;
-	struct dpni_single_step_cfg cfg;
-	int err;
-
-	cfg.en = 1;
-	cfg.ch_update = ch_update;
-	cfg.offset = offset;
-	cfg.peer_delay = 0;
-
-	err = dpni_set_single_step_cfg(dpni, CMD_PRI_LOW, priv->token, &cfg);
-	if (err)
-		return err;
-
-	priv->ptp_correction_offset = offset;
-
-	return 0;
-}
-#endif
 
 static_assert(DPAA2_RX_MIN_FD_OFFSET <= RTE_PKTMBUF_HEADROOM);
 

@@ -17,6 +17,7 @@
 #include <rte_memcpy.h>
 #include <rte_pause.h>
 #include <rte_cycles.h>
+#include <rte_io.h>
 #include <rte_string_fns.h>
 #include <dev_driver.h>
 
@@ -25,6 +26,7 @@
 #include <dpaa2_hw_pvt.h>
 #include <dpaa2_hw_dpio.h>
 #include <dpaa2_hw_mempool.h>
+#include <dpaax_ptp.h>
 
 #include "dpaa2_pmd_logs.h"
 #include "dpaa2_ethdev.h"
@@ -96,15 +98,6 @@ dpaa2_dev_rxtx_dpio(struct dpaa2_queue *rxq, bool ethrx)
 		}
 	}
 	return DPAA2_PER_LCORE_DPIO;
-}
-
-static void enable_tx_tstamp(struct qbman_fd *fd) __rte_unused;
-
-static inline rte_mbuf_timestamp_t *
-dpaa2_timestamp_dynfield(struct rte_mbuf *mbuf)
-{
-	return RTE_MBUF_DYNFIELD(mbuf,
-		dpaa2_timestamp_dynfield_offset, rte_mbuf_timestamp_t *);
 }
 
 #define DPAA2_MBUF_TO_CONTIG_FD(_mbuf, _fd, _bpid)  do { \
@@ -296,9 +289,7 @@ dpaa2_dev_rx_parse_detailed(const void *fd_frc, struct rte_mbuf *m,
 			packet_type |= RTE_PTYPE_L4_SCTP;
 		} else if (sum_l->l4.l4 == DPAA2_PSR_SUMMARY_PTP) {
 			packet_type |= RTE_PTYPE_L4_UDP;
-#if defined(RTE_LIBRTE_IEEE1588)
 			m->ol_flags |= RTE_MBUF_F_RX_IEEE1588_PTP;
-#endif
 		} else if (sum_l->l4.l4 == DPAA2_PSR_SUMMARY_UDP_ESP_IKE) {
 			packet_type |= RTE_PTYPE_L4_UDP;
 		} else if (sum_l->l4.l4 == DPAA2_PSR_SUMMARY_GTPU) {
@@ -331,9 +322,7 @@ dpaa2_dev_rx_parse_detailed(const void *fd_frc, struct rte_mbuf *m,
 		} else if (sum_l->non_ip.l2 == DPAA2_PSR_SUMMARY_NONIP_PTP) {
 			packet_type = (packet_type & ~RTE_PTYPE_L2_MASK) |
 				RTE_PTYPE_L2_ETHER_TIMESYNC;
-#if defined(RTE_LIBRTE_IEEE1588)
 			m->ol_flags |= RTE_MBUF_F_RX_IEEE1588_PTP;
-#endif
 		} else if (sum_l->non_ip.l2 == DPAA2_PSR_SUMMARY_MPLS) {
 			packet_type = (packet_type & ~RTE_PTYPE_L2_MASK) |
 				RTE_PTYPE_L2_ETHER_MPLS;
@@ -413,6 +402,30 @@ dpaa2_dev_rx_mbuf_flc_offload(struct rte_mbuf *m,
 		m->ol_flags |= RTE_MBUF_F_RX_RSS_HASH;
 		DPAA2_PMD_DP_DEBUG("Hash frame received with RSS(%08x)", m->hash.rss);
 	}
+}
+
+static __rte_always_inline void
+dpaa2_dev_rx_read_timestamp(struct dpaa2_dev_priv *priv,
+	struct rte_mbuf *m, const struct dpaa2_annot_hdr *annotation)
+{
+	struct dpaa2_dev_tm_sync *tm_sync = &priv->tm_sync;
+	rte_mbuf_timestamp_t *ts;
+
+	if (!tm_sync->rx_tm_en)
+		return;
+
+	ts = RTE_MBUF_DYNFIELD(m, tm_sync->rx_ts_offset, void *);
+	*ts = annotation->word2;
+	m->ol_flags |= tm_sync->rx_ts_flag;
+	if (BIT_ISSET_AT_POS(annotation->word1, DPAA2_ETH_FAS_PTP)) {
+		m->ol_flags |= RTE_MBUF_F_RX_IEEE1588_PTP;
+		m->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
+		rte_spinlock_lock(&tm_sync->rx_timestamp_lock);
+		tm_sync->rx_timestamp = *ts;
+		tm_sync->rx_timestamp_valid = true;
+		rte_spinlock_unlock(&tm_sync->rx_timestamp_lock);
+	}
+	dpaa2_timestamp_debug(tm_sync, __func__, *ts);
 }
 
 static __rte_always_inline void __rte_hot
@@ -510,23 +523,11 @@ parse_detailed:
 		dpaa2_dev_rx_parse_checksum(m, annotation);
 	}
 
-#if defined(RTE_LIBRTE_IEEE1588)
 	if ((default_parsed ||
 		frc_u.u16 == DPAA2_PKT_TYPE_IPV4_EXT ||
 		frc_u.u16 == DPAA2_PKT_TYPE_IPV6_EXT) &&
 		BIT_ISSET_AT_POS(annotation->word1, DPAA2_ETH_FAS_PTP))
 		m->ol_flags |= RTE_MBUF_F_RX_IEEE1588_PTP;
-#endif
-
-	if (dpaa2_enable_ts[m->port]) {
-		*dpaa2_timestamp_dynfield(m) = annotation->word2;
-		m->ol_flags |= dpaa2_timestamp_rx_dynflag;
-#if defined(RTE_LIBRTE_IEEE1588)
-		if (m->ol_flags & RTE_MBUF_F_RX_IEEE1588_PTP)
-			m->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
-#endif
-		DPAA2_PMD_DP_DEBUG("pkt timestamp: 0x%lx", annotation->word2);
-	}
 
 	DPAA2_PMD_DP_DEBUG("HW frc = 0x%x packet type = 0x%x ol_flags = 0x%" PRIx64,
 		frc_u.u16, m->packet_type, m->ol_flags);
@@ -541,13 +542,6 @@ dpaa2_dev_rx_parse_slow(struct rte_mbuf *mbuf,
 	DPAA2_PMD_DP_DEBUG("(slow parse)annotation(3)=0x%" PRIx64 "\t"
 			"(4)=0x%" PRIx64 "\t",
 			annotation->word3, annotation->word4);
-
-#if defined(RTE_LIBRTE_IEEE1588)
-	if (BIT_ISSET_AT_POS(annotation->word1, DPAA2_ETH_FAS_PTP)) {
-		mbuf->ol_flags |= RTE_MBUF_F_RX_IEEE1588_PTP;
-		mbuf->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
-	}
-#endif
 
 	if (BIT_ISSET_AT_POS(annotation->word3, L2_VLAN_1_PRESENT |
 		L2_VLAN_N_PRESENT)) {
@@ -619,13 +613,6 @@ dpaa2_dev_rx_parse(const struct dpaa2_dev_priv *priv,
 		annotation->word4);
 
 	dpaa2_dev_rx_parse_checksum(mbuf, annotation);
-
-	if (dpaa2_enable_ts[mbuf->port]) {
-		*dpaa2_timestamp_dynfield(mbuf) = annotation->word2;
-		mbuf->ol_flags |= dpaa2_timestamp_rx_dynflag;
-		DPAA2_PMD_DP_DEBUG("pkt timestamp: 0x%" PRIx64 "",
-				*dpaa2_timestamp_dynfield(mbuf));
-	}
 
 	/* Only ordinary Ethernet flags are handled by the fast path. */
 	if (unlikely(!(annotation->word3 & L2_ETH_MAC_PRESENT) ||
@@ -699,7 +686,7 @@ dpaa2_dev_rx_build_sg_chain(const struct qbman_fd *fd, uint8_t *v_addr, bool is_
 }
 
 static __rte_always_inline struct rte_mbuf *__rte_hot
-dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
+dpaa2_dev_fd_to_mbuf(struct dpaa2_dev_priv *priv,
 	const struct qbman_fd *fd)
 {
 	uint8_t *v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
@@ -750,6 +737,7 @@ dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 		mbuf->packet_type = dpaa2_dev_rx_parse(priv, mbuf, hw_annot_addr);
 
 	dpaa2_dev_rx_mbuf_flc_offload(mbuf, fd, !!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
+	dpaa2_dev_rx_read_timestamp(priv, mbuf, hw_annot_addr);
 
 	/* The SG table buffer holds the annotation used above. */
 	if (unlikely(sg_table)) {
@@ -786,20 +774,14 @@ dpaa2_dev_rx_mbuf_slow_cb(struct dpaa2_queue *rxq, const struct qbman_fd *fd,
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
 	dpaa2_dev_rx_mbuf_cb(rxq, fd, out_fd, mbuf);
-#if defined(RTE_LIBRTE_IEEE1588)
-	if ((*mbuf)->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST)
-		priv->rx_timestamp = *dpaa2_timestamp_dynfield(*mbuf);
-#endif
 	dpaa2_dev_rx_print_mbuf_result(priv, *mbuf, rxq);
 }
 
 static __rte_always_inline bool
 dpaa2_dev_rx_needs_slow_cb(const struct dpaa2_dev_priv *priv)
 {
-#if defined(RTE_LIBRTE_IEEE1588)
-	if (dpaa2_enable_ts[priv->port_id])
+	if (priv->tm_sync.rx_tm_en)
 		return true;
-#endif
 	return !!(priv->flags & DPAA2_RX_PRINT_PSR_RESULT_FLAG);
 }
 
@@ -992,7 +974,7 @@ static void
 dpaa2_dev_err_rx_cb(struct dpaa2_queue *dpaa2_q, const struct qbman_fd *fd,
 	struct qbman_fd *out_fd __rte_unused, struct rte_mbuf **out_mbuf)
 {
-	const struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
+	struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
 	void *v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
 	void *hw_annot_addr = (char *)v_addr + DPAA2_FD_PTA_SIZE;
 	struct dpaa2_fas *fas = hw_annot_addr;
@@ -1300,7 +1282,7 @@ dpaa2_dev_process_parallel_event(struct dpaa2_dpio_dev *dpio_dev,
 	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
 	struct dpaa2_event_ctx *ev_ctx = ctx;
 	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
-	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
+	struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
 	if (priv->svr_family != SVR_LX2160A)
@@ -1322,7 +1304,7 @@ dpaa2_dev_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
 	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
 	struct dpaa2_event_ctx *ev_ctx = ctx;
 	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
-	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
+	struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
 
 	if (priv->svr_family != SVR_LX2160A)
 		dpaa2_annotation_prefetch(fd);
@@ -1344,7 +1326,7 @@ dpaa2_dev_process_ordered_event(struct dpaa2_dpio_dev *dpio_dev,
 	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
 	struct dpaa2_event_ctx *ev_ctx = ctx;
 	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
-	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
+	struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
 	if (priv->svr_family != SVR_LX2160A)
@@ -1395,25 +1377,35 @@ dpaa2_dev_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 	return num_rx;
 }
 
-static int
-dpaa2_dev_tx_conf_free_sgt(const struct qbman_fd *fd,
+static __rte_always_inline struct rte_mbuf *
+dpaa2_dev_tx_conf_buf(const struct qbman_fd *fd,
 	struct rte_mbuf *mbuf, const struct dpaa2_dev_priv *priv)
 {
-	struct rte_mbuf *sg_mbuf;
 	void *addr;
 	size_t metadata_size;
 
 	if (DPAA2_FD_GET_FORMAT(fd) != qbman_fd_sg ||
 		DPAA2_GET_FD_ADDR(fd) == DPAA2_MBUF_VADDR_TO_IOVA(mbuf))
-		return 0;
+		return mbuf;
 	addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
 	if (!addr || !priv->tx_sg_pool) {
 		DPAA2_PMD_ERR("Missing Tx S/G table or its pool");
-		return -EINVAL;
+		return NULL;
 	}
 	metadata_size = sizeof(struct rte_mbuf) + rte_pktmbuf_priv_size(priv->tx_sg_pool);
-	sg_mbuf = DPAA2_INLINE_MBUF_FROM_BUF(addr, metadata_size);
-	rte_pktmbuf_free_seg(sg_mbuf);
+	return DPAA2_INLINE_MBUF_FROM_BUF(addr, metadata_size);
+}
+
+static int
+dpaa2_dev_tx_conf_free_sgt(const struct qbman_fd *fd,
+	struct rte_mbuf *mbuf, const struct dpaa2_dev_priv *priv)
+{
+	struct rte_mbuf *sg_mbuf = dpaa2_dev_tx_conf_buf(fd, mbuf, priv);
+
+	if (!sg_mbuf)
+		return -EINVAL;
+	if (sg_mbuf != mbuf)
+		rte_pktmbuf_free_seg(sg_mbuf);
 	return 0;
 }
 
@@ -1513,6 +1505,44 @@ dpaa2_dev_tx_conf_counted(const struct dpaa2_dev_priv *priv, const struct qbman_
 }
 
 static int
+dpaa2_dev_tx_conf_timestamp(const struct qbman_fd *fd,
+	struct dpaa2_dev_priv *priv, struct rte_mbuf *mbuf)
+{
+	struct dpaa2_dev_tm_sync *tm_sync = &priv->tm_sync;
+	struct rte_mbuf *timestamp_mbuf = NULL;
+	const struct dpaa2_annot_hdr *annotation;
+	uint8_t *addr;
+
+	if (!tm_sync->tx_tm_en)
+		return 0;
+	if (mbuf) {
+		timestamp_mbuf = dpaa2_dev_tx_conf_buf(fd, mbuf, priv);
+		if (!timestamp_mbuf)
+			return -EINVAL;
+		if (!(timestamp_mbuf->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST))
+			return 0;
+	} else if (!(fd->simple.frc & DPAA2_FD_FRC_FASV)) {
+		return 0;
+	}
+	addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
+	if (!addr) {
+		DPAA2_PMD_ERR("Invalid Tx timestamp annotation address");
+		return -EINVAL;
+	}
+	annotation = (const void *)(addr + DPAA2_FD_PTA_SIZE);
+	rte_spinlock_lock(&tm_sync->tx_timestamp_lock);
+	tm_sync->tx_timestamp = annotation->word2;
+	rte_atomic_store_explicit(&tm_sync->tx_timestamp_valid, true,
+		rte_memory_order_relaxed);
+	rte_spinlock_unlock(&tm_sync->tx_timestamp_lock);
+	dpaa2_timestamp_debug(tm_sync, __func__, annotation->word2);
+	/* Peeking and reclaiming share a latch in the FD buffer's metadata. */
+	if (timestamp_mbuf)
+		timestamp_mbuf->ol_flags &= ~RTE_MBUF_F_TX_IEEE1588_TMST;
+	return 0;
+}
+
+static int
 dpaa2_dev_tx_conf_mbuf(const struct qbman_fd *fd, struct dpaa2_dev_priv *priv,
 	struct rte_mbuf **mbuf_out)
 {
@@ -1527,20 +1557,9 @@ dpaa2_dev_tx_conf_mbuf(const struct qbman_fd *fd, struct dpaa2_dev_priv *priv,
 			return -EINVAL;
 		}
 	}
-#if defined(RTE_LIBRTE_IEEE1588)
-	if ((fd->simple.frc & DPAA2_FD_FRC_FASV) ||
-		(mbuf && (mbuf->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST))) {
-		uint8_t *addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
-		struct dpaa2_annot_hdr *annotation;
-
-		if (!addr) {
-			DPAA2_PMD_ERR("Invalid Tx timestamp annotation address");
-			return -EINVAL;
-		}
-		annotation = (void *)(addr + DPAA2_FD_PTA_SIZE);
-		priv->tx_timestamp = annotation->word2;
-	}
-#endif
+	ret = dpaa2_dev_tx_conf_timestamp(fd, priv, mbuf);
+	if (ret)
+		return ret;
 	if (!mbuf)
 		return dpaa2_dev_free_tx_fd(fd, priv);
 	ret = dpaa2_dev_tx_conf_free_sgt(fd, mbuf, priv);
@@ -1550,8 +1569,18 @@ dpaa2_dev_tx_conf_mbuf(const struct qbman_fd *fd, struct dpaa2_dev_priv *priv,
 	return 0;
 }
 
-uint16_t
-dpaa2_dev_tx_conf(void *queue, int drain)
+static __rte_always_inline rte_spinlock_t *
+dpaa2_tx_conf_lock(struct dpaa2_queue *q)
+{
+	struct dpaa2_dev_priv *priv = q->eth_data->dev_private;
+	struct dpaa2_queue *base = priv->tx_conf_vq[0];
+
+	/* Confirmation queues are allocated consecutively in q_base. */
+	return &priv->tm_sync.tx_conf_lock[q - base];
+}
+
+static uint16_t
+dpaa2_dev_tx_conf_common(void *queue, int drain)
 {
 	struct dpaa2_queue *q = queue;
 	struct dpaa2_dev_priv *priv = q->eth_data->dev_private;
@@ -1595,6 +1624,23 @@ dpaa2_dev_tx_conf(void *queue, int drain)
 	return total;
 }
 
+uint16_t
+dpaa2_dev_tx_conf(void *queue, int drain)
+{
+	struct dpaa2_queue *q = queue;
+	struct dpaa2_queue *conf_q = q->tx_conf_queue ? q->tx_conf_queue : q;
+	struct dpaa2_dev_priv *priv = q->eth_data->dev_private;
+	uint16_t count;
+
+	if (!priv->tm_sync.tx_tm_en)
+		return dpaa2_dev_tx_conf_common(conf_q, drain);
+	if (!rte_spinlock_trylock(dpaa2_tx_conf_lock(conf_q)))
+		return 0;
+	count = dpaa2_dev_tx_conf_common(conf_q, drain);
+	rte_spinlock_unlock(dpaa2_tx_conf_lock(conf_q));
+	return count;
+}
+
 static bool
 dpaa2_tx_conf_drain_expired(uint64_t start)
 {
@@ -1602,20 +1648,37 @@ dpaa2_tx_conf_drain_expired(uint64_t start)
 }
 
 static int
+dpaa2_tx_conf_drain_lock(struct dpaa2_queue *q, uint64_t start)
+{
+	while (!rte_spinlock_trylock(dpaa2_tx_conf_lock(q))) {
+		if (dpaa2_tx_conf_drain_expired(start))
+			return -ETIMEDOUT;
+		rte_pause();
+	}
+	return 0;
+}
+
+static int
 dpaa2_tx_conf_drain_storage(struct dpaa2_queue *q,
-	struct queue_storage_info_t *qs, uint64_t start)
+	struct queue_storage_info_t *qs, uint64_t start, uint64_t timeout, bool wait)
 {
 	struct dpaa2_dev_priv *priv = q->eth_data->dev_private;
 	struct qbman_result *dq = qs->active_dqs;
+	struct rte_mbuf *mbufs[DPAA2_MAX_PULL_SIZE];
 	struct rte_mbuf *mbuf;
 	uint32_t i, count;
+	uint16_t mbuf_count = 0, pending_count = 0;
 	int ret;
 
 	if (!dq)
 		return 0;
+	if (rte_get_timer_cycles() - start >= timeout)
+		return -ETIMEDOUT;
 	for (i = 0; i < qs->last_num_pkts; i++) {
 		while (!qbman_check_command_complete(&dq[i])) {
-			if (dpaa2_tx_conf_drain_expired(start))
+			if (!wait)
+				return -EAGAIN;
+			if (rte_get_timer_cycles() - start >= timeout)
 				return -ETIMEDOUT;
 			rte_pause();
 		}
@@ -1634,20 +1697,26 @@ dpaa2_tx_conf_drain_storage(struct dpaa2_queue *q,
 		if (ret) {
 			qs->active_dqs = &dq[i];
 			qs->last_num_pkts = count - i;
-			return ret;
+			goto out;
 		}
 		if (mbuf)
-			rte_pktmbuf_free(mbuf);
-		if (dpaa2_dev_tx_conf_counted(priv, qbman_result_DQ_fd(&dq[i]))) {
-			rte_atomic_fetch_sub_explicit(&priv->tx_conf_pending, 1,
-				rte_memory_order_relaxed);
-		}
+			mbufs[mbuf_count++] = mbuf;
+		if (dpaa2_dev_tx_conf_counted(priv, qbman_result_DQ_fd(&dq[i])))
+			pending_count++;
 		q->rx_pkts++;
 		(void)qbman_check_new_result(&dq[i]);
 	}
 	qs->active_dqs = NULL;
 	qs->active_dpio = NULL;
-	return 0;
+	ret = 0;
+out:
+	if (mbuf_count)
+		rte_pktmbuf_free_bulk(mbufs, mbuf_count);
+	if (pending_count) {
+		rte_atomic_fetch_sub_explicit(&priv->tx_conf_pending, pending_count,
+			rte_memory_order_relaxed);
+	}
+	return ret;
 }
 
 static int
@@ -1664,15 +1733,20 @@ dpaa2_tx_conf_drain_prefetched(struct dpaa2_dev_priv *priv, uint64_t start)
 		q = txq->tx_conf_queue;
 		if (q->fqid == DPAA2_INVALID_FQ_ID)
 			continue;
+		ret = dpaa2_tx_conf_drain_lock(q, start);
+		if (ret)
+			return ret;
 		for (lcore = 0; lcore < RTE_MAX_LCORE; lcore++) {
-			if (dpaa2_tx_conf_drain_expired(start))
-				return -ETIMEDOUT;
 			if (!q->q_storage[lcore])
 				continue;
-			ret = dpaa2_tx_conf_drain_storage(q, q->q_storage[lcore], start);
+			ret = dpaa2_tx_conf_drain_storage(q, q->q_storage[lcore], start,
+				rte_get_timer_hz(), true);
 			if (ret)
-				return ret;
+				break;
 		}
+		rte_spinlock_unlock(dpaa2_tx_conf_lock(q));
+		if (ret)
+			return ret;
 	}
 	return 0;
 }
@@ -1699,18 +1773,21 @@ dpaa2_tx_conf_drain_eqresp(struct dpaa2_dev_priv *priv, uint64_t start, bool *pe
 
 static int
 dpaa2_tx_conf_drain_pull(struct dpaa2_queue *q, struct dpaa2_dpio_dev *dpio,
-	uint64_t start)
+	struct queue_storage_info_t *qs, uint64_t start, uint64_t timeout, bool wait)
 {
-	struct queue_storage_info_t *qs = q->q_storage[0];
 	struct qbman_pull_desc pull;
 	struct qbman_result *rst;
 	int ret;
 
 	if (!qs)
 		return -EINVAL;
+	if (rte_get_timer_cycles() - start >= timeout)
+		return -ETIMEDOUT;
 	rst = get_swp_active_dqs(dpio);
 	while (rst && !qbman_check_command_complete(rst)) {
-		if (dpaa2_tx_conf_drain_expired(start))
+		if (!wait)
+			return -EAGAIN;
+		if (rte_get_timer_cycles() - start >= timeout)
 			return -ETIMEDOUT;
 		rte_pause();
 	}
@@ -1723,14 +1800,16 @@ dpaa2_tx_conf_drain_pull(struct dpaa2_queue *q, struct dpaa2_dpio_dev *dpio,
 	while ((ret = qbman_swp_pull(dpio->sw_portal, &pull))) {
 		if (ret != -EBUSY)
 			return ret;
-		if (dpaa2_tx_conf_drain_expired(start))
+		if (!wait)
+			return -EAGAIN;
+		if (rte_get_timer_cycles() - start >= timeout)
 			return -ETIMEDOUT;
 		rte_pause();
 	}
 	qs->active_dqs = rst;
 	qs->active_dpio = dpio;
 	set_swp_active_dqs(dpio, rst);
-	return dpaa2_tx_conf_drain_storage(q, qs, start);
+	return dpaa2_tx_conf_drain_storage(q, qs, start, timeout, wait);
 }
 
 int
@@ -1775,7 +1854,13 @@ dpaa2_dev_tx_conf_drain(struct rte_eth_dev *dev)
 				if (!txq || !txq->tx_conf_queue ||
 					txq->tx_conf_queue->fqid == DPAA2_INVALID_FQ_ID)
 					continue;
-				ret = dpaa2_tx_conf_drain_pull(txq->tx_conf_queue, dpio, start);
+				ret = dpaa2_tx_conf_drain_lock(txq->tx_conf_queue, start);
+				if (ret)
+					goto error;
+				ret = dpaa2_tx_conf_drain_pull(txq->tx_conf_queue, dpio,
+					txq->tx_conf_queue->q_storage[0], start,
+					rte_get_timer_hz(), true);
+				rte_spinlock_unlock(dpaa2_tx_conf_lock(txq->tx_conf_queue));
 				if (ret)
 					goto error;
 			}
@@ -1785,6 +1870,144 @@ dpaa2_dev_tx_conf_drain(struct rte_eth_dev *dev)
 error:
 	DPAA2_PMD_ERR("Port %u: Tx confirmation drain failed: %d", priv->port_id, ret);
 	return ret;
+}
+
+static int
+dpaa2_tx_timestamp_prefetched(struct dpaa2_queue *q,
+	struct dpaa2_dev_priv *priv, uint64_t start, uint64_t timeout)
+{
+	struct queue_storage_info_t *qs;
+	struct qbman_result result;
+	const struct qbman_fd *fd;
+	struct rte_mbuf *mbuf, *timestamp_mbuf;
+	uint32_t lcore, i;
+
+	for (lcore = 0; lcore < RTE_MAX_LCORE; lcore++) {
+		if (rte_get_timer_cycles() - start >= timeout)
+			return -ETIMEDOUT;
+		qs = q->q_storage[lcore];
+		if (!qs || !qs->active_dqs)
+			continue;
+		for (i = 0; i < qs->last_num_pkts; i++) {
+			if (rte_get_timer_cycles() - start >= timeout)
+				return -ETIMEDOUT;
+			memcpy(&result, &qs->active_dqs[i], sizeof(result));
+			if (!qbman_check_new_result(&result))
+				break;
+			rte_io_rmb();
+			if (qbman_result_DQ_flags(&qs->active_dqs[i]) & QBMAN_DQ_STAT_VALIDFRAME) {
+				fd = qbman_result_DQ_fd(&qs->active_dqs[i]);
+				if (DPAA2_GET_FD_IVP(fd) && DPAA2_GET_FD_FLC(fd)) {
+					mbuf = (void *)(uintptr_t)DPAA2_GET_FD_FLC(fd);
+					timestamp_mbuf = dpaa2_dev_tx_conf_buf(fd, mbuf, priv);
+					if (!timestamp_mbuf)
+						return -EINVAL;
+					if (timestamp_mbuf->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST)
+						return dpaa2_dev_tx_conf_timestamp(fd, priv, mbuf);
+				}
+			}
+			if (qbman_result_DQ_is_pull_complete(&qs->active_dqs[i]))
+				break;
+		}
+	}
+	return 0;
+}
+
+int
+dpaa2_dev_tx_timestamp_poll(struct rte_eth_dev *dev)
+{
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	struct dpaa2_queue *txq, *q;
+	struct queue_storage_info_t *qs;
+	struct dpaa2_dpio_dev *dpio;
+	uint64_t start, timeout = RTE_MAX(rte_get_timer_hz() / 10000, UINT64_C(1));
+	uint32_t lcore = rte_lcore_id();
+	int ret;
+
+	if (lcore >= RTE_MAX_LCORE) {
+		DPAA2_PMD_ERR("Tx timestamp polling requires a registered lcore");
+		return -ENOTSUP;
+	}
+	txq = rte_atomic_load_explicit(&priv->tm_sync.txq, rte_memory_order_acquire);
+	if (!txq)
+		return -EAGAIN;
+	q = txq->tx_conf_queue;
+	if (!q || !q->q_storage[lcore]) {
+		DPAA2_PMD_ERR("Tx timestamp confirmation queue is not configured");
+		return -EINVAL;
+	}
+	if (!rte_spinlock_trylock(dpaa2_tx_conf_lock(q)))
+		return -EAGAIN;
+
+	start = rte_get_timer_cycles();
+	qs = q->q_storage[lcore];
+	ret = dpaa2_tx_timestamp_prefetched(q, priv, start, timeout);
+	if (rte_atomic_load_explicit(&priv->tm_sync.tx_timestamp_valid,
+		rte_memory_order_relaxed)) {
+		ret = 0;
+		goto out;
+	}
+	if (ret)
+		goto out;
+	if (!DPAA2_PER_LCORE_ETHRX_DPIO) {
+		rte_spinlock_unlock(dpaa2_tx_conf_lock(q));
+		ret = dpaa2_affine_qbman_ethrx_swp();
+		if (ret) {
+			DPAA2_PMD_ERR("Failed to allocate Tx timestamp polling portal: %d", ret);
+			return ret;
+		}
+		return -EAGAIN;
+	}
+	dpio = DPAA2_PER_LCORE_ETHRX_DPIO;
+	ret = dpaa2_tx_conf_drain_storage(q, qs, start, timeout, false);
+	if (!ret && !rte_atomic_load_explicit(&priv->tm_sync.tx_timestamp_valid,
+		rte_memory_order_relaxed))
+		ret = dpaa2_tx_conf_drain_pull(q, dpio, qs, start, timeout, false);
+out:
+	rte_spinlock_unlock(dpaa2_tx_conf_lock(q));
+	return ret == -ETIMEDOUT ? -EAGAIN : ret;
+}
+
+static __rte_always_inline void
+dpaa2_tx_timestamp_queue(struct dpaa2_queue *txq, const bool *tstamp, uint32_t count)
+{
+	struct dpaa2_dev_priv *priv = txq->eth_data->dev_private;
+	uint32_t i;
+
+	for (i = 0; i < count; i++) {
+		if (tstamp[i]) {
+			rte_atomic_store_explicit(&priv->tm_sync.txq, txq,
+				rte_memory_order_release);
+			break;
+		}
+	}
+}
+
+static void
+dpaa2_dev_tx_ptp_one_step_warn(struct dpaa2_dev_priv *priv, struct rte_mbuf *mbuf)
+{
+	struct dpaa2_dev_tm_sync *tm_sync = &priv->tm_sync;
+	uint16_t ts_offset, cfg_offset;
+	bool is_udp, cfg_udp;
+
+	if (!dpaax_timesync_ptp_parse(mbuf, NULL, &ts_offset, &is_udp))
+		return;
+	cfg_offset = rte_atomic_load_explicit(&tm_sync->tx_tm_offset,
+		rte_memory_order_acquire);
+	cfg_udp = rte_atomic_load_explicit(&tm_sync->tx_tm_udp,
+		rte_memory_order_acquire);
+	if (ts_offset == cfg_offset && is_udp == cfg_udp)
+		return;
+	rte_spinlock_lock(&tm_sync->tx_timestamp_lock);
+	if (tm_sync->tx_tm_mismatch_warned) {
+		rte_spinlock_unlock(&tm_sync->tx_timestamp_lock);
+		return;
+	}
+	tm_sync->tx_tm_mismatch_warned = true;
+	rte_spinlock_unlock(&tm_sync->tx_timestamp_lock);
+	DPAA2_PMD_WARN("dpni.%d PTP one-step packet format mismatch", priv->hw_id);
+	DPAA2_PMD_WARN("Packet ts offset=%d, UDP=%d, Configure ts offset=%d UDP=%d",
+		ts_offset, is_udp, cfg_offset, cfg_udp);
 }
 
 static __rte_always_inline void
@@ -1804,12 +2027,6 @@ dpaa2_dev_tx_conf_account(struct dpaa2_dev_priv *priv, const struct qbman_fd *fd
 }
 
 static __rte_always_inline bool
-dpaa2_tx_timestamp_conf_supported(const struct dpaa2_dev_priv *priv)
-{
-	return priv->tx_conf_type == DPAA2_TX_ABSOLUTE_CONF;
-}
-
-static __rte_always_inline bool
 dpaa2_tx_dynamic_need_conf(const struct dpaa2_dev_priv *priv, const struct rte_mbuf *m)
 {
 	const struct rte_mbuf *seg;
@@ -1826,7 +2043,7 @@ dpaa2_tx_dynamic_need_conf(const struct dpaa2_dev_priv *priv, const struct rte_m
 }
 
 static __rte_always_inline int
-dpaa2_tx_config_dynamic_conf(struct qbman_fd *fd, struct dpaa2_queue *txq)
+dpaa2_tx_config_dynamic_conf(struct qbman_fd *fd, struct dpaa2_queue *txq, bool tstamp)
 {
 	uint8_t *addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
 	struct dpaa2_faead *faead;
@@ -1840,6 +2057,12 @@ dpaa2_tx_config_dynamic_conf(struct qbman_fd *fd, struct dpaa2_queue *txq)
 	DPAA2_SET_FD_FRC(fd, DPAA2_GET_FD_FRC(fd) | DPAA2_FD_FRC_FAEADV);
 	faead->fqid = txq->tx_conf_queue->fqid;
 	faead->ctrl = DPAA2_TX_CONFIRM_ENABLE;
+	if (tstamp) {
+		DPAA2_SET_FD_FRC(fd, DPAA2_GET_FD_FRC(fd) | DPAA2_FD_FRC_FASV);
+		fd->simple.ctrl |= DPAA2_FD_CTRL_ASAL;
+		faead->ctrl |= DPAA2_ANNOT_FAEAD_A2V |
+			DPAA2_ANNOT_FAEAD_UPDV | DPAA2_ANNOT_FAEAD_UPD;
+	}
 	return 0;
 }
 
@@ -1975,13 +2198,13 @@ dpaa2_dev_tx_finish_batch(const struct dpaa2_tx_packet *packets,
 static int __rte_noinline __rte_hot
 dpaa2_dev_tx_mbuf_to_sg_fd(struct rte_mempool *hw_mp, struct rte_mbuf *mbuf,
 	struct qbman_fd *fd, struct dpaa2_queue *txq,
-	struct dpaa2_tx_pending *pending, struct dpaa2_tx_packet *packet)
+	struct dpaa2_tx_pending *pending, struct dpaa2_tx_packet *packet, bool tstamp)
 {
 	struct dpaa2_dev_priv *priv = txq->eth_data->dev_private;
 	struct rte_mbuf *seg, *sg_mbuf, *data_seg;
 	struct qbman_sge *sgt, *sge;
 	bool dynamic = dpaa2_tx_dynamic_need_conf(priv, mbuf);
-	bool confirm = dynamic || priv->tx_conf_type == DPAA2_TX_ABSOLUTE_CONF;
+	bool confirm = tstamp || dynamic || priv->tx_conf_type == DPAA2_TX_ABSOLUTE_CONF;
 	uint16_t i, offset = 0, nb_segs = mbuf->nb_segs;
 	uint32_t sg_size = (uint32_t)nb_segs * sizeof(*sgt);
 	int ret;
@@ -2000,9 +2223,6 @@ dpaa2_dev_tx_mbuf_to_sg_fd(struct rte_mempool *hw_mp, struct rte_mbuf *mbuf,
 		DPAA2_PMD_ERR("Tx segment chain exceeds nb_segs");
 		return -EINVAL;
 	}
-#ifdef RTE_LIBRTE_IEEE1588
-	offset = 0x64;
-#endif
 	if (confirm)
 		offset = RTE_MAX(offset, DPAA2_DYN_TX_FD_MIN_HEADROOM);
 	if ((confirm || mbuf->pool->ops_index == priv->mem_ops_index) &&
@@ -2025,6 +2245,8 @@ dpaa2_dev_tx_mbuf_to_sg_fd(struct rte_mempool *hw_mp, struct rte_mbuf *mbuf,
 		return -ENOSPC;
 	}
 	sgt = (void *)((char *)sg_mbuf->buf_addr + offset);
+	if (tstamp)
+		sg_mbuf->ol_flags |= RTE_MBUF_F_TX_IEEE1588_TMST;
 	DPAA2_SET_FD_ADDR(fd, DPAA2_MBUF_VADDR_TO_IOVA(sg_mbuf));
 	DPAA2_SET_FD_LEN(fd, mbuf->pkt_len);
 	DPAA2_SET_ONLY_FD_BPID(fd, confirm ? MAX_BPID : mempool_to_bpid(sg_mbuf->pool));
@@ -2063,8 +2285,8 @@ dpaa2_dev_tx_mbuf_to_sg_fd(struct rte_mempool *hw_mp, struct rte_mbuf *mbuf,
 			DPAA2_SG_SET_FORMAT(sge, qbman_fd_list);
 	}
 	DPAA2_SG_SET_FINAL(&sgt[nb_segs - 1], true);
-	if (dynamic)
-		return dpaa2_tx_config_dynamic_conf(fd, txq);
+	if (dynamic || tstamp)
+		return dpaa2_tx_config_dynamic_conf(fd, txq, tstamp);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 	if (!confirm) {
 		packet->cookie_sgt = sgt;
@@ -2079,16 +2301,17 @@ dpaa2_dev_tx_mbuf_to_sg_fd(struct rte_mempool *hw_mp, struct rte_mbuf *mbuf,
 
 static __rte_always_inline int
 dpaa2_dev_tx_build_packet(struct dpaa2_queue *txq, struct rte_mbuf *mbuf,
-	struct qbman_fd *fd, struct dpaa2_tx_pending *pending, struct dpaa2_tx_packet *packet)
+	struct qbman_fd *fd, struct dpaa2_tx_pending *pending,
+	struct dpaa2_tx_packet *packet, bool tstamp)
 {
 	struct dpaa2_dev_priv *priv = txq->eth_data->dev_private;
 	struct rte_mempool *hw_mp = dpaa2_dev_tx_copy_pool(txq->eth_data);
 	struct rte_mbuf *m = mbuf;
 	bool dynamic = dpaa2_tx_dynamic_need_conf(priv, mbuf);
-	bool confirm = dynamic || priv->tx_conf_type == DPAA2_TX_ABSOLUTE_CONF;
+	bool confirm = tstamp || dynamic || priv->tx_conf_type == DPAA2_TX_ABSOLUTE_CONF;
 	int ret;
 
-	if (priv->tx_conf_type != DPAA2_TX_NO_CONF &&
+	if (confirm &&
 		(!txq->tx_conf_queue || txq->tx_conf_queue->fqid == DPAA2_INVALID_FQ_ID)) {
 		DPAA2_PMD_ERR("Missing configured Tx confirmation queue");
 		return -EINVAL;
@@ -2096,7 +2319,7 @@ dpaa2_dev_tx_build_packet(struct dpaa2_queue *txq, struct rte_mbuf *mbuf,
 	if (mbuf->nb_segs != 1 || (confirm &&
 		(!dpaa2_dev_tx_headroom_private(mbuf) ||
 		 mbuf->data_off < DPAA2_DYN_TX_FD_MIN_HEADROOM))) {
-		ret = dpaa2_dev_tx_mbuf_to_sg_fd(hw_mp, mbuf, fd, txq, pending, packet);
+		ret = dpaa2_dev_tx_mbuf_to_sg_fd(hw_mp, mbuf, fd, txq, pending, packet, tstamp);
 		packet->last = pending->count;
 		return ret;
 	}
@@ -2106,7 +2329,7 @@ dpaa2_dev_tx_build_packet(struct dpaa2_queue *txq, struct rte_mbuf *mbuf,
 	}
 	if (confirm) {
 		DPAA2_MBUF_TO_CONF_CONTIG_FD(mbuf, fd);
-		return dynamic ? dpaa2_tx_config_dynamic_conf(fd, txq) : 0;
+		return dynamic || tstamp ? dpaa2_tx_config_dynamic_conf(fd, txq, tstamp) : 0;
 	}
 	if (!RTE_MBUF_DIRECT(mbuf) || mbuf->pool->ops_index != priv->mem_ops_index ||
 		rte_mbuf_refcnt_read(mbuf) > 1) {
@@ -2122,33 +2345,6 @@ dpaa2_dev_tx_build_packet(struct dpaa2_queue *txq, struct rte_mbuf *mbuf,
 	rte_mempool_check_cookies(m->pool, (void **)&m, 1, 0);
 #endif
 	return 0;
-}
-
-/* Configure the egress frame annotation for timestamp update */
-static void enable_tx_tstamp(struct qbman_fd *fd)
-{
-	struct dpaa2_faead *fd_faead;
-	uint32_t ctrl = 0;
-
-	fd_faead = (struct dpaa2_faead *)((size_t)
-			DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd)) +
-			DPAA2_TX_FD_FAEAD_OFFSET);
-	/* Preserve control bits only when the existing FAEAD is valid. */
-	if (fd->simple.frc & DPAA2_FD_FRC_FAEADV)
-		ctrl = fd_faead->ctrl;
-
-	/* Set frame annotation status field as valid */
-	(fd)->simple.frc |= DPAA2_FD_FRC_FASV;
-
-	/* Set frame annotation egress action descriptor as valid */
-	(fd)->simple.frc |= DPAA2_FD_FRC_FAEADV;
-
-	/* Set Annotation Length as 128B */
-	(fd)->simple.ctrl |= DPAA2_FD_CTRL_ASAL;
-
-	/* enable update of confirmation frame annotation */
-	fd_faead->ctrl = ctrl | DPAA2_ANNOT_FAEAD_A2V | DPAA2_ANNOT_FAEAD_UPDV |
-				DPAA2_ANNOT_FAEAD_UPD;
 }
 
 struct rte_mbuf *
@@ -2199,9 +2395,7 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
 	uint32_t dca_flags[MAX_TX_RING_SLOTS];
 	uint16_t response_slot[MAX_TX_RING_SLOTS];
-#ifdef RTE_LIBRTE_IEEE1588
-	struct dpaa2_queue *timestamp_queue[MAX_TX_RING_SLOTS];
-#endif
+	bool tstamp[MAX_TX_RING_SLOTS];
 
 	if (!nb_pkts)
 		return 0;
@@ -2236,35 +2430,22 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 		if (dpaa2_set_enqueue_desc(dpaa2_q[loop], *dpaa2_seqn(bufs[loop]), &eqdesc[loop],
 			dca_flags[loop], &response_slot[loop]))
 			goto send_frames;
-#ifdef RTE_LIBRTE_IEEE1588
 		priv = dpaa2_q[loop]->eth_data->dev_private;
-		timestamp_queue[loop] = NULL;
-		if (bufs[loop]->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST) {
-			if (!dpaa2_tx_timestamp_conf_supported(priv)) {
-				DPAA2_PMD_ERR("Tx timestamp requires absolute Tx confirm");
-				goto send_frames;
-			}
-			if (!dpaa2_q[loop]->tx_conf_queue) {
-				DPAA2_PMD_ERR("No Tx confirmation queue for timestamp");
-				goto send_frames;
-			}
-			timestamp_queue[loop] = dpaa2_q[loop]->tx_conf_queue;
-		}
-#endif
+		tstamp[loop] = priv->tm_sync.tx_tm_en &&
+			(bufs[loop]->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST);
+		if (tstamp[loop])
+			dpaa2_dev_tx_ptp_one_step_warn(priv, bufs[loop]);
 		packets[loop] = (struct dpaa2_tx_packet) {
 			.first = pending.count,
 			.last = pending.count,
 			.index = loop,
 		};
 		ret = dpaa2_dev_tx_build_packet(dpaa2_q[loop], bufs[loop],
-			&fd_arr[loop], &pending, &packets[loop]);
+			&fd_arr[loop], &pending, &packets[loop], tstamp[loop]);
 		if (ret) {
 			dpaa2_dev_tx_finish_packet(&packets[loop], &pending, false);
 			goto send_frames;
 		}
-#ifdef RTE_LIBRTE_IEEE1588
-		enable_tx_tstamp(&fd_arr[loop]);
-#endif
 	}
 
 send_frames:
@@ -2283,12 +2464,9 @@ send_frames:
 			for (finish = loop; finish < loop + (uint32_t)ret; finish++) {
 				priv = dpaa2_q[finish]->eth_data->dev_private;
 				dpaa2_dev_tx_conf_account(priv, &fd_arr[finish], 1);
-#ifdef RTE_LIBRTE_IEEE1588
-				if (timestamp_queue[finish]) {
-					priv->next_txq_to_cnf = timestamp_queue[finish];
-					priv->tx_timestamp = 0;
-				}
-#endif
+				if (!tstamp[finish])
+					continue;
+				dpaa2_tx_timestamp_queue(dpaa2_q[finish], &tstamp[finish], 1);
 			}
 			loop += ret;
 			retry_count = 0;
@@ -2376,11 +2554,9 @@ dpaa2_dev_tx_enqueue_range(struct qbman_swp *swp,
 	return sent;
 }
 
-/*
- * Callback to handle sending packets through WRIOP based interface
- */
-uint16_t
-dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
+static __rte_always_inline uint16_t
+dpaa2_dev_tx_common(struct dpaa2_queue *dpaa2_q, struct rte_mbuf **bufs,
+	uint16_t nb_pkts, bool conf_enabled)
 {
 	uint32_t loop, retry_count, sent;
 	int32_t ret;
@@ -2388,18 +2564,15 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 	struct dpaa2_tx_packet packets[MAX_TX_RING_SLOTS];
 	struct dpaa2_tx_pending pending;
 	struct qbman_eq_desc eqdesc;
-	struct dpaa2_queue *dpaa2_q = queue;
 	struct dpaa2_dpio_dev *dpio;
 	struct qbman_swp *swp;
 	struct rte_mbuf *mbuf;
 	uint16_t num_tx = 0, packet_count, frames_to_send;
 	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
 	struct dpaa2_dev_priv *priv = eth_data->dev_private;
-	bool ordered, quit_sending, native_pool;
-#ifdef RTE_LIBRTE_IEEE1588
+	enum dpaa2_tx_conf_type conf = conf_enabled ? priv->tx_conf_type : DPAA2_TX_NO_CONF;
+	bool ordered, quit_sending, native_pool, ptp_requested;
 	bool timestamp_requested[MAX_TX_RING_SLOTS];
-	uint32_t i;
-#endif
 
 	if (!nb_pkts)
 		return 0;
@@ -2409,13 +2582,13 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 		return 0;
 	}
 	swp = dpio->sw_portal;
-	if (priv->tx_conf_type != DPAA2_TX_NO_CONF &&
+	if (conf_enabled &&
 		(!dpaa2_q->tx_conf_queue ||
-		dpaa2_q->tx_conf_queue->fqid == DPAA2_INVALID_FQ_ID)) {
+		 dpaa2_q->tx_conf_queue->fqid == DPAA2_INVALID_FQ_ID)) {
 		DPAA2_PMD_ERR("Missing configured Tx confirmation queue");
 		return 0;
 	}
-	if (dpaa2_q->tx_conf_queue)
+	if (conf_enabled)
 		dpaa2_dev_tx_conf(dpaa2_q->tx_conf_queue, 0);
 	qbman_eq_desc_clear(&eqdesc);
 	qbman_eq_desc_set_no_orp(&eqdesc, DPAA2_EQ_RESP_ERR_FQ);
@@ -2432,6 +2605,7 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 		packet_count = 0;
 		ordered = false;
 		quit_sending = false;
+		ptp_requested = false;
 		for (loop = 0; loop < frames_to_send; loop++) {
 			mbuf = bufs[loop];
 			if (unlikely(!mbuf->pool)) {
@@ -2446,23 +2620,22 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 			}
 			if (pending.count && mbuf->nb_segs > DPAA2_MAX_SGS - pending.count)
 				break;
-#ifdef RTE_LIBRTE_IEEE1588
-			timestamp_requested[loop] =
-				!!(mbuf->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST);
-			if (timestamp_requested[loop] && !dpaa2_tx_timestamp_conf_supported(priv)) {
-				DPAA2_PMD_ERR("Tx timestamp requires absolute Tx confirm");
-				quit_sending = true;
-				break;
+			if (conf_enabled) {
+				timestamp_requested[loop] = priv->tm_sync.tx_tm_en &&
+					(mbuf->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST);
+				if (timestamp_requested[loop]) {
+					dpaa2_dev_tx_ptp_one_step_warn(priv, mbuf);
+					ptp_requested = true;
+				}
 			}
-#endif
 			ret = -EAGAIN;
-			if (likely(RTE_MBUF_DIRECT(mbuf) && mbuf->nb_segs == 1 &&
-				rte_mbuf_refcnt_read(mbuf) == 1 &&
-				mbuf->data_off <= DPAA2_SG_OFFSET_MASK)) {
+			if ((!conf_enabled || !timestamp_requested[loop]) &&
+				likely(RTE_MBUF_DIRECT(mbuf) && mbuf->nb_segs == 1 &&
+				       rte_mbuf_refcnt_read(mbuf) == 1 &&
+				       mbuf->data_off <= DPAA2_SG_OFFSET_MASK)) {
 				native_pool = mbuf->pool->ops_index == priv->mem_ops_index;
-				if (likely(priv->tx_conf_type == DPAA2_TX_NO_CONF) ||
-					(priv->tx_conf_type == DPAA2_TX_DYNAMIC_CONF &&
-					 native_pool)) {
+				if (likely(conf == DPAA2_TX_NO_CONF) ||
+					(conf == DPAA2_TX_DYNAMIC_CONF && native_pool)) {
 					if (native_pool) {
 						DPAA2_MBUF_TO_CONTIG_FD(mbuf, &fd_arr[loop],
 							mempool_to_bpid(mbuf->pool));
@@ -2471,10 +2644,9 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				} else if (mbuf->data_off >= DPAA2_DYN_TX_FD_MIN_HEADROOM) {
 					DPAA2_MBUF_TO_CONF_CONTIG_FD(mbuf, &fd_arr[loop]);
 					ret = 0;
-					if (priv->tx_conf_type == DPAA2_TX_DYNAMIC_CONF) {
+					if (conf == DPAA2_TX_DYNAMIC_CONF)
 						ret = dpaa2_tx_config_dynamic_conf(&fd_arr[loop],
-							dpaa2_q);
-					}
+							dpaa2_q, false);
 				}
 			}
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
@@ -2495,7 +2667,8 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 					.index = loop,
 				};
 				ret = dpaa2_dev_tx_build_packet(dpaa2_q, mbuf,
-					&fd_arr[loop], &pending, &packets[packet_count]);
+					&fd_arr[loop], &pending, &packets[packet_count],
+					conf_enabled && timestamp_requested[loop]);
 				if (ret) {
 					dpaa2_dev_tx_finish_packet(&packets[packet_count],
 						&pending, false);
@@ -2507,21 +2680,12 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				quit_sending = true;
 				break;
 			}
-#ifdef RTE_LIBRTE_IEEE1588
-			enable_tx_tstamp(&fd_arr[loop]);
-#endif
 		}
 
 		sent = dpaa2_dev_tx_enqueue_range(swp, &eqdesc, fd_arr, loop);
 		dpaa2_dev_tx_conf_account(priv, fd_arr, sent);
-#ifdef RTE_LIBRTE_IEEE1588
-		for (i = 0; i < sent; i++) {
-			if (timestamp_requested[i]) {
-				priv->next_txq_to_cnf = dpaa2_q->tx_conf_queue;
-				priv->tx_timestamp = 0;
-			}
-		}
-#endif
+		if (conf_enabled && ptp_requested)
+			dpaa2_tx_timestamp_queue(dpaa2_q, timestamp_requested, sent);
 		dpaa2_dev_tx_finish_batch(packets, &pending, packet_count, sent);
 		num_tx += sent;
 		bufs += sent;
@@ -2530,12 +2694,22 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 			break;
 		if (ordered) {
 			dpaa2_q->tx_pkts += num_tx;
-			return num_tx + dpaa2_dev_tx_ordered(queue, bufs, nb_pkts);
+			return num_tx + dpaa2_dev_tx_ordered(dpaa2_q, bufs, nb_pkts);
 		}
 	}
 skip_tx:
 	dpaa2_q->tx_pkts += num_tx;
 	return num_tx;
+}
+
+uint16_t
+dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
+{
+	struct dpaa2_queue *txq = queue;
+
+	if (txq->tx_conf_queue)
+		return dpaa2_dev_tx_common(txq, bufs, nb_pkts, true);
+	return dpaa2_dev_tx_common(txq, bufs, nb_pkts, false);
 }
 
 /* This function loopbacks all the received packets.*/

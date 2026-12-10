@@ -10,6 +10,8 @@
 
 #include <rte_compat.h>
 #include <rte_stdatomic.h>
+#include <rte_spinlock.h>
+#include <rte_time.h>
 #include <rte_event_eth_rx_adapter.h>
 #include <rte_pmd_dpaa2.h>
 
@@ -230,11 +232,6 @@ dpaa2_napi_sub_dpio_set(struct dpaa2_queue_napi *napi, struct dpaa2_dpio_dev *dp
 #define DPAA2_POOL_SIZE 2048
 /* SG pool cache size */
 #define DPAA2_POOL_CACHE_SIZE 256
-
-/* enable timestamp in mbuf*/
-extern bool dpaa2_enable_ts[];
-extern uint64_t dpaa2_timestamp_rx_dynflag;
-extern int dpaa2_timestamp_dynfield_offset;
 
 /* Externally defined */
 extern const struct rte_flow_ops dpaa2_flow_ops;
@@ -465,6 +462,29 @@ enum dpaa2_tx_conf_type {
 	DPAA2_TX_DYNAMIC_CONF
 };
 
+struct dpaa2_dev_tm_sync {
+	bool rx_tm_en;
+	bool tx_tm_en;
+	bool debug_en;
+	bool tx_tm_mismatch_warned;
+	int rx_ts_offset;
+	uint64_t rx_ts_flag;
+	/* Stores correction offset for one step timestamping */
+	RTE_ATOMIC(uint16_t) tx_tm_offset;
+	RTE_ATOMIC(bool) tx_tm_udp;
+	/* Latest unread PTP Rx timestamp; the lock also protects validity. */
+	rte_spinlock_t rx_timestamp_lock;
+	uint64_t rx_timestamp;
+	bool rx_timestamp_valid;
+	/* Pollers inspect validity only; publication and consumption take the lock. */
+	rte_spinlock_t tx_timestamp_lock;
+	uint64_t tx_timestamp;
+
+	RTE_ATOMIC(bool) tx_timestamp_valid;
+	RTE_ATOMIC(struct dpaa2_queue *) txq;
+	rte_spinlock_t tx_conf_lock[MAX_TX_QUEUES];
+};
+
 struct dpaa2_dev_priv {
 	void *hw;
 	int32_t hw_id;
@@ -519,15 +539,7 @@ struct dpaa2_dev_priv {
 	char ep_name[RTE_DEV_NAME_MAX_LEN];
 
 	struct extract_s extract;
-
-	/*stores timestamp of last received packet on dev*/
-	uint64_t rx_timestamp;
-	/*stores timestamp of last received tx confirmation packet on dev*/
-	uint64_t tx_timestamp;
-	/* stores next tx queue to be confirmed that should be processed,
-	 * it corresponds to last packet transmitted
-	 */
-	struct dpaa2_queue *next_txq_to_cnf;
+	struct dpaa2_dev_tm_sync tm_sync;
 
 	rte_spinlock_t lpbk_qp_lock;
 
@@ -538,8 +550,6 @@ struct dpaa2_dev_priv {
 	uint8_t intr_mode;
 	uint8_t intr_mode_set;
 	enum dpaa2_rx_intr_dpio_mode rx_intr_dpio_mode;
-	/* Stores correction offset for one step timestamping */
-	uint16_t ptp_correction_offset;
 	/* for mac counters */
 	uint32_t *cnt_idx_dma_mem;
 	uint64_t *cnt_values_dma_mem;
@@ -615,6 +625,20 @@ dpaa2_dev_rx_print_mbuf_result(const struct dpaa2_dev_priv *priv,
 		rxq->tc_index, rxq->flow_id, i);
 }
 
+static inline void
+dpaa2_timestamp_debug(const struct dpaa2_dev_tm_sync *tm_sync,
+	const char *prefix, uint64_t timestamp)
+{
+	struct timespec ts;
+
+	if (likely(!tm_sync->debug_en))
+		return;
+
+	ts = rte_ns_to_timespec(timestamp);
+	dpaa2_dump_print("DPAA2 TS DBG: %s: ns(%" PRIu64 ")->%" PRId64
+		" seconds/%" PRId64 " nanoseconds",
+		prefix, timestamp, (int64_t)ts.tv_sec, (int64_t)ts.tv_nsec);
+}
 
 int dpaa2_distset_to_dpkg_profile_cfg(uint64_t req_dist_set,
 				      struct dpkg_profile_cfg *kg_cfg);
@@ -722,19 +746,24 @@ struct rte_mbuf *dpaa2_dev_eqresp_cb(const struct qbman_fd *fd, void *dpaa2_q);
 void dpaa2_flow_clean(struct rte_eth_dev *dev);
 uint16_t dpaa2_dev_tx_conf(void *txq, int drain);
 int dpaa2_dev_tx_conf_drain(struct rte_eth_dev *dev);
+int dpaa2_dev_tx_timestamp_poll(struct rte_eth_dev *dev);
 
-int dpaa2_timesync_enable(struct rte_eth_dev *dev);
-int dpaa2_timesync_disable(struct rte_eth_dev *dev);
-int dpaa2_timesync_read_time(struct rte_eth_dev *dev,
-					struct timespec *timestamp);
-int dpaa2_timesync_write_time(struct rte_eth_dev *dev,
-					const struct timespec *timestamp);
-int dpaa2_timesync_adjust_time(struct rte_eth_dev *dev, int64_t delta);
-int dpaa2_timesync_read_rx_timestamp(struct rte_eth_dev *dev,
-						struct timespec *timestamp,
-						uint32_t flags __rte_unused);
-int dpaa2_timesync_read_tx_timestamp(struct rte_eth_dev *dev,
-					  struct timespec *timestamp);
+int
+dpaa2_timesync_enable(struct rte_eth_dev *dev);
+int
+dpaa2_timesync_disable(struct rte_eth_dev *dev);
+int
+dpaa2_timesync_read_time(struct rte_eth_dev *dev, struct timespec *timestamp);
+int
+dpaa2_timesync_write_time(struct rte_eth_dev *dev, const struct timespec *timestamp);
+int
+dpaa2_timesync_adjust_time(struct rte_eth_dev *dev, int64_t delta);
+int
+dpaa2_timesync_read_rx_timestamp(struct rte_eth_dev *dev,
+	struct timespec *timestamp, uint32_t flags __rte_unused);
+int
+dpaa2_timesync_read_tx_timestamp(struct rte_eth_dev *dev,
+	struct timespec *timestamp);
 
 int dpaa2_dev_recycle_config(struct rte_eth_dev *eth_dev);
 int dpaa2_dev_recycle_deconfig(struct rte_eth_dev *eth_dev);

@@ -93,6 +93,11 @@ New Features
   with a shared one-second timeout and return ``-ETIMEDOUT`` if drain cannot
   complete.
 
+  Added runtime PTP timesync control with absolute or dynamic Tx confirmation.
+  Tx timestamps can be polled without another Tx burst.
+  Timesync transitions drain outstanding confirmations and report failures
+  for application retry.
+
   Aligned Tx queue mapping with the DPNI channel/traffic-class topology,
   exposing one sender-flow-zero queue per pair, up to 16 channels and
   128 queues while retaining complete TC sets.
@@ -161,6 +166,10 @@ Removed Items
    This section is a comment. Do not overwrite or remove it.
    Also, make sure to start the actual text at the margin.
    =======================================================
+
+* net/dpaa2: Removed the experimental one-step PTP APIs
+  ``rte_pmd_dpaa2_set_one_step_ts()`` and ``rte_pmd_dpaa2_get_one_step_ts()``.
+  Use ``rte_pmd_dpaa2_timesync_one_step_set()`` instead.
 
 
 API Changes

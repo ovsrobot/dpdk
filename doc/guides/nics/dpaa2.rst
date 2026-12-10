@@ -582,6 +582,14 @@ so the last valid value takes precedence.
   causes initialization to fail. Setting either option to zero disables
   only that option, not the other confirmation mode.
 
+  PTP timesync requires either ``drv_tx_conf=1`` or ``drv_tx_dyn_conf=1``.
+  Without either mode, ``rte_eth_timesync_enable()`` returns ``-ENOTSUP``.
+  In dynamic confirmation mode, timestamp-requested packets also use
+  Tx confirmations so the driver can retrieve their timestamps.
+
+  While Tx timesync is enabled, packets requesting
+  ``RTE_MBUF_F_TX_IEEE1588_TMST`` are accepted on the normal Tx data path.
+
   Copy fallback retains the original buffers until enqueue accepts the
   corresponding frames. A short Tx return leaves the unsent packets owned
   by the caller and releases their temporary copies and S/G tables.
@@ -599,6 +607,42 @@ so the last valid value takes precedence.
   Resolve the outstanding traffic and retry stop before closing the port.
   Close and device removal also check confirmations before resetting
   the device and releasing queue storage.
+
+  Tx timestamp reads do not require another Tx burst after a timestamped
+  packet is successfully enqueued. Reads and confirmation consumers may run
+  on different lcores while Tx timesync is enabled.
+  With Tx timesync disabled, packets are sent without requesting timestamps.
+  Enabling Tx timesync drains outstanding confirmations first.
+  If this drain fails, enabling returns the drain error and Tx timesync remains
+  disabled; resolve the outstanding traffic before retrying.
+  If no timestamp is available and no other error is reported,
+  ``rte_eth_timesync_read_tx_timestamp()`` returns ``-EINVAL``;
+  applications may retry while waiting for a requested timestamp.
+  Timestamp polling requires a registered EAL lcore.
+  The port exposes one Tx timestamp slot, not a per-packet timestamp FIFO;
+  applications should read each requested timestamp before requesting the next.
+  Stop timestamp readers as well as workers before stopping, closing, or
+  reconfiguring the port.
+
+  Tx timesync enable and disable operations require the primary process.
+  Before enabling or disabling Tx timesync, quiesce all Rx, Tx, loopback,
+  confirmation consumers and timestamp readers for the port.
+  Resume those port accesses only after the mode-change call returns.
+  Concurrent mode changes and data-path calls are not supported.
+  Disable drains outstanding confirmations before disabling hardware timestamping.
+  A drain or hardware-disable failure leaves Tx timesync enabled;
+  resolve the error and retry disable before resuming timestamped Tx.
+  A successful disable clears the recorded timestamp queue and cached Tx timestamp.
+  Repeated enable while already enabled and repeated disable after successful
+  disable are no-ops.
+  A successful ``rte_eth_timesync_enable()`` also registers the Rx timestamp
+  dynamic field and flag and enables Rx timestamp extraction, even without
+  ``RTE_ETH_RX_OFFLOAD_TIMESTAMP``. A successful disable turns off Rx timestamp
+  extraction and clears the cached Rx timestamp unless that offload is configured.
+  When the offload is configured, Rx timestamp extraction remains enabled.
+  ``rte_eth_timesync_read_rx_timestamp()`` now consumes the cached PTP timestamp
+  on a successful read. If no unread timestamp is available, it returns
+  ``-EINVAL`` instead of returning a zero or previously read value as success.
 
 * Use dev arg option ``drv_rx_parse_drop=1`` to configure the system
   to start dropping the error packets in hardware (parse errors).
@@ -633,7 +677,6 @@ The presence of the legacy environment variables ``DPAA2_DATA_STASHING_OFF``,
 ``DPAA2_PRINT_RX_PARSER_RESULT`` and ``DPAA2_STRICT_ORDERING_ENABLE``
 overrides the corresponding device
 arguments, including an explicit zero.
-Builds with IEEE1588 support force Tx confirmation on even with ``drv_tx_conf=0``.
 
 ``drv_rx_intr_dpio_mode``
    Select the Rx interrupt portal allocation mode for this DPNI:
