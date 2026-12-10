@@ -34,6 +34,15 @@
 #include <fsl_qbman_debug.h>
 #include <dpaax_devarg.h>
 
+static __rte_atomic dpaa2_eth_eventq_cleanup_t dpaa2_event_cleanup_cb;
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_eventq_cleanup_register)
+void
+dpaa2_eth_eventq_cleanup_register(dpaa2_eth_eventq_cleanup_t cb)
+{
+	rte_atomic_store_explicit(&dpaa2_event_cleanup_cb, cb, rte_memory_order_release);
+}
+
 static void
 dpaa2_dev_args_set_strict_order(void *vdev, const char *key, int val)
 {
@@ -1789,12 +1798,26 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 	struct fsl_mc_io *dpni = dev->process_private;
 	int i, ret;
 	struct rte_eth_link link;
+	dpaa2_eth_eventq_cleanup_t cleanup;
 
 	PMD_INIT_FUNC_TRACE();
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
 
+	if (priv->evq_attach_num) {
+		cleanup = rte_atomic_load_explicit(&dpaa2_event_cleanup_cb,
+			rte_memory_order_acquire);
+		if (!cleanup) {
+			DPAA2_PMD_ERR("No local event cleanup callback for %s", dev->data->name);
+			return -EBUSY;
+		}
+		ret = cleanup(dev);
+		if (ret) {
+			DPAA2_PMD_ERR("Failed(%d) to cleanup; retaining queue resources", ret);
+			return ret;
+		}
+	}
 	if (priv->evq_attach_num) {
 		DPAA2_PMD_ERR("Detach %u Rx event queues before closing %s",
 			priv->evq_attach_num, dev->data->name);
@@ -1835,10 +1858,8 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 	}
 	/* Close the device at underlying layer*/
 	ret = dpni_close(dpni, CMD_PRI_LOW, priv->token);
-	if (ret) {
-		DPAA2_PMD_ERR("Failure closing dpni device with err code %d",
-			ret);
-	}
+	if (ret)
+		DPAA2_PMD_ERR("Failed(%d) to close dpni.%d", ret, priv->hw_id);
 
 	/* Free the allocated memory for ethernet private data and dpni*/
 	priv->hw = NULL;

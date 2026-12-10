@@ -16,6 +16,7 @@
 #include <rte_bitops.h>
 #include <rte_byteorder.h>
 #include <rte_common.h>
+#include <rte_cycles.h>
 #include <rte_debug.h>
 #include <dev_driver.h>
 #include <rte_eal.h>
@@ -26,6 +27,7 @@
 #include <rte_malloc.h>
 #include <rte_memcpy.h>
 #include <rte_memory.h>
+#include <rte_pause.h>
 #include <rte_pci.h>
 #include <bus_vdev_driver.h>
 #include <ethdev_driver.h>
@@ -54,9 +56,18 @@
  */
 
 #define DPAA2_EV_TX_RETRY_COUNT 10000
+#define DPAA2_EVENT_DRAIN_GRACE_MS 200ULL
 
 /* Retain failed-probe resources independently of the vdev lifetime. */
 static struct dpaa2_eventdev *dpaa2_pending_cleanup;
+
+static int dpaa2_eventdev_remove_eth_bindings(const struct rte_eventdev *dev);
+
+static bool
+dpaa2_eventdev_is_multiprocess(const struct dpaa2_eventdev *priv)
+{
+	return rte_atomic_load_explicit(&priv->multiprocess, rte_memory_order_acquire);
+}
 
 static __rte_always_inline bool
 dpaa2_eventdev_port_owned(const struct dpaa2_event_port *ev_port,
@@ -395,6 +406,10 @@ dpaa2_eventdev_process_cleanup(const struct rte_eventdev_data *data, int port_id
 	uint32_t slot = 0;
 	int ret;
 
+	if (priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Cannot release local portals after an incomplete drain");
+		return -EBUSY;
+	}
 	while ((ev_port = dpaa2_eventdev_port_next(priv, &slot, true, false))) {
 		if (port_id >= 0 && ev_port->port_id != port_id)
 			continue;
@@ -474,6 +489,11 @@ dpaa2_eventdev_port_unlink(struct rte_eventdev *dev, void *port,
 	int i, ret;
 
 	RTE_SET_USED(dev);
+	if (ev_port->priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Cannot unlink a port after an incomplete drain");
+		rte_errno = EBUSY;
+		return 0;
+	}
 	rte_spinlock_lock(&ev_port->port_lock);
 	runtime = dpaa2_eventdev_port_runtime(ev_port, false);
 	for (i = 0; i < nb_unlinks; i++) {
@@ -507,6 +527,11 @@ dpaa2_eventdev_port_cleanup(struct dpaa2_event_port *ev_port)
 	int ret;
 
 	ev_port->cleanup_pending = true;
+	if (ev_port->priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Retaining event port%u after an incomplete drain",
+			ev_port->port_id);
+		return -EBUSY;
+	}
 	runtime = dpaa2_eventdev_port_runtime(ev_port, false);
 	if (runtime)
 		dpaa2_eventdev_runtime_push_set(runtime, false);
@@ -876,6 +901,226 @@ flush:
 	return num_pkts;
 }
 
+static int
+dpaa2_eventdev_drain_check_event(const struct dpaa2_event_ctx *ctx,
+	const struct qbman_result *dq)
+{
+	const struct rte_event *event;
+	struct rte_mbuf *mbuf;
+
+	if (!ctx)
+		return 0;
+	if (ctx->cb == dpaa2_eventdev_process_parallel ||
+		ctx->cb == dpaa2_eventdev_process_atomic) {
+		event = (const void *)DPAA2_GET_FD_ADDR(qbman_result_DQ_fd(dq));
+		mbuf = dpaa2_eventdev_mbuf(event);
+		if (!mbuf || !(*dpaa2_seqn(mbuf) & DPAA2_ENQUEUE_FLAG_ORP))
+			return 0;
+	} else if (ctx->ev.sched_type != RTE_SCHED_TYPE_ORDERED) {
+		return 0;
+	}
+	DPAA2_EVENTDEV_ERR("Ordered/ORP payload is outside drain scope; retaining its DQRR");
+	return -EOPNOTSUPP;
+}
+
+static int
+dpaa2_eventdev_flush_dq(const struct rte_eventdev *dev, struct dpaa2_dpio_dev *dpio,
+	const struct qbman_result *dq)
+{
+	const struct dpaa2_event_ctx *ctx;
+	struct rte_event event = {0};
+	int ret;
+
+	if (!(qbman_result_DQ_flags(dq) & QBMAN_DQ_STAT_VALIDFRAME)) {
+		qbman_swp_dqrr_consume(dpio->sw_portal, dq);
+		qbman_swp_dqrr_consume(dpio->sw_portal, NULL);
+		return 0;
+	}
+	ctx = (const void *)qbman_result_DQ_fqd_ctx(dq);
+	ret = dpaa2_eventdev_drain_check_event(ctx, dq);
+	if (ret)
+		return ret;
+	ret = dpaa2_eventdev_process_dq(dpio, dq, &event);
+	if (ret)
+		return ret;
+	dpaa2_dq_atomic_release(dpio);
+	qbman_swp_dqrr_consume(dpio->sw_portal, NULL);
+	if (dev->dev_ops->dev_stop_flush)
+		dev->dev_ops->dev_stop_flush(dev->data->dev_id, event,
+			dev->data->dev_stop_flush_arg);
+	return 1;
+}
+
+static bool
+dpaa2_eventdev_drain_expired(uint64_t start, uint64_t timeout)
+{
+	return rte_get_timer_cycles() - start >= timeout;
+}
+
+static int
+dpaa2_eventdev_drain_grace(const struct rte_eventdev *dev)
+{
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_event_port *runtime, *drain_port = NULL;
+	struct dpaa2_dpio_dev *dpio = NULL;
+	struct qbman_pull_desc pull;
+	const struct qbman_result *dq;
+	uint64_t start = rte_get_timer_cycles();
+	uint64_t timeout = rte_get_timer_hz() * DPAA2_EVENT_DRAIN_GRACE_MS / 1000ULL;
+	uint32_t slot, queue;
+	bool progress, complete;
+	int ret = 0, flushed;
+
+	priv->drain_pending = true;
+	slot = 0;
+	while ((runtime = dpaa2_eventdev_port_next(priv, &slot, true, false))) {
+		if (!runtime->dpio_dev)
+			continue;
+		dpio = runtime->dpio_dev;
+		drain_port = runtime;
+		dpaa2_eventdev_runtime_push_set(runtime, false);
+		dpaa2_dq_atomic_release(dpio);
+		qbman_swp_dqrr_consume(dpio->sw_portal, NULL);
+	}
+	if (!dpio) {
+		priv->drain_dpio = rte_dpaa2_alloc_dpio_device();
+		dpio = priv->drain_dpio;
+		if (!dpio) {
+			DPAA2_EVENTDEV_ERR("No local DPIO available for event drain");
+			ret = -ENODEV;
+			goto out;
+		}
+	}
+	do {
+		if (dpaa2_eventdev_drain_expired(start, timeout))
+			goto timed_out;
+		progress = false;
+		slot = 0;
+		while ((runtime = dpaa2_eventdev_port_next(priv, &slot, true, false))) {
+			if (!runtime->dpio_dev)
+				continue;
+			while (true) {
+				if (dpaa2_eventdev_drain_expired(start, timeout))
+					goto timed_out;
+				dq = runtime->pending_dq;
+				runtime->pending_dq = NULL;
+				if (!dq)
+					dq = qbman_swp_dqrr_next(runtime->dpio_dev->sw_portal);
+				if (!dq)
+					break;
+				flushed = dpaa2_eventdev_flush_dq(dev, runtime->dpio_dev, dq);
+				if (flushed < 0) {
+					if (flushed == -EOPNOTSUPP)
+						runtime->pending_dq = dq;
+					ret = flushed;
+					goto out;
+				}
+				progress |= flushed != 0;
+			}
+		}
+		for (queue = 0; queue < priv->max_event_queues; queue++) {
+			if (!priv->evq_info[queue].valid)
+				continue;
+			qbman_pull_desc_clear(&pull);
+			qbman_pull_desc_set_channel(&pull, priv->evq_info[queue].dpcon->qbman_ch_id,
+				qbman_pull_type_active);
+			qbman_pull_desc_set_numframes(&pull, 1);
+			do {
+				if (dpaa2_eventdev_drain_expired(start, timeout))
+					goto timed_out;
+				ret = qbman_swp_pull(dpio->sw_portal, &pull);
+				if (ret == -EBUSY)
+					rte_pause();
+			} while (ret == -EBUSY);
+			if (ret) {
+				DPAA2_EVENTDEV_ERR("Event queue%u drain pull failed: %d",
+					queue, ret);
+				goto out;
+			}
+			do {
+				if (dpaa2_eventdev_drain_expired(start, timeout))
+					goto timed_out;
+				dq = qbman_swp_dqrr_next(dpio->sw_portal);
+				if (!dq) {
+					rte_pause();
+					continue;
+				}
+				complete = qbman_result_DQ_is_pull(dq) &&
+					qbman_result_DQ_is_pull_complete(dq);
+				flushed = dpaa2_eventdev_flush_dq(dev, dpio, dq);
+				if (flushed < 0) {
+					if (flushed == -EOPNOTSUPP && drain_port)
+						drain_port->pending_dq = dq;
+					ret = flushed;
+					goto out;
+				}
+				progress |= !!flushed;
+				if (complete)
+					break;
+			} while (true);
+		}
+	} while (progress);
+	goto out;
+timed_out:
+	ret = -ETIMEDOUT;
+out:
+	priv->needs_drain = !!ret;
+	priv->drain_pending = !!ret;
+	if (!ret && priv->drain_dpio) {
+		rte_dpaa2_free_dpio_device(priv->drain_dpio);
+		priv->drain_dpio = NULL;
+	}
+	return ret;
+}
+
+static int
+dpaa2_eventdev_stop_eth_rx_ports(const struct rte_eventdev *dev)
+{
+	const struct dpaa2_eventdev *priv = dev->data->dev_private;
+	uint16_t port;
+	int ret;
+
+	for (port = 0; port < RTE_DIM(priv->eth_rx_bindings); port++) {
+		if (!priv->eth_rx_bindings[port])
+			continue;
+		ret = rte_eth_dev_stop(port);
+		if (ret) {
+			DPAA2_EVENTDEV_ERR("Ethernet port%u stop failed before drain: %d",
+				port, ret);
+			return ret;
+		}
+	}
+	return 0;
+}
+
+static int
+dpaa2_eventdev_quiesce(const struct rte_eventdev *dev)
+{
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	int ret;
+
+	if (priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Cannot retry an incomplete event drain");
+		return -EBUSY;
+	}
+	if (priv->quiesced && !priv->needs_drain)
+		return 0;
+	priv->quiesced = true;
+	dpaa2_eventdev_local_push_set(dev->data, false);
+	if (dpaa2_eventdev_is_multiprocess(priv)) {
+		priv->needs_drain = false;
+		return 0;
+	}
+	ret = dpaa2_eventdev_stop_eth_rx_ports(dev);
+	if (!ret)
+		ret = dpaa2_eventdev_drain_grace(dev);
+	if (ret) {
+		priv->drain_pending = true;
+		DPAA2_EVENTDEV_ERR("Event quiesce incomplete; retaining resources: %d", ret);
+	}
+	return ret;
+}
+
 static void
 dpaa2_eventdev_info_get(struct rte_eventdev *dev,
 	struct rte_event_dev_info *dev_info)
@@ -948,6 +1193,12 @@ dpaa2_eventdev_check_bindings(const struct dpaa2_eventdev *priv)
 			return -EBUSY;
 		}
 	}
+	for (i = 0; i < RTE_DIM(priv->eth_rx_bindings); i++) {
+		if (priv->eth_rx_bindings[i]) {
+			DPAA2_EVENTDEV_ERR("Detach Rx bindings from Ethernet port%u first", i);
+			return -EBUSY;
+		}
+	}
 	return 0;
 }
 
@@ -960,6 +1211,10 @@ dpaa2_eventdev_configure(const struct rte_eventdev *dev)
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
+	if (priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Cannot reconfigure after an incomplete drain");
+		return -EBUSY;
+	}
 	ret = dpaa2_eventdev_check_bindings(priv);
 	if (ret)
 		return ret;
@@ -1000,6 +1255,10 @@ dpaa2_eventdev_start(struct rte_eventdev *dev)
 	uint32_t i;
 	int ret;
 
+	if (priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Cannot restart after an incomplete drain");
+		return -EBUSY;
+	}
 	ret = dpaa2_eventdev_retry_cleanup(dev);
 	if (ret)
 		return ret;
@@ -1017,16 +1276,14 @@ dpaa2_eventdev_start(struct rte_eventdev *dev)
 	}
 	dpaa2_eventdev_local_push_set(dev->data, false);
 	priv->quiesced = false;
+	priv->needs_drain = true;
 	return 0;
 }
 
 static void
 dpaa2_eventdev_stop(struct rte_eventdev *dev)
 {
-	struct dpaa2_eventdev *priv = dev->data->dev_private;
-
-	priv->quiesced = true;
-	dpaa2_eventdev_local_push_set(dev->data, false);
+	dpaa2_eventdev_quiesce(dev);
 }
 
 static int
@@ -1037,6 +1294,10 @@ dpaa2_eventdev_release_resources(struct dpaa2_eventdev *priv)
 	uint16_t i;
 	uint8_t port_id;
 
+	if (priv->drain_pending || priv->drain_dpio) {
+		DPAA2_EVENTDEV_ERR("Retaining event resources after an incomplete drain");
+		return -EBUSY;
+	}
 	ret = dpaa2_eventdev_check_bindings(priv);
 	if (ret)
 		return ret;
@@ -1086,10 +1347,18 @@ dpaa2_eventdev_close(struct rte_eventdev *dev)
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return dpaa2_eventdev_process_cleanup(dev->data, -1);
-	if (!priv->quiesced) {
-		DPAA2_EVENTDEV_ERR("Stop event device before closing it");
+	if (priv->drain_pending || !priv->quiesced) {
+		DPAA2_EVENTDEV_ERR("Complete event quiesce before closing it");
 		return -EBUSY;
 	}
+	if (priv->needs_drain) {
+		ret = dpaa2_eventdev_quiesce(dev);
+		if (ret)
+			return ret;
+	}
+	ret = dpaa2_eventdev_remove_eth_bindings(dev);
+	if (ret)
+		return ret;
 	ret = dpaa2_eventdev_check_bindings(priv);
 	if (ret)
 		return ret;
@@ -1143,7 +1412,7 @@ dpaa2_eventdev_queue_setup(struct rte_eventdev *dev, uint8_t queue_id,
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	if (evq_info->native_bindings) {
+	if (priv->drain_pending || evq_info->native_bindings) {
 		DPAA2_EVENTDEV_ERR("Detach native bindings before reconfiguring event queue%u",
 			queue_id);
 		return -EBUSY;
@@ -1175,6 +1444,10 @@ dpaa2_eventdev_queue_release(struct rte_eventdev *dev, uint8_t queue_id)
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
+	if (priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Retaining event queue%u after an incomplete drain", queue_id);
+		return;
+	}
 	if (priv->evq_info[queue_id].native_bindings)
 		DPAA2_EVENTDEV_ERR("Detach native bindings before releasing event queue%u",
 			queue_id);
@@ -1211,6 +1484,10 @@ dpaa2_eventdev_port_setup(struct rte_eventdev *dev, uint8_t port_id,
 	bool allocated = false;
 	int ret, cleanup_ret;
 
+	if (priv->drain_pending) {
+		DPAA2_EVENTDEV_ERR("Cannot set up a port after an incomplete drain");
+		return -EBUSY;
+	}
 	rte_spinlock_lock(&priv->ports_lock);
 	ev_port = dpaa2_eventdev_config_locked(priv, port_id);
 	rte_spinlock_unlock(&priv->ports_lock);
@@ -1274,8 +1551,8 @@ dpaa2_eventdev_port_link(struct rte_eventdev *dev, void *port,
 
 	RTE_SET_USED(priorities);
 
-	if (ev_port->cleanup_pending) {
-		DPAA2_EVENTDEV_ERR("Cannot link a port with pending cleanup");
+	if (priv->drain_pending || ev_port->cleanup_pending) {
+		DPAA2_EVENTDEV_ERR("Cannot link a port with pending drain or cleanup");
 		rte_errno = EBUSY;
 		return 0;
 	}
@@ -1361,7 +1638,7 @@ dpaa2_eventdev_binding_queue(const struct rte_eventdev *dev,
 	struct dpaa2_eventdev *priv = dev->data->dev_private;
 	uint8_t queue;
 
-	if (priv->quiesced && dev->data->dev_started) {
+	if (priv->drain_pending || (priv->quiesced && dev->data->dev_started)) {
 		DPAA2_EVENTDEV_ERR("Complete the public stop before adding native bindings");
 		return -EBUSY;
 	}
@@ -1380,13 +1657,13 @@ dpaa2_eventdev_binding_queue(const struct rte_eventdev *dev,
 }
 
 static int
-dpaa2_eventdev_binding_del_allowed(const struct rte_eventdev *dev)
+dpaa2_eventdev_binding_del_allowed(const struct rte_eventdev *dev, bool prepared)
 {
 	struct dpaa2_eventdev *priv = dev->data->dev_private;
 
-	if (dev->data->dev_started || !priv->quiesced) {
-		DPAA2_EVENTDEV_ERR("Not allowed deleting bindings(start=%d, quiesced=%d)",
-			dev->data->dev_started, priv->quiesced);
+	if (priv->drain_pending || !priv->quiesced ||
+		(!prepared && dev->data->dev_started)) {
+		DPAA2_EVENTDEV_ERR("Complete event stop before deleting bindings");
 		return -EBUSY;
 	}
 	return 0;
@@ -1406,7 +1683,22 @@ dpaa2_eventdev_binding_removed(struct dpaa2_eventdev *priv,
 		return -ESTALE;
 	}
 	priv->evq_info[queue].native_bindings--;
+	if (priv->quiesced && !priv->drain_pending) {
+		for (queue = 0; queue < RTE_DIM(priv->evq_info); queue++)
+			if (priv->evq_info[queue].native_bindings)
+				return 0;
+		priv->needs_drain = false;
+	}
 	return 0;
+}
+
+static void
+dpaa2_eventdev_binding_added(const struct rte_eventdev *dev, struct dpaa2_eventq *evq)
+{
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+
+	evq->native_bindings++;
+	priv->needs_drain = true;
 }
 
 static int
@@ -1414,13 +1706,15 @@ dpaa2_eventdev_eth_queue_add(const struct rte_eventdev *dev,
 	const struct rte_eth_dev *eth_dev, int32_t rx_queue_id,
 	const struct rte_event_eth_rx_adapter_queue_conf *queue_conf)
 {
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
 	struct dpaa2_eventq *evq;
 	int32_t first, last, i;
 	int ret;
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	if (!queue_conf || !eth_dev || !eth_dev->data || rx_queue_id < -1 ||
+	if (!queue_conf || !eth_dev || !eth_dev->data ||
+		eth_dev->data->port_id >= RTE_DIM(priv->eth_rx_bindings) || rx_queue_id < -1 ||
 		rx_queue_id >= eth_dev->data->nb_rx_queues) {
 		DPAA2_EVENTDEV_ERR("Invalid native Rx binding request %d", rx_queue_id);
 		return -EINVAL;
@@ -1440,14 +1734,15 @@ dpaa2_eventdev_eth_queue_add(const struct rte_eventdev *dev,
 			DPAA2_EVENTDEV_ERR("Failed(%d) to attach Rx queue %d", ret, i);
 			return ret;
 		}
-		evq->native_bindings++;
+		dpaa2_eventdev_binding_added(dev, evq);
+		priv->eth_rx_bindings[eth_dev->data->port_id]++;
 	}
 	return 0;
 }
 
 static int
-dpaa2_eventdev_eth_queue_del(const struct rte_eventdev *dev,
-	const struct rte_eth_dev *eth_dev, int32_t rx_queue_id)
+dpaa2_eventdev_eth_queue_del_internal(const struct rte_eventdev *dev,
+	const struct rte_eth_dev *eth_dev, int32_t rx_queue_id, bool prepared)
 {
 	struct dpaa2_eventdev *priv = dev->data->dev_private;
 	struct dpaa2_event_ctx *ctx;
@@ -1456,10 +1751,11 @@ dpaa2_eventdev_eth_queue_del(const struct rte_eventdev *dev,
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	ret = dpaa2_eventdev_binding_del_allowed(dev);
+	ret = dpaa2_eventdev_binding_del_allowed(dev, prepared);
 	if (ret)
 		return ret;
-	if (!eth_dev || !eth_dev->data || rx_queue_id < -1 ||
+	if (!eth_dev || !eth_dev->data ||
+		eth_dev->data->port_id >= RTE_DIM(priv->eth_rx_bindings) || rx_queue_id < -1 ||
 		rx_queue_id >= eth_dev->data->nb_rx_queues) {
 		DPAA2_EVENTDEV_ERR("Invalid native Rx deletion request %d", rx_queue_id);
 		return -EINVAL;
@@ -1476,11 +1772,141 @@ dpaa2_eventdev_eth_queue_del(const struct rte_eventdev *dev,
 			DPAA2_EVENTDEV_ERR("Rx queue %d detach failed: %d", i, ret);
 			return ret;
 		}
+		if (ctx && !priv->eth_rx_bindings[eth_dev->data->port_id]) {
+			DPAA2_EVENTDEV_ERR("Detached Rx binding has stale Ethernet port accounting");
+			return -ESTALE;
+		}
 		ret = dpaa2_eventdev_binding_removed(priv, ctx);
+		if (ret)
+			return ret;
+		if (ctx)
+			priv->eth_rx_bindings[eth_dev->data->port_id]--;
+	}
+	if (rx_queue_id < 0 && priv->eth_rx_bindings[eth_dev->data->port_id]) {
+		DPAA2_EVENTDEV_ERR("Ethernet port%u has stale Rx binding accounting after bulk detach",
+			eth_dev->data->port_id);
+		return -ESTALE;
+	}
+	return 0;
+}
+
+static int
+dpaa2_eventdev_eth_queue_del(const struct rte_eventdev *dev,
+	const struct rte_eth_dev *eth_dev, int32_t rx_queue_id)
+{
+	return dpaa2_eventdev_eth_queue_del_internal(dev, eth_dev, rx_queue_id, false);
+}
+
+static int
+dpaa2_eventdev_remove_eth_bindings(const struct rte_eventdev *dev)
+{
+	const struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_dev_priv *eth_priv;
+	struct rte_eth_dev *eth_dev;
+	char name[RTE_ETH_NAME_MAX_LEN];
+	uint16_t port;
+	int ret;
+
+	for (port = 0; port < RTE_DIM(priv->eth_rx_bindings); port++) {
+		if (!priv->eth_rx_bindings[port])
+			continue;
+		ret = rte_eth_dev_get_name_by_port(port, name, sizeof(name));
+		if (ret) {
+			DPAA2_EVENTDEV_ERR("Ethernet port%u lookup failed before Rx detach: %d",
+				port, ret);
+			return ret;
+		}
+		eth_dev = rte_eth_dev_allocated(name);
+		if (!eth_dev || !eth_dev->data || eth_dev->data->port_id != port) {
+			DPAA2_EVENTDEV_ERR("Ethernet port%u has no matching local device",
+				port);
+			return -ESTALE;
+		}
+		eth_priv = eth_dev->data->dev_private;
+		if (!eth_priv || eth_priv->nb_rx_queues > MAX_RX_QUEUES) {
+			DPAA2_EVENTDEV_ERR("Ethernet port%u has stale binding state", port);
+			return -ESTALE;
+		}
+		ret = dpaa2_eventdev_eth_queue_del_internal(dev, eth_dev, -1, false);
 		if (ret)
 			return ret;
 	}
 	return 0;
+}
+
+static int
+dpaa2_eventdev_prepare_owner_eth_close(const void *owner,
+	struct rte_eth_dev *eth_dev)
+{
+	const struct rte_eventdev_data *data = owner;
+	struct rte_eventdev *dev;
+	struct dpaa2_eventdev *priv;
+	int ret;
+
+	if (!data) {
+		DPAA2_EVENTDEV_ERR("Ethernet binding has no event owner");
+		return -ESTALE;
+	}
+	dev = rte_event_pmd_get_named_dev(data->name);
+	if (!dev || dev->data != data || !dev->data->dev_private) {
+		DPAA2_EVENTDEV_ERR("No local event device for Ethernet binding owner");
+		return -ESTALE;
+	}
+	priv = dev->data->dev_private;
+	if (dpaa2_eventdev_is_multiprocess(priv) && dev->data->dev_started) {
+		DPAA2_EVENTDEV_ERR("Stop the multiprocess owner before Ethernet close");
+		ret = -EBUSY;
+		goto retain;
+	}
+	ret = dpaa2_eventdev_quiesce(dev);
+	if (ret)
+		goto retain;
+	ret = dpaa2_eventdev_eth_queue_del_internal(dev, eth_dev, -1, true);
+	if (!ret)
+		return 0;
+retain:
+	priv->quiesced = true;
+	priv->drain_pending = true;
+	dpaa2_eventdev_local_push_set(dev->data, false);
+	DPAA2_EVENTDEV_ERR("Ethernet port%u owner cleanup failed: %d; retaining resources",
+		eth_dev->data->port_id, ret);
+	return ret;
+}
+
+static int
+dpaa2_eventdev_prepare_eth_close(struct rte_eth_dev *eth_dev)
+{
+	struct dpaa2_dev_priv *eth_priv;
+	const struct dpaa2_queue *rxq;
+	const void *owners[MAX_RX_QUEUES], *owner;
+	uint16_t i, j, count = 0;
+	int ret, first_error = 0;
+
+	if (!eth_dev || !eth_dev->data || !eth_dev->data->dev_private) {
+		DPAA2_EVENTDEV_ERR("Ethernet close has no native queue state");
+		return -EINVAL;
+	}
+	eth_priv = eth_dev->data->dev_private;
+	if (eth_priv->nb_rx_queues > MAX_RX_QUEUES) {
+		DPAA2_EVENTDEV_ERR("Ethernet close has invalid native queue count");
+		return -EINVAL;
+	}
+	for (i = 0; i < eth_priv->nb_rx_queues; i++) {
+		rxq = eth_priv->rx_vq[i];
+		if (!rxq || !rxq->event_ctx.attached || !rxq->event_ctx.event_owner)
+			continue;
+		owner = rxq->event_ctx.event_owner;
+		for (j = 0; j < count; j++)
+			if (owners[j] == owner)
+				break;
+		if (j != count)
+			continue;
+		owners[count++] = owner;
+		ret = dpaa2_eventdev_prepare_owner_eth_close(owner, eth_dev);
+		if (ret && !first_error)
+			first_error = ret;
+	}
+	return first_error;
 }
 
 static int
@@ -1556,7 +1982,7 @@ dpaa2_eventdev_crypto_queue_add(const struct rte_eventdev *dev,
 			DPAA2_EVENTDEV_ERR("Failed(%d) to attach QP.%d", ret, i);
 			return ret;
 		}
-		evq->native_bindings++;
+		dpaa2_eventdev_binding_added(dev, evq);
 	}
 	return 0;
 }
@@ -1572,7 +1998,7 @@ dpaa2_eventdev_crypto_queue_del(const struct rte_eventdev *dev,
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	ret = dpaa2_eventdev_binding_del_allowed(dev);
+	ret = dpaa2_eventdev_binding_del_allowed(dev, false);
 	if (ret)
 		return ret;
 	if (!cryptodev || !cryptodev->data || rx_queue_id < -1 ||
@@ -1794,6 +2220,7 @@ dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 			goto release;
 		}
 	}
+	dpaa2_eth_eventq_cleanup_register(dpaa2_eventdev_prepare_eth_close);
 	eventdev->dev_ops       = &dpaa2_eventdev_ops;
 	eventdev->enqueue_burst = dpaa2_eventdev_enqueue_burst;
 	eventdev->enqueue_new_burst = dpaa2_eventdev_enqueue_burst;

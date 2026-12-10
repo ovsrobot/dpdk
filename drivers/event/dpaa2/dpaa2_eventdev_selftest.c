@@ -175,6 +175,12 @@ test_native_binding_guards(void)
 	RTE_TEST_ASSERT_EQUAL(saved_count, 0, "Binding fixture already has native queues");
 	RTE_TEST_ASSERT_SUCCESS(dev->dev_ops->eth_rx_adapter_queue_add(dev, &eth_dev,
 		-1, &rx_conf), "Empty bulk Rx binding failed");
+	RTE_TEST_ASSERT_EQUAL(priv->eth_rx_bindings[0], 0,
+		"Empty bulk Rx binding changed port accounting");
+	eth_data.port_id = RTE_MAX_ETHPORTS;
+	ret = dev->dev_ops->eth_rx_adapter_queue_add(dev, &eth_dev, -1, &rx_conf);
+	eth_data.port_id = 0;
+	RTE_TEST_ASSERT_EQUAL(ret, -EINVAL, "Rx binding accepted an invalid Ethernet port");
 	RTE_TEST_ASSERT_SUCCESS(dev->dev_ops->crypto_adapter_queue_pair_add(dev,
 		&crypto_dev, -1, &crypto_conf), "Empty bulk crypto binding failed");
 	RTE_TEST_ASSERT_EQUAL(dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1),
@@ -202,6 +208,10 @@ test_native_binding_guards(void)
 	RTE_TEST_ASSERT_EQUAL(queue_ret, -EBUSY, "Queue setup bypassed native bindings");
 	ret = dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1);
 	RTE_TEST_ASSERT_SUCCESS(ret, "Stopped device rejected empty Rx deletion");
+	ret = dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Repeated empty Rx deletion failed");
+	RTE_TEST_ASSERT_EQUAL(priv->eth_rx_bindings[0], 0,
+		"Empty Rx deletion changed port accounting");
 	ret = dev->dev_ops->crypto_adapter_queue_pair_del(dev, &crypto_dev, -1);
 	RTE_TEST_ASSERT_SUCCESS(ret, "Stopped device rejected empty crypto deletion");
 	return 0;
@@ -232,6 +242,7 @@ test_native_binding_owners(void)
 	struct dpaa2_event_ctx *detached;
 	uint64_t foreign_owner = 0;
 	uint32_t saved_count, remaining;
+	uint16_t saved_eth_count, eth_remaining;
 	int ret;
 
 	eth_priv.rx_vq[0] = &rxq;
@@ -250,6 +261,15 @@ test_native_binding_owners(void)
 	RTE_TEST_ASSERT_EQUAL(eth_priv.evq_attach_num, 1, "Foreign Rx count changed");
 	RTE_TEST_ASSERT_EQUAL(priv->evq_info[0].native_bindings, 0,
 		"Foreign deletion changed event queue accounting");
+	RTE_TEST_ASSERT_EQUAL(priv->eth_rx_bindings[0], 0,
+		"Foreign deletion changed Ethernet port accounting");
+	saved_eth_count = priv->eth_rx_bindings[0];
+	priv->eth_rx_bindings[0] = 1;
+	ret = dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1);
+	eth_remaining = priv->eth_rx_bindings[0];
+	priv->eth_rx_bindings[0] = saved_eth_count;
+	RTE_TEST_ASSERT_EQUAL(ret, -ESTALE, "Bulk Rx deletion ignored stale port accounting");
+	RTE_TEST_ASSERT_EQUAL(eth_remaining, 1, "Stale Rx deletion lost its port accounting");
 	RTE_TEST_ASSERT_EQUAL(dpaa2_eth_eventq_attach(&eth_dev, 0, priv->evq_info[0].dpcon,
 		&rx_conf, dev->data), -EBUSY, "Duplicate Rx destination was accepted");
 	RTE_TEST_ASSERT_EQUAL(dpaa2_sec_eventq_attach(&crypto_dev, 0,
@@ -268,6 +288,19 @@ test_native_binding_owners(void)
 	RTE_TEST_ASSERT(rxq.event_ctx.attached && rxq.event_ctx.event_owner == dev->data,
 		"Failed Rx detach lost ownership");
 	RTE_TEST_ASSERT_EQUAL(eth_priv.evq_attach_num, 1, "Failed detach changed Rx count");
+
+	saved_count = priv->evq_info[0].native_bindings;
+	saved_eth_count = priv->eth_rx_bindings[0];
+	priv->evq_info[0].native_bindings = 1;
+	priv->eth_rx_bindings[0] = 1;
+	ret = dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, 0);
+	remaining = priv->evq_info[0].native_bindings;
+	eth_remaining = priv->eth_rx_bindings[0];
+	priv->evq_info[0].native_bindings = saved_count;
+	priv->eth_rx_bindings[0] = saved_eth_count;
+	RTE_TEST_ASSERT_EQUAL(ret, -ESTALE, "Rx deletion accepted a missing MC portal");
+	RTE_TEST_ASSERT_EQUAL(remaining, 1, "Failed Rx deletion changed queue accounting");
+	RTE_TEST_ASSERT_EQUAL(eth_remaining, 1, "Failed Rx deletion changed port accounting");
 
 	qp.rx_vq.event_ctx.event_owner = dev->data;
 	saved_count = priv->evq_info[0].native_bindings;
@@ -1442,9 +1475,10 @@ dpaa2_test_stop_flush_cb(uint8_t dev_id, struct rte_event event, void *arg)
 }
 
 static int
-test_stop_restart_preserves_events(void)
+test_multiprocess_stop_compat(void)
 {
 	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
 	struct dpaa2_event_port *ev_port = dev->data->ports[0];
 	struct dpaa2_dpio_dev *dpio = ev_port->dpio_dev;
 	struct rte_event event = {
@@ -1457,6 +1491,7 @@ test_stop_restart_preserves_events(void)
 	uint64_t deadline;
 	unsigned int count = 0;
 	uint16_t got = 0;
+	bool saved_multiprocess;
 	int ret, cleanup_ret;
 
 	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1),
@@ -1471,6 +1506,8 @@ test_stop_restart_preserves_events(void)
 		RTE_TEST_ASSERT_SUCCESS(cleanup_ret, "Failed to unregister stop callback");
 		RTE_TEST_ASSERT_EQUAL(ret, 1, "Failed to inject restart event");
 	}
+	saved_multiprocess = rte_atomic_exchange_explicit(&priv->multiprocess, true,
+		rte_memory_order_acq_rel);
 	rte_event_dev_stop(evdev);
 	ret = rte_event_dev_start(evdev);
 	if (!ret) {
@@ -1478,6 +1515,8 @@ test_stop_restart_preserves_events(void)
 		while (!got && rte_get_timer_cycles() < deadline)
 			got = rte_event_dequeue_burst(evdev, 0, &received, 1, 0);
 	}
+	rte_atomic_store_explicit(&priv->multiprocess, saved_multiprocess,
+		rte_memory_order_release);
 	cleanup_ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
 	RTE_TEST_ASSERT_SUCCESS(cleanup_ret, "Failed to unregister stop callback");
 	RTE_TEST_ASSERT_SUCCESS(ret, "Event device restart failed");
@@ -1485,6 +1524,190 @@ test_stop_restart_preserves_events(void)
 	RTE_TEST_ASSERT_EQUAL(got, 1, "Stop/restart lost the queued event");
 	RTE_TEST_ASSERT_EQUAL(received.u64, event.u64, "Restart payload changed");
 	RTE_TEST_ASSERT_EQUAL(ev_port->dpio_dev, dpio, "Stop/restart changed the DPIO");
+	return 0;
+}
+
+static void
+dpaa2_test_stop_mbuf_cb(uint8_t dev_id, struct rte_event event, void *arg)
+{
+	unsigned int *count = arg;
+
+	RTE_SET_USED(dev_id);
+	rte_pktmbuf_free(event.mbuf);
+	(*count)++;
+}
+
+static int
+test_dev_stop_flush(void)
+{
+	unsigned int count = 0;
+	int ret;
+
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1), "Failed to link flush consumer");
+	ret = generate_random_events(MAX_EVENTS);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to inject flush events");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_stop_flush_callback_register(evdev,
+		dpaa2_test_stop_mbuf_cb, &count), "Failed to register flush callback");
+	rte_event_dev_stop(evdev);
+	ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to unregister flush callback");
+	RTE_TEST_ASSERT_EQUAL(count, MAX_EVENTS, "Stop flush lost queued events");
+	RTE_TEST_ASSERT_EQUAL(rte_mempool_in_use_count(eventdev_test_mempool), 0,
+		"Stop left mbufs checked out of the test pool");
+	return 0;
+}
+
+static int
+test_dev_stop_unlinked(void)
+{
+	struct rte_event event = {
+		.event_type = RTE_EVENT_TYPE_CPU,
+		.op = RTE_EVENT_OP_NEW,
+		.queue_id = 0,
+	};
+	struct rte_event received;
+	unsigned int count = 0, i;
+	uint64_t deadline;
+	uint16_t got;
+	int ret, links;
+
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(0), "Failed to unlink queues");
+	for (i = 0; i < 32; i++) {
+		event.sched_type = i & 1 ? RTE_SCHED_TYPE_ATOMIC : RTE_SCHED_TYPE_PARALLEL;
+		event.u64 = i;
+		RTE_TEST_ASSERT_EQUAL(rte_event_enqueue_burst(evdev, 0, &event, 1),
+			1, "Unlinked queue injection failed");
+	}
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_stop_flush_callback_register(evdev,
+		dpaa2_test_stop_flush_cb, &count), "Failed to register unlinked flush callback");
+	rte_event_dev_stop(evdev);
+	ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to unregister unlinked callback");
+	RTE_TEST_ASSERT_EQUAL(count, 32, "Stop did not drain an unlinked channel");
+	links = rte_event_port_link(evdev, 0, NULL, NULL, 0);
+	RTE_TEST_ASSERT(links > 0, "Failed to relink after drain");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_start(evdev), "Failed to restart after drain");
+	deadline = rte_get_timer_cycles() + rte_get_timer_hz() / 100;
+	do {
+		got = rte_event_dequeue_burst(evdev, 0, &received, 1, 0);
+		if (got || rte_get_timer_cycles() >= deadline)
+			break;
+	} while (1);
+	RTE_TEST_ASSERT_EQUAL(got, 0, "Restart returned a stale drained event");
+	return 0;
+}
+
+static int
+test_dev_stop_after_quiesce(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct rte_event event = {
+		.event_type = RTE_EVENT_TYPE_CPU,
+		.op = RTE_EVENT_OP_NEW,
+		.sched_type = RTE_SCHED_TYPE_PARALLEL,
+		.queue_id = 0,
+		.u64 = UINT64_C(0x12345678),
+	}, received = {0};
+	unsigned int count = 0, internal_count, public_count;
+	bool core_started, quiesced, stopped, drained;
+	uint16_t accepted, blocked_enq, blocked_deq, got;
+	uint64_t deadline;
+	int ret, enq_errno, deq_errno;
+
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1), "Failed to link quiesce consumer");
+	accepted = rte_event_enqueue_burst(evdev, 0, &event, 1);
+	RTE_TEST_ASSERT_EQUAL(accepted, 1, "Failed to inject before internal quiesce");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_stop_flush_callback_register(evdev,
+		dpaa2_test_stop_flush_cb, &count), "Failed to register quiesce callback");
+	dev->dev_ops->dev_stop(dev);
+	internal_count = count;
+	core_started = dev->data->dev_started;
+	quiesced = priv->quiesced;
+	drained = !priv->drain_pending && !priv->needs_drain;
+	rte_errno = 0;
+	blocked_enq = rte_event_enqueue_burst(evdev, 0, &event, 1);
+	enq_errno = rte_errno;
+	rte_errno = 0;
+	blocked_deq = rte_event_dequeue_burst(evdev, 0, &received, 1, 0);
+	deq_errno = rte_errno;
+	rte_event_dev_stop(evdev);
+	public_count = count;
+	stopped = !dev->data->dev_started;
+	ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to unregister quiesce callback");
+	RTE_TEST_ASSERT(core_started && quiesced && drained, "Internal quiesce state is invalid");
+	RTE_TEST_ASSERT(stopped, "Public stop did not complete the core transition");
+	RTE_TEST_ASSERT_EQUAL(internal_count, 1, "Internal quiesce did not flush");
+	RTE_TEST_ASSERT_EQUAL(public_count, internal_count, "Public stop repeated flush callbacks");
+	RTE_TEST_ASSERT_EQUAL(blocked_enq, 0, "Internally quiesced device accepted an event");
+	RTE_TEST_ASSERT_EQUAL(blocked_deq, 0, "Internally quiesced device dequeued an event");
+	RTE_TEST_ASSERT_EQUAL(enq_errno, EBUSY, "Quiesced enqueue did not report EBUSY");
+	RTE_TEST_ASSERT_EQUAL(deq_errno, EBUSY, "Quiesced dequeue did not report EBUSY");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_start(evdev), "Restart after quiesce failed");
+	RTE_TEST_ASSERT_EQUAL(rte_event_enqueue_burst(evdev, 0, &event, 1),
+		1, "Restarted device did not accept an event");
+	deadline = rte_get_timer_cycles() + rte_get_timer_hz();
+	do {
+		got = rte_event_dequeue_burst(evdev, 0, &received, 1, 0);
+		if (got || rte_get_timer_cycles() >= deadline)
+			break;
+	} while (1);
+	RTE_TEST_ASSERT_EQUAL(got, 1, "Restarted device did not dequeue an event");
+	RTE_TEST_ASSERT_EQUAL(received.u64, event.u64, "Restart payload changed");
+	return 0;
+}
+
+static int
+test_dev_drain_failure_guards(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_event_port *ev_port = dev->data->ports[0];
+	struct dpaa2_dpio_dev *dpio = ev_port->dpio_dev;
+	struct rte_event event = {0};
+	struct rte_event_port_conf port_conf = dev->data->ports_cfg[0];
+	struct rte_eth_dev_data eth_data = {0};
+	struct rte_eth_dev eth_dev = { .data = &eth_data };
+	bool saved_pending = priv->drain_pending;
+	bool saved_needs = priv->needs_drain;
+	bool saved_quiesced = priv->quiesced;
+	uint16_t enqueued, dequeued;
+	int enq_errno, deq_errno, start_ret, configure_ret, close_ret, port_ret, delete_ret;
+	int restore_ret;
+
+	priv->drain_pending = true;
+	priv->needs_drain = true;
+	priv->quiesced = true;
+	rte_errno = 0;
+	enqueued = rte_event_enqueue_burst(evdev, 0, &event, 1);
+	enq_errno = rte_errno;
+	rte_errno = 0;
+	dequeued = rte_event_dequeue_burst(evdev, 0, &event, 1, 0);
+	deq_errno = rte_errno;
+	rte_event_dev_stop(evdev);
+	start_ret = rte_event_dev_start(evdev);
+	configure_ret = dev->dev_ops->dev_configure(dev);
+	close_ret = rte_event_dev_close(evdev);
+	port_ret = rte_event_port_setup(evdev, 0, &port_conf);
+	delete_ret = dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1);
+	priv->drain_pending = saved_pending;
+	priv->needs_drain = saved_needs;
+	priv->quiesced = saved_quiesced;
+	restore_ret = rte_event_dev_start(evdev);
+
+	RTE_TEST_ASSERT_SUCCESS(restore_ret, "Failed to restore the simulated drain fixture");
+	RTE_TEST_ASSERT_EQUAL(enqueued, 0, "Failed drain accepted an event");
+	RTE_TEST_ASSERT_EQUAL(dequeued, 0, "Failed drain dequeued an event");
+	RTE_TEST_ASSERT_EQUAL(enq_errno, EBUSY, "Failed-drain enqueue lost EBUSY");
+	RTE_TEST_ASSERT_EQUAL(deq_errno, EBUSY, "Failed-drain dequeue lost EBUSY");
+	RTE_TEST_ASSERT_EQUAL(start_ret, -EBUSY, "Failed drain allowed restart");
+	RTE_TEST_ASSERT_EQUAL(configure_ret, -EBUSY, "Failed drain allowed configure");
+	RTE_TEST_ASSERT_EQUAL(close_ret, -EBUSY, "Failed drain allowed close");
+	RTE_TEST_ASSERT_EQUAL(port_ret, -EBUSY, "Failed drain allowed port setup");
+	RTE_TEST_ASSERT_EQUAL(delete_ret, -EBUSY, "Failed drain allowed binding deletion");
+	RTE_TEST_ASSERT(dev->data->ports[0] == ev_port && ev_port->dpio_dev == dpio,
+		"Failed drain released the owned DPIO");
 	return 0;
 }
 
@@ -1699,7 +1922,11 @@ test_eventdev_dpaa2(void)
 	DPAA2_TEST_RUN(eventdev_setup_reconfigure, eventdev_teardown,
 			test_reconfigure_unsetup_port);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_unlink_failure_preserves_push);
-	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_stop_restart_preserves_events);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_multiprocess_stop_compat);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_dev_stop_flush);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_dev_stop_unlinked);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_dev_stop_after_quiesce);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_dev_drain_failure_guards);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_atomic_seq_metadata);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,

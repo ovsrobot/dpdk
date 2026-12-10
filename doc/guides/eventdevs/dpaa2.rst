@@ -183,7 +183,7 @@ The event device tracks successful native bindings for each event queue.
 
 Bulk adapter-add failure retains the successfully configured prefix and
 returns the original error, logging the retained queue IDs.
-Quiesce producers and workers, complete application-managed draining,
+Quiesce producers and workers, complete the required event drain,
 and remove that prefix through the adapter before releasing its queues.
 An add error does not imply that no bindings remain.
 
@@ -198,8 +198,8 @@ as described in the Native queue detach section.
 
 Detach native bindings before queue or device reconfiguration and release.
 Bound event queues and devices reject reconfiguration with ``EBUSY``.
-Event, Ethernet and crypto devices also reject close while bindings remain;
-crypto queue-pair release returns ``EBUSY`` until detached.
+Crypto device close and queue-pair release return ``EBUSY`` until detached.
+Event and Ethernet close follow the preparation described below.
 An attached Rx queue retains its private state on release, but the ethdev core
 can still clear the public queue pointer or retire port state after a PMD error.
 Follow the binding-removal order; do not use these errors as a recovery mechanism.
@@ -208,26 +208,44 @@ Serialize adapter configuration with native queue/device control operations.
 Portal lifetime
 ---------------
 
-Stop all producers, including Ethernet and crypto ingress, and quiesce
-workers before stopping the event device.
-Keep producers stopped until event device start succeeds.
-Delete adapter queue bindings before releasing their queues or closing
-the event device.
+Quiesce software/crypto producers, outstanding crypto operations and workers
+before event stop. Keep producers stopped until event start succeeds.
 
-Event device stop disables the calling process's local portal push.
-Pending events may remain across stop/start.
+Without secondary attachments, stop first stops whole Ethernet ports with
+owned Rx bindings, including all their Rx and Tx queues. It then drains local
+DQRRs and all valid event channels, including unlinked queues. The drain has
+one shared 200 ms polling budget after Ethernet stop; callback execution is
+not bounded by that deadline.
+Register a stop-flush callback to reclaim drained payloads and keep payload
+pools valid through stop or Ethernet-close preparation. Keep callback userdata
+valid until the call returns and the callback is unregistered.
 
-Applications must drain events and release held contexts in every process
-before deleting bindings, releasing a port, reconfiguring ports or queues,
-or closing the event device. Include unlinked event queues: link them to
-a consumer and dequeue their events before releasing their resources.
-Keep payload pools valid until all queued events have been reclaimed.
+Restart the event device before explicitly restarting its Ethernet ports;
+event start does not restart them. After quiesce, event close detaches owned
+Rx bindings before releasing portals. Remove crypto bindings explicitly.
 
-Port cleanup removes local channel mappings and returns the DPIO.
-If an undrained local DQRR frame is encountered, cleanup reports ``EBUSY``
-and retains the DPIO rather than discarding the frame.
-Drain event queue channels before cleanup; do not rely on a failed release
-to preserve the core's public port configuration.
+Ethernet close prepares every owning event device before freeing Rx queue
+state, including owners with bindings acquired before first start.
+For primary-only instances, preparation quiesces and drains those owners and
+may stop other Ethernet ports attached to them. It preserves the eventdev
+core's started flag: call ``rte_event_dev_stop()`` before restart or event close.
+Public stop does not repeat completed drains or flush callbacks.
+
+Ordered native events and ORP payload contexts are outside automatic drain
+scope; the event remains unconsumed and its DPIO is retained. Incomplete stop
+or owner preparation retains resources and blocks restart, reconfiguration,
+binding deletion and resource release with ``EBUSY``. It cannot be retried
+or recovered in process. Keep retained payload pools valid; an Ethernet-close
+error does not prevent the ethdev core from retiring public port state.
+
+Once a secondary attaches, automatic Ethernet stop, drain and flush remain
+disabled for the instance's lifetime. Applications must drain events, release
+contexts and quiesce producers and workers in every process before stop,
+binding deletion or resource release. Multiprocess owners must complete public
+stop before Ethernet close.
+
+Port cleanup removes local channel mappings and returns the DPIO after drain.
+Do not rely on a failed release to preserve the core's public configuration.
 
 Event sequence metadata
 ----------------------

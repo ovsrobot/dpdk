@@ -92,11 +92,15 @@ struct dpaa2_event_port {
 
 struct dpaa2_eventdev {
 	struct dpaa2_eventq evq_info[DPAA2_EVENT_MAX_QUEUES];
+	uint16_t eth_rx_bindings[RTE_MAX_ETHPORTS];
 	/* Slots are keyed by process owner and port_id, not by their array index. */
 	struct dpaa2_event_port **ev_ports;
 	uint16_t ports_capacity;
 	rte_spinlock_t ports_lock;
 	bool quiesced;
+	bool needs_drain;
+	bool drain_pending;
+	struct dpaa2_dpio_dev *drain_dpio; /* Primary-only temporary drain portal. */
 
 	RTE_ATOMIC(bool) multiprocess;
 	uint32_t dequeue_timeout_ns;

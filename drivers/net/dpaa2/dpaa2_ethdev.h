@@ -580,6 +580,16 @@ int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
 		int eth_rx_queue_id, const void *event_owner,
 		struct dpaa2_event_ctx **event_ctx);
 
+typedef int (*dpaa2_eth_eventq_cleanup_t)(struct rte_eth_dev *dev);
+
+/**
+ * Register a process-local callback that prepares all Rx event owners for close.
+ * Return zero only after this Ethernet device's owned Rx bindings are removed.
+ * Keep the callback valid until all native event bindings have been removed.
+ */
+__rte_internal
+void dpaa2_eth_eventq_cleanup_register(dpaa2_eth_eventq_cleanup_t cb);
+
 uint16_t dpaa2_dev_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts);
 
 uint16_t dpaa2_dev_loopback_rx(void *queue, struct rte_mbuf **bufs,

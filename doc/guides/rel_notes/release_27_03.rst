@@ -71,6 +71,11 @@ New Features
   prefix instead of rolling it back. Applications must remove those bindings
   before releasing the affected queues.
 
+  Without secondary attachments, event stop now stops whole Ethernet ports
+  with owned Rx bindings and drains eligible events. Applications must restart
+  Ethernet ports explicitly. Multiprocess draining remains application-managed.
+  See :doc:`../eventdevs/dpaa2` for stop/close ordering and drain limitations.
+
 * **Updated NXP DPAA2 Ethernet driver.**
 
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
