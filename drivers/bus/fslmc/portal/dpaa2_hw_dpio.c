@@ -335,53 +335,68 @@ static void dpaa2_put_qbman_swp(struct dpaa2_dpio_dev *dpio_dev)
 	}
 }
 
-static struct dpaa2_dpio_dev *dpaa2_get_qbman_swp(bool ethrx)
+static struct dpaa2_dpio_dev *
+dpaa2_reserve_qbman_swp(void)
 {
 	struct dpaa2_dpio_dev *dpio_dev = NULL;
-	int cpu_id;
-	int ret;
+	uint16_t expected;
 
 	/* Get DPIO dev handle from list using index */
 	TAILQ_FOREACH(dpio_dev, &dpio_dev_list, next) {
-		uint16_t expected = 0;
-
+		expected = 0;
 		if (rte_atomic_compare_exchange_strong_explicit(&dpio_dev->ref_count,
-				&expected, 1, rte_memory_order_acquire,
-				rte_memory_order_relaxed))
+			&expected, 1, rte_memory_order_acquire, rte_memory_order_relaxed))
 			break;
 	}
-	if (!dpio_dev) {
+	if (!dpio_dev)
 		DPAA2_BUS_ERR("No software portal resource left");
-		return NULL;
-	}
+	else
+		DPAA2_BUS_DEBUG("Reserved DPIO.%d", dpio_dev->index);
 
-	DPAA2_BUS_DEBUG("New Portal %p (%d) affined thread - %u",
-			dpio_dev, dpio_dev->index, rte_gettid());
+	return dpio_dev;
+}
+
+static struct dpaa2_dpio_dev *dpaa2_get_qbman_swp(bool ethrx)
+{
+	struct dpaa2_dpio_dev *dpio_dev;
+	int cpu_id;
+	int ret;
+
+	dpio_dev = dpaa2_reserve_qbman_swp();
+	if (!dpio_dev)
+		return NULL;
 
 	/* Set the Stashing Destination */
 	cpu_id = dpaa2_get_core_id();
 	if (cpu_id < 0) {
 		DPAA2_BUS_WARN("Thread not affined to a single core");
-		if (qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family != SVR_LX2160A)
-			qbman_swp_update(dpio_dev->sw_portal, 1);
+		if (qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family != SVR_LX2160A) {
+			ret = qbman_swp_update(dpio_dev->sw_portal, 1);
+			if (ret) {
+				DPAA2_BUS_ERR("DPIO.%d non-affine portal setup failed: %d",
+					dpio_dev->hw_id, ret);
+				goto release;
+			}
+		}
 	} else {
 		ret = dpaa2_configure_stashing(dpio_dev, cpu_id, ethrx);
 		if (ret) {
 			DPAA2_BUS_ERR("dpaa2_configure_stashing failed");
-			rte_atomic_store_explicit(&dpio_dev->ref_count, 0,
-						  rte_memory_order_release);
-			return NULL;
+			goto release;
 		}
 	}
 
 	ret = pthread_setspecific(dpaa2_portal_key, (void *)dpio_dev);
 	if (ret) {
 		DPAA2_BUS_ERR("pthread_setspecific failed with ret: %d", ret);
-		dpaa2_put_qbman_swp(dpio_dev);
-		return NULL;
+		goto release;
 	}
 
 	return dpio_dev;
+
+release:
+	dpaa2_put_qbman_swp(dpio_dev);
+	return NULL;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_affine_qbman_swp)
@@ -436,6 +451,46 @@ static void dpaa2_portal_finish(void *arg)
 	dpaa2_put_qbman_swp(RTE_PER_LCORE(_dpaa2_io).ethrx_dpio_dev);
 
 	pthread_setspecific(dpaa2_portal_key, NULL);
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_alloc_dpio_device)
+struct dpaa2_dpio_dev *
+rte_dpaa2_alloc_dpio_device(void)
+{
+	struct dpaa2_dpio_dev *dpio_dev;
+	int ret;
+
+	dpio_dev = dpaa2_reserve_qbman_swp();
+	if (!dpio_dev)
+		return NULL;
+
+	if (qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family != SVR_LX2160A) {
+		ret = qbman_swp_update(dpio_dev->sw_portal, 1);
+		if (ret) {
+			DPAA2_BUS_ERR("DPIO.%d non-affine portal setup failed: %d",
+				dpio_dev->hw_id, ret);
+			goto release;
+		}
+	}
+
+#ifdef RTE_EVENT_DPAA2
+	if (dpaa2_dpio_intr_init(dpio_dev, 1, 0, false)) {
+		DPAA2_BUS_ERR("Interrupt registration failed for dpio");
+		goto release;
+	}
+#endif
+
+	return dpio_dev;
+
+release:
+	dpaa2_put_qbman_swp(dpio_dev);
+	return NULL;
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_free_dpio_device)
+void rte_dpaa2_free_dpio_device(struct dpaa2_dpio_dev *dpio_dev)
+{
+	dpaa2_put_qbman_swp(dpio_dev);
 }
 
 static void
