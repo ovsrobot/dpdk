@@ -82,8 +82,9 @@ __rte_internal
 int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 	uint32_t timeout, bool build_epoll);
 
+/* Quiesce all portal users first. On error, retain the DPIO and retry. */
 __rte_internal
-void dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev);
+int dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev);
 
 /* pin a DPIO's MSI IRQ to the calling lcore's core (rx-queue interrupt mode) */
 __rte_internal
@@ -123,8 +124,13 @@ __rte_internal
 struct dpaa2_dpio_dev *
 rte_dpaa2_alloc_dpio_device(bool interrupt, uint32_t threshold, int32_t cpu);
 
+/**
+ * Release a quiesced DPIO.
+ * Returns zero on success or a negative error with ownership retained for retry.
+ * Do not access the DPIO after a successful release.
+ */
 __rte_internal
-void
+int
 rte_dpaa2_free_dpio_device(struct dpaa2_dpio_dev *dpio_dev);
 
 #endif /* _DPAA2_HW_DPIO_H_ */

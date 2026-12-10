@@ -32,11 +32,16 @@
 #include <rte_memcpy.h>
 #include <rte_string_fns.h>
 #include <rte_cycles.h>
+#include <rte_launch.h>
+#include <rte_lcore.h>
+#include <rte_epoll.h>
+#include <rte_errno.h>
 #include <dpaax_devarg.h>
 #include <dev_driver.h>
 
 #include <fslmc_logs.h>
 #include <bus_fslmc_driver.h>
+#include "private.h"
 #include "dpaa2_hw_pvt.h"
 #include "dpaa2_hw_dpio.h"
 
@@ -48,6 +53,9 @@
 #endif
 
 #define NUM_HOST_CPUS RTE_MAX_LCORE
+
+/* No external owner remains; allocation must retry interrupt cleanup. */
+#define DPAA2_DPIO_CLEANUP_PENDING UINT16_MAX
 
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_io_portal)
 struct dpaa2_io_portal_t dpaa2_io_portal[RTE_MAX_LCORE];
@@ -71,10 +79,14 @@ dpaa2_dpio_get_available_count(void)
 {
 	struct dpaa2_dpio_dev *dpio;
 	uint32_t count = 0;
+	uint16_t state;
 
-	TAILQ_FOREACH(dpio, &dpio_dev_list, next)
-		if (!rte_atomic_load_explicit(&dpio->ref_count, rte_memory_order_relaxed))
+	TAILQ_FOREACH(dpio, &dpio_dev_list, next) {
+		state = rte_atomic_load_explicit(&dpio->ref_count, rte_memory_order_relaxed);
+		/* Keep orphan cleanup retry reachable through dynamic port setup. */
+		if (!state || state == DPAA2_DPIO_CLEANUP_PENDING)
 			count++;
+	}
 	return count;
 }
 
@@ -217,8 +229,8 @@ RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_intr_init)
 int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 	uint32_t timeout, bool build_epoll)
 {
-	int eventfd, dpio_epoll_fd = -1, ret;
-	struct epoll_event epoll_ev;
+	int eventfd, ret, cleanup_ret;
+	struct rte_epoll_event *epoll_ev;
 
 	if (threshold >= qbman_swp_portal_dqrr_size(dpio_dev->sw_portal)) {
 		DPAA2_BUS_ERR("Invalid DPIO interrupt threshold %u", threshold);
@@ -226,6 +238,10 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 	}
 	if (dpio_dev->intr_enabled)
 		return 0;
+	if (dpio_dev->epoll_fd >= 0) {
+		DPAA2_BUS_ERR("DPIO.%d has pending epoll cleanup", dpio_dev->hw_id);
+		return -EBUSY;
+	}
 
 	/* The event PMD dequeues by sleeping on a private epoll instance owned
 	 * by the portal, so build it here. The net rx-queue-interrupt path
@@ -233,29 +249,43 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 	 * the application's own epoll instead, so it skips this.
 	 */
 	if (build_epoll) {
-		dpio_epoll_fd = epoll_create1(EPOLL_CLOEXEC);
-		if (dpio_epoll_fd < 0) {
+		eventfd = rte_intr_fd_get(dpio_dev->intr_handle);
+		if (eventfd < 0) {
+			DPAA2_BUS_ERR("DPIO.%d has no interrupt fd", dpio_dev->hw_id);
+			return -EBADF;
+		}
+		epoll_ev = rte_intr_elist_index_get(dpio_dev->intr_handle, 0);
+		if (!epoll_ev) {
+			ret = -rte_errno;
+			DPAA2_BUS_ERR("Failed to get DPIO epoll entry: %d", ret);
+			return ret;
+		}
+		if (rte_atomic_load_explicit(&epoll_ev->status,
+			rte_memory_order_acquire) != RTE_EPOLL_INVALID) {
+			DPAA2_BUS_ERR("DPIO epoll entry is already registered");
+			return -EEXIST;
+		}
+		dpio_dev->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
+		if (dpio_dev->epoll_fd < 0) {
 			ret = -errno;
 			DPAA2_BUS_ERR("epoll_create failed: %d", ret);
 			return ret;
 		}
 
-		eventfd = rte_intr_fd_get(dpio_dev->intr_handle);
-		epoll_ev.events = EPOLLIN | EPOLLPRI | EPOLLET;
-		epoll_ev.data.fd = eventfd;
-
-		ret = epoll_ctl(dpio_epoll_fd, EPOLL_CTL_ADD, eventfd, &epoll_ev);
+		epoll_ev->epdata = (struct rte_epoll_data) {
+			.event = EPOLLIN | EPOLLPRI | EPOLLET,
+		};
+		ret = rte_epoll_ctl(dpio_dev->epoll_fd, EPOLL_CTL_ADD, eventfd, epoll_ev);
 		if (ret < 0) {
-			ret = -errno;
-			DPAA2_BUS_ERR("epoll_ctl failed: %d", ret);
-			goto close_epoll;
+			DPAA2_BUS_ERR("EAL epoll add failed: %d", ret);
+			goto cleanup;
 		}
 	}
 
 	ret = rte_dpaa2_intr_enable(dpio_dev->intr_handle, 0);
 	if (ret) {
 		DPAA2_BUS_ERR("Failed(%d) to enable dpio interrupt", ret);
-		goto close_epoll;
+		goto cleanup;
 	}
 
 	qbman_swp_interrupt_set_trigger(dpio_dev->sw_portal, QBMAN_SWP_INTERRUPT_DQRI);
@@ -263,33 +293,62 @@ int dpaa2_dpio_intr_init(struct dpaa2_dpio_dev *dpio_dev, uint32_t threshold,
 	qbman_swp_dqrr_thrshld_write(dpio_dev->sw_portal, threshold);
 	qbman_swp_intr_timeout_write(dpio_dev->sw_portal, timeout);
 	qbman_swp_interrupt_set_inhibit(dpio_dev->sw_portal, 0);
-	dpio_dev->epoll_fd = dpio_epoll_fd;
 	dpio_dev->intr_enabled = 1;
 	return 0;
 
-close_epoll:
-	if (dpio_epoll_fd >= 0 && close(dpio_epoll_fd))
-		DPAA2_BUS_ERR("Failed to close DPIO epoll fd: %s", strerror(errno));
+cleanup:
+	cleanup_ret = dpaa2_dpio_intr_deinit(dpio_dev);
+	if (cleanup_ret)
+		return cleanup_ret;
 	return ret;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_intr_deinit)
-void dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev)
+int dpaa2_dpio_intr_deinit(struct dpaa2_dpio_dev *dpio_dev)
 {
+	struct rte_epoll_event *epoll_ev;
 	int ret;
 
-	if (!dpio_dev->intr_enabled)
-		return;
-
-	ret = rte_dpaa2_intr_disable(dpio_dev->intr_handle, 0);
-	if (ret)
-		DPAA2_BUS_ERR("DPIO interrupt disable failed");
+	if (dpio_dev->intr_enabled) {
+		qbman_swp_interrupt_set_inhibit(dpio_dev->sw_portal, 1);
+		ret = rte_dpaa2_intr_disable(dpio_dev->intr_handle, 0);
+		if (ret) {
+			DPAA2_BUS_ERR("DPIO interrupt disable failed: %d", ret);
+			return ret;
+		}
+		dpio_dev->intr_enabled = 0;
+	}
 
 	if (dpio_dev->epoll_fd >= 0) {
-		close(dpio_dev->epoll_fd);
+		epoll_ev = rte_intr_elist_index_get(dpio_dev->intr_handle, 0);
+		if (!epoll_ev) {
+			ret = -rte_errno;
+			DPAA2_BUS_ERR("Failed to get DPIO epoll entry for cleanup: %d", ret);
+			return ret;
+		}
+		if (rte_atomic_load_explicit(&epoll_ev->status,
+			rte_memory_order_acquire) != RTE_EPOLL_INVALID) {
+			if (epoll_ev->epfd != dpio_dev->epoll_fd) {
+				DPAA2_BUS_ERR("DPIO epoll entry belongs to another epoll instance");
+				return -EBUSY;
+			}
+			ret = rte_epoll_ctl(dpio_dev->epoll_fd, EPOLL_CTL_DEL,
+				epoll_ev->fd, epoll_ev);
+			if (ret) {
+				DPAA2_BUS_ERR("EAL epoll delete failed: %d", ret);
+				return ret;
+			}
+		}
+		ret = close(dpio_dev->epoll_fd);
+		/* Linux releases the descriptor even when close reports an error. */
 		dpio_dev->epoll_fd = -1;
+		if (ret) {
+			ret = -errno;
+			DPAA2_BUS_ERR("Failed to close DPIO epoll fd: %d", ret);
+			return ret;
+		}
 	}
-	dpio_dev->intr_enabled = 0;
+	return 0;
 }
 
 static int
@@ -314,19 +373,25 @@ dpaa2_configure_stashing(struct dpaa2_dpio_dev *dpio_dev, int cpu_id)
 	return 0;
 }
 
-static void dpaa2_put_qbman_swp(struct dpaa2_dpio_dev *dpio_dev)
+static int dpaa2_put_qbman_swp(struct dpaa2_dpio_dev *dpio_dev, bool orphan)
 {
-	if (dpio_dev) {
-		dpaa2_dq_atomic_release(dpio_dev);
-		qbman_swp_dqrr_consume(dpio_dev->sw_portal, NULL);
-		/* rx-queue interrupts (net PMD) can arm a portal without the
-		 * event driver; tear it down unconditionally. Safe when never
-		 * armed: intr_deinit returns early if intr is not enabled.
-		 */
-		dpaa2_dpio_intr_deinit(dpio_dev);
-		rte_atomic_store_explicit(&dpio_dev->ref_count, 0,
-					  rte_memory_order_release);
+	int ret;
+
+	if (!dpio_dev)
+		return 0;
+
+	dpaa2_dq_atomic_release(dpio_dev);
+	qbman_swp_dqrr_consume(dpio_dev->sw_portal, NULL);
+	/* Also retry private epoll cleanup after an initialization failure. */
+	ret = dpaa2_dpio_intr_deinit(dpio_dev);
+	if (ret) {
+		if (orphan)
+			rte_atomic_store_explicit(&dpio_dev->ref_count,
+				DPAA2_DPIO_CLEANUP_PENDING, rte_memory_order_release);
+		return ret;
 	}
+	rte_atomic_store_explicit(&dpio_dev->ref_count, 0, rte_memory_order_release);
+	return 0;
 }
 
 static struct dpaa2_dpio_dev *
@@ -334,6 +399,7 @@ dpaa2_reserve_qbman_swp(void)
 {
 	struct dpaa2_dpio_dev *dpio_dev = NULL;
 	uint16_t expected;
+	int ret;
 
 	/* Get DPIO dev handle from list using index */
 	TAILQ_FOREACH(dpio_dev, &dpio_dev_list, next) {
@@ -341,6 +407,15 @@ dpaa2_reserve_qbman_swp(void)
 		if (rte_atomic_compare_exchange_strong_explicit(&dpio_dev->ref_count,
 			&expected, 1, rte_memory_order_acquire, rte_memory_order_relaxed))
 			break;
+		if (expected != DPAA2_DPIO_CLEANUP_PENDING ||
+			!rte_atomic_compare_exchange_strong_explicit(&dpio_dev->ref_count,
+				&expected, 1, rte_memory_order_acquire, rte_memory_order_relaxed))
+			continue;
+		ret = dpaa2_dpio_intr_deinit(dpio_dev);
+		if (!ret)
+			break;
+		rte_atomic_store_explicit(&dpio_dev->ref_count,
+			DPAA2_DPIO_CLEANUP_PENDING, rte_memory_order_release);
 	}
 	if (!dpio_dev)
 		DPAA2_BUS_ERR("No software portal resource left");
@@ -371,7 +446,7 @@ static struct dpaa2_dpio_dev *dpaa2_get_qbman_swp(void)
 	return dpio_dev;
 
 release:
-	dpaa2_put_qbman_swp(dpio_dev);
+	dpaa2_put_qbman_swp(dpio_dev, true);
 	return NULL;
 }
 
@@ -419,14 +494,84 @@ dpaa2_affine_qbman_ethrx_swp(void)
 	return 0;
 }
 
-static void dpaa2_portal_finish(void *arg)
+static int
+dpaa2_thread_portals_finish(void *arg __rte_unused)
 {
-	RTE_SET_USED(arg);
+	struct dpaa2_dpio_dev *portals[] = {
+		DPAA2_PER_LCORE_DPIO,
+		DPAA2_PER_LCORE_ETHRX_DPIO,
+	};
+	unsigned int i;
+	int ret, first_error = 0;
 
-	dpaa2_put_qbman_swp(RTE_PER_LCORE(_dpaa2_io).dpio_dev);
-	dpaa2_put_qbman_swp(RTE_PER_LCORE(_dpaa2_io).ethrx_dpio_dev);
+	if (!portals[0] && !portals[1])
+		return 0;
 
-	pthread_setspecific(dpaa2_portal_key, NULL);
+	/* Failed orphan releases remain quarantined, without a TLS owner. */
+	DPAA2_PER_LCORE_DPIO = NULL;
+	DPAA2_PER_LCORE_ETHRX_DPIO = NULL;
+	ret = pthread_setspecific(dpaa2_portal_key, NULL);
+	if (ret) {
+		DPAA2_BUS_ERR("Failed to clear thread portal key: %d", ret);
+		first_error = -ret;
+	}
+
+	for (i = 0; i < RTE_DIM(portals); i++) {
+		if (!portals[i])
+			continue;
+		ret = dpaa2_put_qbman_swp(portals[i], true);
+		if (ret) {
+			DPAA2_BUS_ERR("DPIO.%d thread portal release failed: %d; cleanup pending",
+				portals[i]->hw_id, ret);
+			if (!first_error)
+				first_error = ret;
+		}
+	}
+	return first_error;
+}
+
+static void
+dpaa2_portal_finish(void *arg)
+{
+	dpaa2_thread_portals_finish(arg);
+}
+
+int
+dpaa2_dpio_cleanup_thread_portals(void)
+{
+	enum rte_lcore_role_t role;
+	unsigned int lcore_id, main_lcore = rte_get_main_lcore();
+	int ret, first_error = 0;
+
+	if (TAILQ_EMPTY(&dpio_dev_list))
+		return 0;
+	if (rte_lcore_id() != main_lcore) {
+		DPAA2_BUS_ERR("Thread DPIO portal cleanup requires the EAL main lcore");
+		return -EPERM;
+	}
+
+	for (lcore_id = 0; lcore_id < RTE_MAX_LCORE; lcore_id++) {
+		role = rte_eal_lcore_role(lcore_id);
+		if (lcore_id == main_lcore ||
+			(role != RTE_LCORE_ROLE_RTE && role != RTE_LCORE_ROLE_SERVICE))
+			continue;
+		ret = rte_eal_remote_launch(dpaa2_thread_portals_finish, NULL, lcore_id);
+		if (ret) {
+			DPAA2_BUS_ERR("Thread DPIO cleanup launch failed on lcore %u: %d",
+				lcore_id, ret);
+			if (!first_error)
+				first_error = ret;
+			continue;
+		}
+		ret = rte_eal_wait_lcore(lcore_id);
+		if (ret && !first_error)
+			first_error = ret;
+	}
+
+	ret = dpaa2_thread_portals_finish(NULL);
+	if (!first_error)
+		first_error = ret;
+	return first_error;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_alloc_dpio_device)
@@ -473,24 +618,38 @@ rte_dpaa2_alloc_dpio_device(bool interrupt, uint32_t threshold, int32_t cpu)
 	return dpio_dev;
 
 release:
-	dpaa2_put_qbman_swp(dpio_dev);
+	dpaa2_put_qbman_swp(dpio_dev, true);
 	return NULL;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_free_dpio_device)
-void rte_dpaa2_free_dpio_device(struct dpaa2_dpio_dev *dpio_dev)
+int rte_dpaa2_free_dpio_device(struct dpaa2_dpio_dev *dpio_dev)
 {
-	dpaa2_put_qbman_swp(dpio_dev);
+	return dpaa2_put_qbman_swp(dpio_dev, false);
 }
 
 static void
 dpaa2_close_dpio_device(int object_id)
 {
 	struct dpaa2_dpio_dev *dpio_dev = NULL;
+	uint16_t refs;
 
 	dpio_dev = get_dpio_dev_from_id((int32_t)object_id);
 
 	if (dpio_dev) {
+		refs = rte_atomic_load_explicit(&dpio_dev->ref_count, rte_memory_order_acquire);
+		if (refs == DPAA2_DPIO_CLEANUP_PENDING) {
+			DPAA2_BUS_ERR("DPIO.%d interrupt cleanup is pending; skipping local teardown",
+				dpio_dev->hw_id);
+			return;
+		}
+		if (refs) {
+			DPAA2_BUS_ERR("DPIO.%d is still owned (ref_count=%u); skipping local teardown",
+				dpio_dev->hw_id, refs);
+			return;
+		}
+		if (dpaa2_put_qbman_swp(dpio_dev, true))
+			return;
 		if (dpio_dev->dpio) {
 			dpio_disable(dpio_dev->dpio, CMD_PRI_LOW,
 				     dpio_dev->token);
@@ -552,6 +711,7 @@ dpaa2_create_dpio_device(int vdev_fd,
 		&obj->device, dpio_dev, NULL, dpaa2_logtype_bus);
 
 	dpio_dev->dpio = NULL;
+	dpio_dev->epoll_fd = -1;
 	dpio_dev->hw_id = object_id;
 	if (soc_family == SVR_LX2160A) {
 		dpio_dev->max_pull_size = DPAA2_LX2_DQRR_RING_SIZE;

@@ -171,6 +171,12 @@ initialized on demand by the net driver and use the application's epoll.
 ``DPAA2_PORTAL_INTR_THRESHOLD`` and ``DPAA2_PORTAL_INTR_TIMEOUT`` are no
 longer read.
 
+Private registrations and interruptible waits use the EAL epoll API.
+Cleanup never closes the application's epoll instance. Failed interrupt or
+epoll cleanup retains the DPIO and its event-port or scheduler handle for retry.
+Orphaned portals with failed cleanup remain isolated; later allocations retry
+cleanup before reuse.
+
 Queues configured with ``RTE_EVENT_QUEUE_CFG_SINGLE_LINK`` have one
 logical event port owner. Repeated links to that port succeed.
 Linking another port returns the accepted prefix and sets ``rte_errno``

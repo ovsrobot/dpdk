@@ -1040,11 +1040,15 @@ fslmc_bus_cleanup(struct rte_bus *bus)
 {
 	struct rte_devargs *devargs, *next;
 	bool has_object_id;
-	int ret;
+	int ret, portal_ret;
 
 	ret = rte_bus_generic_cleanup(bus);
 	if (ret)
 		DPAA2_BUS_INFO("Unable to cleanup devices %d", ret);
+
+	portal_ret = dpaa2_dpio_cleanup_thread_portals();
+	if (portal_ret)
+		DPAA2_BUS_ERR("Unable to cleanup thread DPIO portals: %d", portal_ret);
 
 	ret = fslmc_bus_close_group();
 	if (ret)
@@ -1068,7 +1072,7 @@ fslmc_bus_cleanup(struct rte_bus *bus)
 			DPAA2_BUS_ERR("Unable to remove type-level devargs: %d", ret);
 	}
 
-	return 0;
+	return portal_ret;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(rte_fslmc_object_register)

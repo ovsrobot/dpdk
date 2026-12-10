@@ -9,7 +9,6 @@
 #include <limits.h>
 #include <stdint.h>
 #include <string.h>
-#include <sys/epoll.h>
 #include <unistd.h>
 
 #include <rte_atomic.h>
@@ -21,6 +20,7 @@
 #include <dev_driver.h>
 #include <rte_eal.h>
 #include <rte_errno.h>
+#include <rte_epoll.h>
 #include <bus_fslmc_driver.h>
 #include <rte_lcore.h>
 #include <rte_log.h>
@@ -394,7 +394,9 @@ dpaa2_eventdev_runtime_cleanup(struct dpaa2_event_port *runtime)
 		if (ret)
 			return ret;
 	}
-	rte_dpaa2_free_dpio_device(dpio);
+	ret = rte_dpaa2_free_dpio_device(dpio);
+	if (ret)
+		return ret;
 	runtime->dpio_dev = NULL;
 	return 0;
 }
@@ -790,12 +792,12 @@ dpaa2_eventdev_timeout_ns_to_ms(uint64_t ns)
 static void
 dpaa2_eventdev_dequeue_wait(struct dpaa2_dpio_dev *dpio, uint64_t timeout_ms)
 {
-	struct epoll_event epoll_ev;
+	struct rte_epoll_event epoll_ev;
 	int ret;
 
 	qbman_swp_interrupt_clear_status(dpio->sw_portal, QBMAN_SWP_INTERRUPT_DQRI);
 
-	ret = epoll_wait(dpio->epoll_fd, &epoll_ev, 1,
+	ret = rte_epoll_wait_interruptible(dpio->epoll_fd, &epoll_ev, 1,
 		(int)RTE_MIN(timeout_ms, (uint64_t)INT_MAX));
 	if (ret < 0 && errno != EINTR)
 		DPAA2_EVENTDEV_ERR("Event wait failed: %s", strerror(errno));
@@ -1092,11 +1094,12 @@ out:
 	priv->needs_drain = !!ret;
 	if (!ret)
 		ret = dpaa2_eventdev_check_pending(priv);
-	priv->drain_pending = !!ret;
 	if (!ret && priv->drain_dpio) {
-		rte_dpaa2_free_dpio_device(priv->drain_dpio);
-		priv->drain_dpio = NULL;
+		ret = rte_dpaa2_free_dpio_device(priv->drain_dpio);
+		if (!ret)
+			priv->drain_dpio = NULL;
 	}
+	priv->drain_pending = !!ret;
 	return ret;
 }
 

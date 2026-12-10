@@ -433,10 +433,16 @@ rte_dpaa2_scheduler_destroy(void *sch_handle)
 			return ret;
 		}
 	}
+	if (dpio) {
+		ret = rte_dpaa2_free_dpio_device(dpio);
+		if (ret) {
+			return dpaa2_scheduler_error(ret < 0 ? -ret : EIO,
+				"Failed(%d) to release scheduler DPIO", ret);
+		}
+		sch_dev->dpio_dev = NULL;
+	}
 	for (i = 0; i < RTE_MAX_LCORE; i++)
 		dpaa2_free_dq_storage(&sch_dev->q_storage[i]);
-	if (dpio)
-		rte_dpaa2_free_dpio_device(dpio);
 	rte_dpaa2_free_dpcon_dev(sch_dev->dpcon_dev);
 	rte_free(sch_dev);
 	return 0;
