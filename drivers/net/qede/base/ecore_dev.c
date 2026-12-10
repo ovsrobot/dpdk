@@ -6483,14 +6483,17 @@ static enum _ecore_status_t ecore_init_wfq_param(struct ecore_hwfn *p_hwfn,
 
 	/* Data left for non requested vports */
 	total_left_rate = min_pf_rate - total_req_min_rate;
-	left_rate_per_vp = total_left_rate / non_requested_count;
 
-	/* validate if non requested get < 1% of min bw */
-	if (left_rate_per_vp < min_pf_rate / ECORE_WFQ_UNIT) {
-		DP_VERBOSE(p_hwfn, ECORE_MSG_LINK,
-			   "Non WFQ configured vports rate [%d Mbps] is less than one percent of configured PF min rate[%d Mbps]\n",
-			   left_rate_per_vp, min_pf_rate);
-		return ECORE_INVAL;
+	if (non_requested_count != 0) {
+		left_rate_per_vp = total_left_rate / non_requested_count;
+
+		/* validate if non requested get < 1% of min bw */
+		if (left_rate_per_vp < min_pf_rate / ECORE_WFQ_UNIT) {
+			DP_VERBOSE(p_hwfn, ECORE_MSG_LINK,
+				   "Non WFQ configured vports rate [%d Mbps] is less than one percent of configured PF min rate[%d Mbps]\n",
+				   left_rate_per_vp, min_pf_rate);
+			return ECORE_INVAL;
+		}
 	}
 
 	/* now req_rate for given vport passes all scenarios.
