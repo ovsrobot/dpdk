@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2017,2019-2022 NXP
+ * Copyright 2017,2019-2022,2026 NXP
  */
 
 #include <assert.h>
@@ -112,8 +112,7 @@ skip_linking:
 	evq_info = &dpaa2_portal->evq_info[queue_id];
 
 	while (nb_events) {
-		frames_to_send = (nb_events > dpaa2_eqcr_size) ?
-			dpaa2_eqcr_size : nb_events;
+		frames_to_send = RTE_MIN(nb_events, dpio_dev->max_eqcr_size);
 
 		for (loop = 0; loop < frames_to_send; loop++) {
 			const struct rte_event *event = &ev[num_tx + loop];

@@ -62,13 +62,6 @@ static struct dpio_dev_list dpio_dev_list
 	= TAILQ_HEAD_INITIALIZER(dpio_dev_list); /*!< DPIO device list */
 static uint32_t io_space_count;
 
-/* Variable to store DPAA2 DQRR size */
-RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dqrr_size)
-uint8_t dpaa2_dqrr_size;
-/* Variable to store DPAA2 EQCR size */
-RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eqcr_size)
-uint8_t dpaa2_eqcr_size;
-
 /* Variable to hold the portal_key, once created.*/
 static pthread_key_t dpaa2_portal_key;
 
@@ -473,6 +466,13 @@ dpaa2_create_dpio_device(int vdev_fd,
 
 	dpio_dev->dpio = NULL;
 	dpio_dev->hw_id = object_id;
+	if (soc_family == SVR_LX2160A) {
+		dpio_dev->max_pull_size = DPAA2_LX2_DQRR_RING_SIZE;
+		dpio_dev->max_eqcr_size = DPAA2_LX2_EQCR_RING_SIZE;
+	} else {
+		dpio_dev->max_pull_size = DPAA2_DQRR_RING_SIZE;
+		dpio_dev->max_eqcr_size = DPAA2_EQCR_RING_SIZE;
+	}
 	rte_atomic_store_explicit(&dpio_dev->ref_count, 0, rte_memory_order_relaxed);
 	/* Using single portal  for all devices */
 	dpio_dev->mc_portal = dpaa2_get_mcp_ptr(MC_PORTAL_INDEX);
@@ -513,14 +513,6 @@ dpaa2_create_dpio_device(int vdev_fd,
 				dpio_dev->token, &attr)) {
 		DPAA2_BUS_ERR("DPIO Get attribute failed");
 		goto err;
-	}
-
-	if (soc_family == SVR_LX2160A) {
-		dpaa2_dqrr_size = DPAA2_LX2_DQRR_RING_SIZE;
-		dpaa2_eqcr_size = DPAA2_LX2_EQCR_RING_SIZE;
-	} else {
-		dpaa2_dqrr_size = DPAA2_DQRR_RING_SIZE;
-		dpaa2_eqcr_size = DPAA2_EQCR_RING_SIZE;
 	}
 
 	if (soc_family == SVR_LX2160A)
@@ -665,7 +657,7 @@ dpaa2_alloc_dq_storage(struct queue_storage_info_t *q_storage)
 
 	for (i = 0; i < NUM_DQS_PER_QUEUE; i++) {
 		q_storage->dq_storage[i] = rte_zmalloc(NULL,
-			dpaa2_dqrr_size * sizeof(struct qbman_result),
+			DPAA2_MAX_PULL_SIZE * sizeof(struct qbman_result),
 			RTE_CACHE_LINE_SIZE);
 		if (!q_storage->dq_storage[i])
 			goto fail;

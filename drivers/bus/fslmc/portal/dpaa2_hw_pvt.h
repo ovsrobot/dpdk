@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  *   Copyright (c) 2016 Freescale Semiconductor, Inc. All rights reserved.
- *   Copyright 2016-2024 NXP
+ *   Copyright 2016-2026 NXP
  *
  */
 
@@ -34,15 +34,17 @@
 #define MAX_TX_RING_SLOTS			32
 #define MAX_EQ_RESP_ENTRIES			(MAX_TX_RING_SLOTS + 1)
 
-/* Maximum number of slots available in RX ring */
+/* Maximum number of slots available in EQCR */
 #define DPAA2_EQCR_RING_SIZE		8
-/* Maximum number of slots available in RX ring on LX2 */
+/* Maximum number of slots available in EQCR on LX2 */
 #define DPAA2_LX2_EQCR_RING_SIZE	32
 
-/* Maximum number of slots available in RX ring */
+/* Maximum frames per volatile dequeue command, not the portal DQRR depth */
 #define DPAA2_DQRR_RING_SIZE		16
-/* Maximum number of slots available in RX ring on LX2 */
+/* Maximum frames per volatile dequeue command on LX2 */
 #define DPAA2_LX2_DQRR_RING_SIZE	32
+#define DPAA2_MAX_PULL_SIZE \
+	RTE_MAX(DPAA2_DQRR_RING_SIZE, DPAA2_LX2_DQRR_RING_SIZE)
 
 /* EQCR shift to get EQCR size (2 >> 3) = 8 for LS2/LS2 */
 #define DPAA2_EQCR_SHIFT		3
@@ -122,6 +124,8 @@ struct dpaa2_dpio_dev {
 	struct fsl_mc_io *dpio; /** handle to DPIO portal object */
 	uint16_t token;
 	struct qbman_swp *sw_portal; /** SW portal object */
+	uint8_t max_pull_size; /**< Maximum frames per volatile dequeue command */
+	uint8_t max_eqcr_size; /**< Maximum enqueue batch size */
 	const struct qbman_result *dqrr[4];
 		/**< DQRR Entry for this SW portal */
 	void *mc_portal; /**< MC Portal for configuring this device */

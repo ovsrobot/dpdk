@@ -1524,8 +1524,7 @@ dpaa2_sec_enqueue_burst(void *qp, struct rte_crypto_op **ops,
 	swp = DPAA2_PER_LCORE_PORTAL;
 
 	while (nb_ops) {
-		frames_to_send = (nb_ops > dpaa2_eqcr_size) ?
-			dpaa2_eqcr_size : nb_ops;
+		frames_to_send = RTE_MIN(nb_ops, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
 
 		for (loop = 0; loop < frames_to_send; loop++) {
 			if (*dpaa2_seqn((*ops)->sym->m_src)) {
@@ -1876,8 +1875,7 @@ dpaa2_sec_enqueue_burst_ordered(void *qp, struct rte_crypto_op **ops,
 	swp = DPAA2_PER_LCORE_PORTAL;
 
 	while (nb_ops) {
-		frames_to_send = (nb_ops > dpaa2_eqcr_size) ?
-			dpaa2_eqcr_size : nb_ops;
+		frames_to_send = RTE_MIN(nb_ops, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
 
 		if (!priv->en_loose_ordered) {
 			if (*dpaa2_seqn((*ops)->sym->m_src)) {
@@ -1984,8 +1982,7 @@ dpaa2_sec_dequeue_burst(void *qp, struct rte_crypto_op **ops,
 
 	qbman_pull_desc_clear(&pulldesc);
 	qbman_pull_desc_set_numframes(&pulldesc,
-				      (nb_ops > dpaa2_dqrr_size) ?
-				      dpaa2_dqrr_size : nb_ops);
+		RTE_MIN(nb_ops, DPAA2_PER_LCORE_DPIO->max_pull_size));
 	qbman_pull_desc_set_fq(&pulldesc, fqid);
 	qbman_pull_desc_set_storage(&pulldesc, dq_storage,
 				    (dma_addr_t)DPAA2_VADDR_TO_IOVA(dq_storage),

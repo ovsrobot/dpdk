@@ -453,9 +453,11 @@ dpaa2_dev_info_get(struct rte_eth_dev *dev,
 	dev_info->reta_size = DPAA2_RETA_SIZE;
 	dev_info->hash_key_size = 0;
 
-	dev_info->default_rxportconf.burst_size = dpaa2_dqrr_size;
+	dev_info->default_rxportconf.burst_size =
+		priv->svr_family == SVR_LX2160A ?
+		DPAA2_LX2_DQRR_RING_SIZE : DPAA2_DQRR_RING_SIZE;
 	/* same is rx size for best perf */
-	dev_info->default_txportconf.burst_size = dpaa2_dqrr_size;
+	dev_info->default_txportconf.burst_size = dev_info->default_rxportconf.burst_size;
 
 	dev_info->default_rxportconf.nb_queues = 1;
 	dev_info->default_txportconf.nb_queues = 1;

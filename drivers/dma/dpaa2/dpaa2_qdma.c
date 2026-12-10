@@ -150,8 +150,7 @@ dpaa2_qdma_multi_eq(struct qdma_virt_queue *qdma_vq)
 	qbman_eq_desc_set_response(&eqdesc, 0, 0);
 
 	while (nb_fds > 0) {
-		num_to_send = (nb_fds > dpaa2_eqcr_size) ?
-			dpaa2_eqcr_size : nb_fds;
+		num_to_send = RTE_MIN(nb_fds, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
 
 		/* Enqueue the packet to the QBMAN */
 		enqueue_loop = 0;
@@ -1023,8 +1022,7 @@ dpaa2_qdma_dequeue(void *dev_private,
 	}
 	swp = DPAA2_PER_LCORE_PORTAL;
 
-	pull_size = (nb_cpls > dpaa2_dqrr_size) ?
-		dpaa2_dqrr_size : nb_cpls;
+	pull_size = RTE_MIN(nb_cpls, DPAA2_PER_LCORE_DPIO->max_pull_size);
 	rxq = &(dpdmai_dev->rx_queue[qdma_vq->vq_id]);
 	fqid = rxq->fqid;
 	q_storage = rxq->q_storage[0];

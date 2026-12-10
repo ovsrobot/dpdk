@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2021-2022, 2024 NXP
+ * Copyright 2021-2022, 2024-2026 NXP
  */
 
 #include <cryptodev_pmd.h>
@@ -729,8 +729,7 @@ dpaa2_sec_raw_enqueue_burst(void *qp_data, uint8_t *drv_ctx,
 	swp = DPAA2_PER_LCORE_PORTAL;
 
 	while (vec->num) {
-		frames_to_send = (vec->num > dpaa2_eqcr_size) ?
-			dpaa2_eqcr_size : vec->num;
+		frames_to_send = RTE_MIN(vec->num, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
 
 		for (loop = 0; loop < frames_to_send; loop++) {
 			/*Clear the unused FD fields before sending*/
@@ -857,8 +856,7 @@ dpaa2_sec_raw_dequeue_burst(void *qp_data, uint8_t *drv_ctx,
 
 	qbman_pull_desc_clear(&pulldesc);
 	qbman_pull_desc_set_numframes(&pulldesc,
-				      (nb_ops > dpaa2_dqrr_size) ?
-				      dpaa2_dqrr_size : nb_ops);
+		RTE_MIN(nb_ops, DPAA2_PER_LCORE_DPIO->max_pull_size));
 	qbman_pull_desc_set_fq(&pulldesc, fqid);
 	qbman_pull_desc_set_storage(&pulldesc, dq_storage,
 				    (uint64_t)DPAA2_VADDR_TO_IOVA(dq_storage),
