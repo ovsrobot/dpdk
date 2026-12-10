@@ -591,7 +591,9 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 
 	for (i = 0; i < priv->nb_tx_queues; i++) {
 		mc_q->eth_data = dev->data;
-		mc_q->flow_id = DPAA2_INVALID_FLOW_ID;
+		mc_q->tc_index = i % priv->num_tx_tc;
+		mc_q->flow_id = 0;
+		mc_q->fqid = DPAA2_INVALID_FQ_ID;
 		priv->tx_vq[i] = mc_q++;
 		dpaa2_q = (struct dpaa2_queue *)priv->tx_vq[i];
 		dpaa2_q->cscn = rte_zmalloc(NULL, sizeof(struct qbman_result),
@@ -607,8 +609,9 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 		/*Setup tx confirmation queues*/
 		for (i = 0; i < priv->nb_tx_queues; i++) {
 			mc_q->eth_data = dev->data;
-			mc_q->tc_index = i;
+			mc_q->tc_index = i % priv->num_tx_tc;
 			mc_q->flow_id = 0;
+			mc_q->fqid = DPAA2_INVALID_FQ_ID;
 			priv->tx_conf_vq[i] = mc_q++;
 			dpaa2_q = priv->tx_conf_vq[i];
 			ret = dpaa2_queue_storage_alloc(dpaa2_q,
@@ -1176,54 +1179,49 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 	uint8_t options = 0, flow_id;
 	uint16_t channel_id;
 	struct dpni_queue_id qid;
-	uint32_t tc_id;
+	uint32_t tc_id, tx_fqid;
 	int ret;
 	uint64_t iova;
 
 	PMD_INIT_FUNC_TRACE();
 
-	dpaa2_q->nb_desc = UINT16_MAX;
-	dpaa2_q->offloads = tx_conf->offloads;
-
 	/* Return if queue already configured */
-	if (dpaa2_q->flow_id != DPAA2_INVALID_FLOW_ID) {
+	if (dpaa2_q->fqid != DPAA2_INVALID_FQ_ID) {
+		DPAA2_PMD_WARN("%s: TXQ[%d] has been setup",
+			dev->data->name, tx_queue_id);
 		dev->data->tx_queues[tx_queue_id] = dpaa2_q;
 		return 0;
 	}
 
+	dpaa2_q->nb_desc = nb_tx_desc;
+	dpaa2_q->offloads = tx_conf->offloads;
 	memset(&tx_conf_cfg, 0, sizeof(struct dpni_queue));
 	memset(&tx_flow_cfg, 0, sizeof(struct dpni_queue));
 
-	tc_id = tx_queue_id % priv->num_tx_tc;
-	channel_id = (uint8_t)(tx_queue_id / priv->num_tx_tc) % priv->num_channels;
-	flow_id = 0;
+	tc_id = dpaa2_q->tc_index;
+	channel_id = tx_queue_id / priv->num_tx_tc;
+	flow_id = dpaa2_q->flow_id;
 
 	ret = dpni_set_queue(dpni, CMD_PRI_LOW, priv->token, DPNI_QUEUE_TX,
-			((channel_id << 8) | tc_id), flow_id, options, &tx_flow_cfg);
+			DPNI_BUILD_PARAM(channel_id, tc_id), flow_id, options, &tx_flow_cfg);
 	if (ret) {
 		DPAA2_PMD_ERR("Error in setting the tx flow: "
 			"tc_id=%d, flow=%d err=%d",
 			tc_id, flow_id, ret);
-			return ret;
+		return ret;
 	}
 
-	dpaa2_q->flow_id = flow_id;
-
-	dpaa2_q->tc_index = tc_id;
-
 	ret = dpni_get_queue(dpni, CMD_PRI_LOW, priv->token,
-			DPNI_QUEUE_TX, ((channel_id << 8) | dpaa2_q->tc_index),
-			dpaa2_q->flow_id, &tx_flow_cfg, &qid);
+			DPNI_QUEUE_TX, DPNI_BUILD_PARAM(channel_id, tc_id),
+			flow_id, &tx_flow_cfg, &qid);
 	if (ret) {
 		DPAA2_PMD_ERR("Error in getting LFQID err=%d", ret);
 		return ret;
 	}
-	dpaa2_q->fqid = qid.fqid;
+	tx_fqid = qid.fqid;
 
 	if (!(priv->flags & DPAA2_TX_CGR_OFF)) {
 		struct dpni_congestion_notification_cfg cong_notif_cfg = {0};
-
-		dpaa2_q->nb_desc = nb_tx_desc;
 
 		cong_notif_cfg.units = DPNI_CONGESTION_UNIT_FRAMES;
 		cong_notif_cfg.threshold_entry = nb_tx_desc;
@@ -1252,7 +1250,7 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 
 		ret = dpni_set_congestion_notification(dpni,
 				CMD_PRI_LOW, priv->token, DPNI_QUEUE_TX,
-				((channel_id << 8) | tc_id), &cong_notif_cfg);
+				DPNI_BUILD_PARAM(channel_id, tc_id), &cong_notif_cfg);
 		if (ret) {
 			DPAA2_PMD_ERR("Set TX congestion notification err=%d",
 			   ret);
@@ -1260,17 +1258,17 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 		}
 	}
 	dpaa2_q->cb_eqresp_free = dpaa2_dev_free_eqresp_buf;
-	dev->data->tx_queues[tx_queue_id] = dpaa2_q;
 
 	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
+		tc_id = dpaa2_tx_conf_q->tc_index;
+		flow_id = dpaa2_tx_conf_q->flow_id;
 		dpaa2_q->tx_conf_queue = dpaa2_tx_conf_q;
 		options = options | DPNI_QUEUE_OPT_USER_CTX;
 		tx_conf_cfg.user_context = (size_t)(dpaa2_q);
 		ret = dpni_set_queue(dpni, CMD_PRI_LOW, priv->token,
 				DPNI_QUEUE_TX_CONFIRM,
-				((channel_id << 8) | dpaa2_tx_conf_q->tc_index),
-				dpaa2_tx_conf_q->flow_id,
-				options, &tx_conf_cfg);
+				DPNI_BUILD_PARAM(channel_id, tc_id),
+				flow_id, options, &tx_conf_cfg);
 		if (ret) {
 			DPAA2_PMD_ERR("Set TC[%d].TX[%d] conf flow err=%d",
 				dpaa2_tx_conf_q->tc_index,
@@ -1280,14 +1278,16 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 
 		ret = dpni_get_queue(dpni, CMD_PRI_LOW, priv->token,
 				DPNI_QUEUE_TX_CONFIRM,
-				((channel_id << 8) | dpaa2_tx_conf_q->tc_index),
-				dpaa2_tx_conf_q->flow_id, &tx_conf_cfg, &qid);
+				DPNI_BUILD_PARAM(channel_id, tc_id),
+				flow_id, &tx_conf_cfg, &qid);
 		if (ret) {
 			DPAA2_PMD_ERR("Error in getting LFQID err=%d", ret);
 			return ret;
 		}
 		dpaa2_tx_conf_q->fqid = qid.fqid;
 	}
+	dpaa2_q->fqid = tx_fqid;
+	dev->data->tx_queues[tx_queue_id] = dpaa2_q;
 	return 0;
 }
 
@@ -1621,6 +1621,9 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 			      priv->hw_id, ret);
 		return ret;
 	}
+
+	/* Keep the mapping frozen even if a later start step fails. */
+	priv->tm_mapping_frozen = true;
 
 	for (i = 0; i < data->nb_rx_queues; i++) {
 		dpaa2_q = data->rx_queues[i];
@@ -2525,6 +2528,7 @@ dpaa2_dev_set_link_up(struct rte_eth_dev *dev)
 			return ret;
 		}
 	}
+	priv->tm_mapping_frozen = true;
 	ret = dpni_get_link_state(dpni, CMD_PRI_LOW, priv->token, &state);
 	if (ret < 0) {
 		DPAA2_PMD_DEBUG("Unable to get link state (%d)", ret);
@@ -3089,8 +3093,15 @@ dpaa2_txq_info_get(struct rte_eth_dev *dev, uint16_t queue_id,
 }
 
 static int
-dpaa2_tm_ops_get(struct rte_eth_dev *dev __rte_unused, void *ops)
+dpaa2_tm_ops_get(struct rte_eth_dev *dev, void *ops)
 {
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+
+	if (priv->num_tx_tc > DPNI_MAX_TC) {
+		DPAA2_PMD_ERR("TM does not support more than %u Tx TCs per channel",
+			DPNI_MAX_TC);
+		return -ENOTSUP;
+	}
 	*(const void **)ops = &dpaa2_tm_ops;
 
 	return 0;
@@ -3692,7 +3703,24 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 			num_rx_queues, MAX_RX_QUEUES, MAX_RX_QUEUES);
 	priv->nb_rx_queues = RTE_MIN(num_rx_queues, MAX_RX_QUEUES);
 
-	priv->nb_tx_queues = attr.num_tx_tcs * attr.num_channels;
+	if (!priv->num_tx_tc || priv->num_tx_tc > MAX_TX_QUEUES ||
+		!priv->num_channels) {
+		DPAA2_PMD_ERR("Invalid Tx topology: %u channels, %u TCs",
+			priv->num_channels, priv->num_tx_tc);
+		ret = -EINVAL;
+		goto init_err;
+	}
+	if (priv->num_channels > DPAA2_MAX_CHANNELS) {
+		DPAA2_PMD_WARN("Too many TX channels(%d) > %d, reduce it to %d",
+			priv->num_channels, DPAA2_MAX_CHANNELS, DPAA2_MAX_CHANNELS);
+		priv->num_channels = DPAA2_MAX_CHANNELS;
+	}
+	if (priv->num_channels > MAX_TX_QUEUES / priv->num_tx_tc) {
+		DPAA2_PMD_WARN("Reducing TX channels from %u to %u to fit the queue limit",
+			priv->num_channels, MAX_TX_QUEUES / priv->num_tx_tc);
+		priv->num_channels = MAX_TX_QUEUES / priv->num_tx_tc;
+	}
+	priv->nb_tx_queues = priv->num_channels * priv->num_tx_tc;
 
 	DPAA2_PMD_DEBUG("RX-TC= %d, rx_queues= %d, tx_queues=%d, max_cgs=%d",
 			priv->num_rx_tc, priv->nb_rx_queues,

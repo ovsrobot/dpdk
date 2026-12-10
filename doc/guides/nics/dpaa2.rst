@@ -760,6 +760,43 @@ For four Rx TCs with 64 queues each, only queues 0 through 127 are exposed:
 queues 0 through 63 belong to TC 0 and queues 64 through 127 belong to TC 1.
 This Rx mapping is independent of the Tx channel/TC mapping.
 
+Transmit queue mapping
+----------------------
+
+The PMD exposes one Tx queue per channel/traffic-class (TC) pair and always
+uses sender flow zero. For ``C`` exposed channels and ``T`` Tx TCs per
+channel, the maximum number of Tx queues is ``C * T``. The default mapping
+for Tx queue ``q`` is::
+
+   channel = q / T
+   tc      = q % T
+   flow    = 0
+
+The division above is integer division. For two channels and four TCs,
+the eight Tx queues are mapped as follows:
+
+.. csv-table::
+   :header: "Tx queue", "Channel", "TC", "Flow"
+
+   0, 0, 0, 0
+   1, 0, 1, 0
+   2, 0, 2, 0
+   3, 0, 3, 0
+   4, 1, 0, 0
+   5, 1, 1, 0
+   6, 1, 2, 0
+   7, 1, 3, 0
+
+The PMD exposes at most 16 channels and 128 Tx queues. If needed, it reduces
+the number of exposed channels so that every exposed channel retains all
+its TCs. Configuring fewer Tx queues uses a prefix of the mapping.
+
+This mapping applies both with and without ``DPNI_OPT_SINGLE_SENDER``.
+Additional sender flows provided by the DPNI are not exposed as ethdev
+Tx queues; ``num_queues`` still determines the Rx distribution resources.
+Tx confirmation uses the same channel, TC and flow as the corresponding
+Tx queue. Each Tx queue has its own congestion notification buffer.
+
 .. _dpaa2_dptmapi:
 
 Traffic Management API
@@ -772,20 +809,32 @@ configure the following features:
 
 #. Traffic shaping
 
-Internally TM is represented by a hierarchy (tree) of nodes.
-Node which has a parent is called a leaf whereas node without
-parent is called a non-leaf (root).
+Internally TM is represented by a three-level hierarchy:
+the port (root), channels (non-leaf nodes), and Tx queues (leaf nodes).
 
 Nodes hold following types of settings:
 
 - for egress scheduler configuration: weight
 - for egress rate limiter: private shaper
 
-Hierarchy is always constructed from the top, i.e first a root node is added
-then some number of leaf nodes. Number of leaf nodes cannot exceed number
-of configured tx queues.
+Construct the hierarchy from the root, adding channel nodes before their
+Tx queue leaves. Each configured Tx queue must have exactly one leaf, whose
+node ID is the Tx queue ID. Non-leaf IDs must be outside the configured
+Tx queue ID range. Each channel supports at most one leaf per Tx TC.
 
-After hierarchy is complete it can be committed.
+Commit the complete hierarchy before the port is enabled for the first time.
+Once enabled, the mapping remains frozen, including after a stop or a failure
+in a later start step. Further hierarchy commits return ``EBUSY``.
+Enabling the DPNI through link-up also freezes the mapping.
+Stopping or reconfiguring the port does not unlock the mapping;
+close and reprobe the device to build a new hierarchy.
+TM replaces the default mapping: a leaf uses its parent channel, a TC assigned
+in priority order, and sender flow zero. Channel IDs are allocated from the
+lowest available ID when channel nodes are added. Tx confirmation and congestion
+notifications follow the new mapping. Incomplete hierarchies are rejected
+to prevent unmapped queues from sharing a remapped channel/TC.
+Channels without a shaper profile have shaping disabled during commit,
+so a reused channel does not inherit a previous node's rate limit.
 
 For an additional description please refer to DPDK :doc:`/prog_guide/ethdev/traffic_management`.
 
@@ -794,85 +843,40 @@ Supported Features
 
 The following capabilities are supported:
 
-- Level0 (root node), Level1 and Level2 are supported.
-- 1 private shaper at root node (port level) is supported.
-- 8 TX queues per port supported (1 channel per port)
-- Both SP and WFQ scheduling mechanisms are supported on all 8 queues.
+- Level 0 (port), level 1 (channel) and level 2 (Tx queue) are supported.
+- Private shaping is supported at port and channel levels, not per leaf.
+- The channel and TC counts depend on the DPNI attributes and PMD limits.
+  TM supports DPNIs with up to 8 Tx TCs per channel; larger TC configurations
+  are not supported by this TM implementation.
+- SP and WFQ scheduling mechanisms are supported between TCs in a channel.
 - Congestion notification is supported. It means if there is congestion on
     the network, DPDK driver will not enqueue any packet (no taildrop or WRED)
 
   User can also check node, level capabilities using testpmd commands.
 
-Usage example
-~~~~~~~~~~~~~
+Application setup
+~~~~~~~~~~~~~~~~~
 
 For a detailed usage description please refer to :ref:`testpmd_traffic_management`.
 
-#. Run testpmd as follows:
+#. Call ``rte_eth_dev_configure()`` and set up all configured Rx and Tx queues.
+   Do not start the port or enable it through link-up yet.
 
-   .. code-block:: console
+#. Add any private shaper profiles with ``rte_tm_shaper_profile_add()``.
 
-	./dpdk-testpmd  -l 0-3 -n 1 -- -i --portmask 0x3 --nb-cores=1 --txq=4 --rxq=4
+#. Use ``rte_tm_node_add()`` to add the root, its channels, and a leaf for
+   every configured Tx queue. For four Tx queues on a DPNI with at least
+   four TCs per channel, use root ID 8 at level 0, channel ID 9 at level 1,
+   and leaf IDs 0 through 3 at level 2, all parented by node 9.
+   Distinct leaf priorities select strict priority; equal priorities form
+   a weighted group using the leaf weights.
 
-#. Stop all ports:
+#. Call ``rte_tm_hierarchy_commit()`` and check its return value.
+   Do not start traffic after a failed commit; correct the hierarchy and
+   successfully commit it before starting.
 
-   .. code-block:: console
+#. Call ``rte_eth_dev_start()`` and begin forwarding only after it succeeds.
 
-	testpmd> port stop all
-
-#. Add shaper profile:
-
-   One port level shaper and strict priority on all 4 queues of port 0:
-
-   .. code-block:: console
-
-	add port tm node shaper profile 0 1 104857600 64 100 0 0
-	add port tm nonleaf node 0 8 -1 0 1 0 1 1 1 0
-	add port tm leaf node 0 0 8 0 1 1 -1 0 0 0 0
-	add port tm leaf node 0 1 8 1 1 1 -1 0 0 0 0
-	add port tm leaf node 0 2 8 2 1 1 -1 0 0 0 0
-	add port tm leaf node 0 3 8 3 1 1 -1 0 0 0 0
-	port tm hierarchy commit 0 no
-
-	or
-
-   One port level shaper and WFQ on all 4 queues of port 0:
-
-   .. code-block:: console
-
-	add port tm node shaper profile 0 1 104857600 64 100 0 0
-	add port tm nonleaf node 0 8 -1 0 1 0 1 1 1 0
-	add port tm leaf node 0 0 8 0 200 1 -1 0 0 0 0
-	add port tm leaf node 0 1 8 0 300 1 -1 0 0 0 0
-	add port tm leaf node 0 2 8 0 400 1 -1 0 0 0 0
-	add port tm leaf node 0 3 8 0 500 1 -1 0 0 0 0
-	port tm hierarchy commit 0 no
-
-#. Create flows as per the source IP addresses:
-
-   .. code-block:: console
-
-	flow create 1 group 0 priority 1 ingress pattern ipv4 src is \
-	10.10.10.1 / end actions queue index 0 / end
-	flow create 1 group 0 priority 2 ingress pattern ipv4 src is \
-	10.10.10.2 / end actions queue index 1 / end
-	flow create 1 group 0 priority 3 ingress pattern ipv4 src is \
-	10.10.10.3 / end actions queue index 2 / end
-	flow create 1 group 0 priority 4 ingress pattern ipv4 src is \
-	10.10.10.4 / end actions queue index 3 / end
-
-#. Start all ports
-
-   .. code-block:: console
-
-	testpmd> port start all
-
-
-
-#. Enable forwarding
-
-   .. code-block:: console
-
-		testpmd> start
-
-#. Inject the traffic on port1 as per the configured flows, you will see shaped and scheduled forwarded traffic on port0
+The usual testpmd sequence of starting ports, stopping them, and then
+committing TM is not supported by this driver. The application's setup must
+provide a TM commit point between queue setup and the first hardware enable.

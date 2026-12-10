@@ -66,6 +66,12 @@ New Features
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
   class must share a mempool; hardware pool configuration is applied at port start.
 
+  Aligned Tx queue mapping with the DPNI channel/traffic-class topology,
+  exposing one sender-flow-zero queue per pair, up to 16 channels and
+  128 queues while retaining complete TC sets.
+  Hierarchy commits are restricted to before the first hardware enable;
+  stopping the port does not permit Tx remapping.
+
   Fixed Rx queue exposure to cap at 128 queues while preserving
   hardware traffic-class boundaries for queue mapping and flow steering.
 

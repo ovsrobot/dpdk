@@ -31,6 +31,7 @@ dpaa2_tm_init(struct rte_eth_dev *dev)
 
 	LIST_INIT(&priv->shaper_profiles);
 	LIST_INIT(&priv->nodes);
+	priv->channel_inuse = 0;
 
 	return 0;
 }
@@ -171,8 +172,8 @@ dpaa2_level_capabilities_get(struct rte_eth_dev *dev,
 		cap->nonleaf.sched_wfq_weight_max = DPAA2_WEIGHT_MAX / 100;
 	} else { /* leaf nodes */
 		/* queues per channels * channel */
-		cap->n_nodes_max = priv->num_tx_tc * priv->num_channels;
-		cap->n_nodes_leaf_max = priv->num_tx_tc * priv->num_channels;
+		cap->n_nodes_max = RTE_MIN(dev->data->nb_tx_queues, priv->nb_tx_queues);
+		cap->n_nodes_leaf_max = cap->n_nodes_max;
 		cap->leaf_nodes_identical = 1;
 
 		cap->leaf.shaper_private_supported = 0;
@@ -443,6 +444,7 @@ dpaa2_node_add(struct rte_eth_dev *dev, uint32_t node_id,
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct dpaa2_tm_shaper_profile *profile = NULL;
 	struct dpaa2_tm_node *node, *parent = NULL;
+	uint8_t channel_id = 0;
 	int ret;
 
 	if (0/* If device is started*/)
@@ -455,6 +457,11 @@ dpaa2_node_add(struct rte_eth_dev *dev, uint32_t node_id,
 	if (ret)
 		return ret;
 
+	if ((level_id == QUEUE_LEVEL && node_id >= dev->data->nb_tx_queues) ||
+			(level_id != QUEUE_LEVEL && node_id < dev->data->nb_tx_queues))
+		return -rte_tm_error_set(error, EINVAL,
+			RTE_TM_ERROR_TYPE_NODE_ID, NULL, "Node id does not match its level\n");
+
 	if (params->shaper_profile_id != RTE_TM_SHAPER_PROFILE_ID_NONE) {
 		profile = dpaa2_shaper_profile_from_id(priv,
 						     params->shaper_profile_id);
@@ -464,6 +471,10 @@ dpaa2_node_add(struct rte_eth_dev *dev, uint32_t node_id,
 					NULL, "Shaper id does not exist\n");
 	}
 	if (parent_node_id == RTE_TM_NODE_ID_NULL) {
+		if (level_id != LNI_LEVEL)
+			return -rte_tm_error_set(error, EINVAL,
+				RTE_TM_ERROR_TYPE_NODE_PARENT_NODE_ID, NULL,
+				"Only the root can have no parent\n");
 		LIST_FOREACH(node, &priv->nodes, next) {
 			if (node->level_id != LNI_LEVEL)
 				continue;
@@ -478,6 +489,29 @@ dpaa2_node_add(struct rte_eth_dev *dev, uint32_t node_id,
 			return -rte_tm_error_set(error, EINVAL,
 					RTE_TM_ERROR_TYPE_NODE_PARENT_NODE_ID,
 					NULL, "Parent node id not exist\n");
+		if (parent->level_id + 1 != level_id)
+			return -rte_tm_error_set(error, EINVAL,
+				RTE_TM_ERROR_TYPE_NODE_PARENT_NODE_ID, NULL,
+				"Parent must be at the preceding level\n");
+		if ((level_id == CHANNEL_LEVEL && parent->refcnt >= priv->num_channels) ||
+			(level_id == QUEUE_LEVEL && parent->refcnt >= priv->num_tx_tc))
+			return -rte_tm_error_set(error, EINVAL,
+				RTE_TM_ERROR_TYPE_NODE_PARENT_NODE_ID, NULL,
+				"Too many children for this parent\n");
+	}
+
+	if (level_id == CHANNEL_LEVEL) {
+		for (channel_id = 0; channel_id < priv->num_channels; channel_id++) {
+			LIST_FOREACH(node, &priv->nodes, next)
+				if (node->level_id == CHANNEL_LEVEL &&
+						node->channel_id == channel_id)
+					break;
+			if (!node)
+				break;
+		}
+		if (channel_id == priv->num_channels)
+			return -rte_tm_error_set(error, ENOSPC,
+				RTE_TM_ERROR_TYPE_NODE_ID, NULL, "No channel available\n");
 	}
 
 	node = dpaa2_node_from_id(priv, node_id);
@@ -494,27 +528,21 @@ dpaa2_node_add(struct rte_eth_dev *dev, uint32_t node_id,
 
 	node->id = node_id;
 
-	if (node_id > dev->data->nb_tx_queues)
+	if (node_id >= dev->data->nb_tx_queues)
 		node->type = NON_LEAF_NODE;
 	else
 		node->type = LEAF_NODE;
 
 	node->level_id = level_id;
 	if (node->level_id == CHANNEL_LEVEL) {
-		if (priv->channel_inuse < priv->num_channels) {
-			node->channel_id = priv->channel_inuse;
-			priv->channel_inuse++;
-		} else {
-			DPAA2_PMD_ERR("error no channel id available");
-		}
+		node->channel_id = channel_id;
+		priv->channel_inuse++;
 	}
 
 	if (parent) {
 		node->parent = parent;
 		parent->refcnt++;
 	}
-
-	/* TODO: add check if refcnt is more than supported children */
 
 	if (profile) {
 		node->profile = profile;
@@ -558,6 +586,9 @@ dpaa2_node_delete(struct rte_eth_dev *dev, uint32_t node_id,
 	if (node->parent)
 		node->parent->refcnt--;
 
+	if (node->level_id == CHANNEL_LEVEL)
+		priv->channel_inuse--;
+
 	if (node->profile)
 		node->profile->refcnt--;
 
@@ -571,7 +602,7 @@ static int
 dpaa2_tm_configure_queue(struct rte_eth_dev *dev, struct dpaa2_tm_node *node)
 {
 	int ret = 0;
-	uint32_t tc_id;
+	uint32_t tc_id, tx_fqid;
 	uint8_t flow_id, options = 0;
 	struct dpni_queue tx_flow_cfg;
 	struct dpni_queue_id qid;
@@ -583,7 +614,6 @@ dpaa2_tm_configure_queue(struct rte_eth_dev *dev, struct dpaa2_tm_node *node)
 	memset(&tx_flow_cfg, 0, sizeof(struct dpni_queue));
 	dpaa2_q = (struct dpaa2_queue *)dev->data->tx_queues[node->id];
 	tc_id = node->parent->tc_id;
-	node->parent->tc_id++;
 	flow_id = 0;
 
 	if (!dpaa2_q) {
@@ -595,7 +625,7 @@ dpaa2_tm_configure_queue(struct rte_eth_dev *dev, struct dpaa2_tm_node *node)
 	DPAA2_PMD_DEBUG("tc_id = %d, channel = %d", tc_id,
 			node->parent->channel_id);
 	ret = dpni_set_queue(dpni, CMD_PRI_LOW, priv->token, DPNI_QUEUE_TX,
-			((node->parent->channel_id << 8) | tc_id),
+			DPNI_BUILD_PARAM(node->parent->channel_id, tc_id),
 			flow_id, options, &tx_flow_cfg);
 	if (ret) {
 		DPAA2_PMD_ERR("Set the TC[%d].ch[%d].TX flow[%d] (err=%d)",
@@ -604,18 +634,15 @@ dpaa2_tm_configure_queue(struct rte_eth_dev *dev, struct dpaa2_tm_node *node)
 		return ret;
 	}
 
-	dpaa2_q->flow_id = flow_id;
-	dpaa2_q->tc_index = tc_id;
-
 	ret = dpni_get_queue(dpni, CMD_PRI_LOW, priv->token,
 			DPNI_QUEUE_TX,
-			((node->parent->channel_id << 8) | dpaa2_q->tc_index),
-			dpaa2_q->flow_id, &tx_flow_cfg, &qid);
+			DPNI_BUILD_PARAM(node->parent->channel_id, tc_id),
+			flow_id, &tx_flow_cfg, &qid);
 	if (ret) {
 		DPAA2_PMD_ERR("Error in getting LFQID err=%d", ret);
 		return ret;
 	}
-	dpaa2_q->fqid = qid.fqid;
+	tx_fqid = qid.fqid;
 
 	/* setting taildrop through congestion notification */
 	struct dpni_congestion_notification_cfg cong_notif_cfg = {0};
@@ -644,31 +671,60 @@ dpaa2_tm_configure_queue(struct rte_eth_dev *dev, struct dpaa2_tm_node *node)
 
 	ret = dpni_set_congestion_notification(dpni, CMD_PRI_LOW,
 			priv->token, DPNI_QUEUE_TX,
-			((node->parent->channel_id << 8) | tc_id),
+			DPNI_BUILD_PARAM(node->parent->channel_id, tc_id),
 			&cong_notif_cfg);
 	if (ret) {
 		DPAA2_PMD_ERR("Error in setting tx congestion notification: "
 			"err=%d", ret);
-		return -ret;
+		return ret;
 	}
+
+	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
+		struct dpaa2_queue *conf_q = priv->tx_conf_vq[node->id];
+		struct dpni_queue conf_cfg = {0};
+		uint16_t param = DPNI_BUILD_PARAM(node->parent->channel_id, tc_id);
+
+		conf_cfg.user_context = (size_t)dpaa2_q;
+		ret = dpni_set_queue(dpni, CMD_PRI_LOW, priv->token,
+			DPNI_QUEUE_TX_CONFIRM, param, flow_id,
+			DPNI_QUEUE_OPT_USER_CTX, &conf_cfg);
+		if (ret) {
+			DPAA2_PMD_ERR("Set TM Tx confirmation queue failed: %d", ret);
+			return ret;
+		}
+		ret = dpni_get_queue(dpni, CMD_PRI_LOW, priv->token,
+			DPNI_QUEUE_TX_CONFIRM, param, flow_id, &conf_cfg, &qid);
+		if (ret) {
+			DPAA2_PMD_ERR("Get TM Tx confirmation queue failed: %d", ret);
+			return ret;
+		}
+		conf_q->tc_index = tc_id;
+		conf_q->flow_id = flow_id;
+		conf_q->fqid = qid.fqid;
+		dpaa2_q->tx_conf_queue = conf_q;
+	}
+
+	dpaa2_q->flow_id = flow_id;
+	dpaa2_q->tc_index = tc_id;
+	dpaa2_q->fqid = tx_fqid;
 	dpaa2_q->tm_sw_td = true;
+	node->parent->tc_id++;
 
 	return 0;
 }
 
-static void
+static int
 dpaa2_tm_sort_and_configure(struct rte_eth_dev *dev,
 			    struct dpaa2_tm_node **nodes, int n)
 {
 	struct dpaa2_tm_node *temp_node;
-	int i;
+	int i, ret;
 
 	if (n == 1) {
 		DPAA2_PMD_DEBUG("node id = %d, priority = %d, index = %d",
 				nodes[n - 1]->id, nodes[n - 1]->priority,
 				n - 1);
-		dpaa2_tm_configure_queue(dev, nodes[n - 1]);
-		return;
+		return dpaa2_tm_configure_queue(dev, nodes[n - 1]);
 	}
 
 	for (i = 0; i < n - 1; i++) {
@@ -678,13 +734,17 @@ dpaa2_tm_sort_and_configure(struct rte_eth_dev *dev,
 			nodes[i + 1] = temp_node;
 		}
 	}
-	dpaa2_tm_sort_and_configure(dev, nodes, n - 1);
+	ret = dpaa2_tm_sort_and_configure(dev, nodes, n - 1);
+	if (ret)
+		return ret;
 
 	DPAA2_PMD_DEBUG("node id = %d, priority = %d, index = %d",
 			nodes[n - 1]->id, nodes[n - 1]->priority,
 			n - 1);
-	dpaa2_tm_configure_queue(dev, nodes[n - 1]);
+	return dpaa2_tm_configure_queue(dev, nodes[n - 1]);
 }
+
+#define BYTES_2_MBITS(bytes) ((bytes) / (1024 * 1024) * 8)
 
 static int
 dpaa2_hierarchy_commit(struct rte_eth_dev *dev, int clear_on_fail,
@@ -696,6 +756,33 @@ dpaa2_hierarchy_commit(struct rte_eth_dev *dev, int clear_on_fail,
 	struct fsl_mc_io *dpni = (struct fsl_mc_io *)dev->process_private;
 	int ret, t;
 	bool conf_schedule = false;
+	uint16_t n_leaves = 0;
+	struct dpni_tx_shaping_cfg tx_cr_shaper, tx_er_shaper;
+	uint32_t param;
+	struct rte_tm_shaper_params *params;
+
+	if (dev->data->dev_started || priv->tm_mapping_frozen) {
+		ret = -rte_tm_error_set(error, EBUSY, RTE_TM_ERROR_TYPE_UNSPECIFIED,
+			NULL, "TM hierarchy must be committed before the first port enable\n");
+		goto out;
+	}
+	LIST_FOREACH(node, &priv->nodes, next) {
+		if (node->level_id != QUEUE_LEVEL)
+			continue;
+		if (node->id >= dev->data->nb_tx_queues ||
+				!dev->data->tx_queues[node->id]) {
+			ret = -rte_tm_error_set(error, EINVAL, RTE_TM_ERROR_TYPE_NODE_ID,
+				NULL, "TM leaf requires a configured Tx queue\n");
+			goto out;
+		}
+		n_leaves++;
+	}
+	/* Unmapped queues could otherwise alias a remapped channel/TC. */
+	if (n_leaves != dev->data->nb_tx_queues) {
+		ret = -rte_tm_error_set(error, EINVAL, RTE_TM_ERROR_TYPE_UNSPECIFIED,
+			NULL, "Every configured Tx queue must have a TM leaf\n");
+		goto out;
+	}
 
 	/* Populate TCs */
 	LIST_FOREACH(channel_node, &priv->nodes, next) {
@@ -705,13 +792,14 @@ dpaa2_hierarchy_commit(struct rte_eth_dev *dev, int clear_on_fail,
 		if (channel_node->level_id != CHANNEL_LEVEL)
 			continue;
 
+		channel_node->tc_id = 0;
 		LIST_FOREACH(leaf_node, &priv->nodes, next) {
 			if (leaf_node->level_id == LNI_LEVEL ||
 			    leaf_node->level_id == CHANNEL_LEVEL)
 				continue;
 
 			if (leaf_node->parent == channel_node) {
-				if (i >= DPNI_MAX_TC) {
+				if (i >= priv->num_tx_tc || i >= DPNI_MAX_TC) {
 					ret = -rte_tm_error_set(error, EINVAL,
 						RTE_TM_ERROR_TYPE_UNSPECIFIED, NULL,
 						"More children than supported\n");
@@ -722,27 +810,33 @@ dpaa2_hierarchy_commit(struct rte_eth_dev *dev, int clear_on_fail,
 		}
 		if (i > 0) {
 			DPAA2_PMD_DEBUG("Configure queues");
-			dpaa2_tm_sort_and_configure(dev, nodes, i);
+			ret = dpaa2_tm_sort_and_configure(dev, nodes, i);
+			if (ret) {
+				ret = -rte_tm_error_set(error, -ret,
+					RTE_TM_ERROR_TYPE_UNSPECIFIED, NULL,
+					"Failed to configure TM Tx queues\n");
+				goto out;
+			}
 		}
 	}
 
 	/* Shaping */
 	LIST_FOREACH(node, &priv->nodes, next) {
 		if (node->type == NON_LEAF_NODE) {
-			if (!node->profile)
+			if (!node->profile && node->level_id != CHANNEL_LEVEL)
 				continue;
-			struct dpni_tx_shaping_cfg tx_cr_shaper, tx_er_shaper;
-			uint32_t param = 0;
+			memset(&tx_cr_shaper, 0, sizeof(tx_cr_shaper));
+			memset(&tx_er_shaper, 0, sizeof(tx_er_shaper));
+			param = 0;
 
-			tx_cr_shaper.max_burst_size =
-				node->profile->params.committed.size;
-			tx_cr_shaper.rate_limit =
-				(node->profile->params.committed.rate /
-				(1024 * 1024)) * 8;
-			tx_er_shaper.max_burst_size =
-				node->profile->params.peak.size;
-			tx_er_shaper.rate_limit =
-				(node->profile->params.peak.rate / (1024 * 1024)) * 8;
+			/* A channel without a profile must not retain a previous shaper. */
+			if (node->profile) {
+				params = &node->profile->params;
+				tx_cr_shaper.max_burst_size = params->committed.size;
+				tx_cr_shaper.rate_limit = BYTES_2_MBITS(params->committed.rate);
+				tx_er_shaper.max_burst_size = params->peak.size;
+				tx_er_shaper.rate_limit = BYTES_2_MBITS(params->peak.rate);
+			}
 			/* root node */
 			if (node->parent == NULL) {
 				DPAA2_PMD_DEBUG("LNI S.rate = %u, burst =%u",
