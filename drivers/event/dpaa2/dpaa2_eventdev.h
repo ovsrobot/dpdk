@@ -5,9 +5,13 @@
 #ifndef __DPAA2_EVENTDEV_H__
 #define __DPAA2_EVENTDEV_H__
 
+#include <stdbool.h>
+#include <sys/types.h>
+
 #include <eventdev_pmd.h>
 #include <eventdev_pmd_vdev.h>
 #include <rte_atomic.h>
+#include <rte_spinlock.h>
 #include <mc/fsl_dpcon.h>
 #include <mc/fsl_mc_sys.h>
 
@@ -64,17 +68,35 @@ struct dpaa2_eventq {
 	struct dpaa2_queue *dpci_txqs[DPAA2_EVENTQ_LINK_CONF_MAX];
 };
 
-struct dpaa2_port {
+struct dpaa2_event_port {
 	struct dpaa2_eventdev *priv;
+	struct rte_eventdev_data *data;
+	pid_t owner_pid;
+	enum rte_proc_type_t owner_type;
+	struct dpaa2_dpio_dev *dpio_dev;
+	const struct qbman_result *pending_dq;
+	bool is_config;
+	bool cleanup_pending;
+	bool push_enabled;
+	rte_spinlock_t port_lock;
+	uint32_t channel_mask;
+	uint32_t linked_queues;
 	struct dpaa2_eventq *evq_info[DPAA2_EVENT_MAX_QUEUES];
+	uint8_t channel_index[DPAA2_EVENT_MAX_QUEUES];
 	uint8_t port_id;
 	uint8_t num_linked_evq;
-	uint8_t is_port_linked;
 	uint64_t timeout_us;
 };
 
 struct dpaa2_eventdev {
 	struct dpaa2_eventq evq_info[DPAA2_EVENT_MAX_QUEUES];
+	/* Slots are keyed by process owner and port_id, not by their array index. */
+	struct dpaa2_event_port **ev_ports;
+	uint16_t ports_capacity;
+	rte_spinlock_t ports_lock;
+	bool quiesced;
+
+	RTE_ATOMIC(bool) multiprocess;
 	uint32_t dequeue_timeout_ns;
 	uint8_t max_event_queues;
 	uint8_t nb_event_queues;

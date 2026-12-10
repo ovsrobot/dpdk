@@ -1353,6 +1353,7 @@ dpaa2_dev_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
 	dpaa2_dev_rx_print_mbuf_result(priv, ev->mbuf, rxq);
 
 	dpaa2_dq_atomic_save(dq, ev->mbuf, dpio_dev);
+	ev->impl_opaque = qbman_get_dqrr_idx(dq) + 1;
 }
 
 void __rte_hot

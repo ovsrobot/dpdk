@@ -65,6 +65,19 @@ static uint32_t io_space_count;
 /* Variable to hold the portal_key, once created.*/
 static pthread_key_t dpaa2_portal_key;
 
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_get_available_count)
+uint32_t
+dpaa2_dpio_get_available_count(void)
+{
+	struct dpaa2_dpio_dev *dpio;
+	uint32_t count = 0;
+
+	TAILQ_FOREACH(dpio, &dpio_dev_list, next)
+		if (!rte_atomic_load_explicit(&dpio->ref_count, rte_memory_order_relaxed))
+			count++;
+	return count;
+}
+
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_get_ring_sizes)
 int
 dpaa2_dpio_get_ring_sizes(const struct dpaa2_dpio_dev *dpio,
@@ -475,7 +488,7 @@ rte_dpaa2_alloc_dpio_device(void)
 	}
 
 #ifdef RTE_EVENT_DPAA2
-	if (dpaa2_dpio_intr_init(dpio_dev, 1, 0, false)) {
+	if (dpaa2_dpio_intr_init(dpio_dev, 1, 0, true)) {
 		DPAA2_BUS_ERR("Interrupt registration failed for dpio");
 		goto release;
 	}

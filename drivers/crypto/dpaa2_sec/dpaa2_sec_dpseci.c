@@ -4195,6 +4195,7 @@ dpaa2_sec_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
 
 	crypto_op = dpaa2_sec_fd_to_mbuf(fd, qp);
 	dpaa2_dq_atomic_save(dq, crypto_op->sym->m_src, dpio_dev);
+	ev->impl_opaque = qbman_get_dqrr_idx(dq) + 1;
 	ev->event_ptr = crypto_op;
 }
 

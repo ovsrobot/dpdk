@@ -3,12 +3,14 @@
  */
 
 #include <errno.h>
+#include <unistd.h>
 
 #include <rte_stdatomic.h>
 #include <rte_common.h>
 #include <rte_cycles.h>
 #include <rte_debug.h>
 #include <rte_eal.h>
+#include <rte_errno.h>
 #include <rte_ethdev.h>
 #include <rte_eventdev.h>
 #include <rte_hexdump.h>
@@ -23,11 +25,12 @@
 #include <rte_test.h>
 #include <bus_fslmc_driver.h>
 #include <dpaa2_hw_pvt.h>
+#include <dpaa2_hw_dpio.h>
 
 #include "dpaa2_eventdev.h"
 #include "dpaa2_eventdev_logs.h"
 
-#define MAX_PORTS 4
+#define MAX_PORTS 4U
 #define NUM_PACKETS (1 << 18)
 #define MAX_EVENTS  8
 #define DPAA2_TEST_RUN(setup, teardown, test) \
@@ -183,10 +186,19 @@ testsuite_setup(void)
 	return 0;
 }
 
-static void
+static int
 testsuite_teardown(void)
 {
-	rte_event_dev_close(evdev);
+	int ret;
+
+	if (failed || eventdev_test_mempool) {
+		DPAA2_EVENTDEV_ERR("Selftest cleanup incomplete; retaining event resources");
+		return -EBUSY;
+	}
+	ret = rte_event_dev_close(evdev);
+	if (ret)
+		DPAA2_EVENTDEV_ERR("Selftest event close failed: %d", ret);
+	return ret;
 }
 
 static void
@@ -195,7 +207,7 @@ devconf_set_default_sane_values(struct rte_event_dev_config *dev_conf,
 {
 	memset(dev_conf, 0, sizeof(struct rte_event_dev_config));
 	dev_conf->dequeue_timeout_ns = info->min_dequeue_timeout_ns;
-	dev_conf->nb_event_ports = info->max_event_ports;
+	dev_conf->nb_event_ports = 1;
 	dev_conf->nb_event_queues = info->max_event_queues;
 	dev_conf->nb_event_queue_flows = info->max_event_queue_flows;
 	dev_conf->nb_event_port_dequeue_depth =
@@ -212,23 +224,49 @@ enum {
 	TEST_EVENTDEV_SETUP_DEFAULT,
 	TEST_EVENTDEV_SETUP_PRIORITY,
 	TEST_EVENTDEV_SETUP_DEQUEUE_TIMEOUT,
+	TEST_EVENTDEV_SETUP_REVERSE_PORTS,
 };
 
 static int
-_eventdev_setup(int mode)
+eventdev_link_consumers(uint32_t consumers)
 {
-	int i, ret;
+	uint8_t queues[RTE_EVENT_MAX_QUEUES_PER_DEV];
+	uint8_t priorities[RTE_EVENT_MAX_QUEUES_PER_DEV];
+	uint32_t ports, queue_count, port;
+	int links;
+
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
+		RTE_EVENT_DEV_ATTR_PORT_COUNT, &ports), "Port count get failed");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
+		RTE_EVENT_DEV_ATTR_QUEUE_COUNT, &queue_count), "Queue count get failed");
+	RTE_TEST_ASSERT(consumers <= ports, "Too many consumer ports");
+	for (port = 0; port < ports; port++) {
+		links = rte_event_port_links_get(evdev, port, queues, priorities);
+		RTE_TEST_ASSERT(links >= 0, "Failed to get port links");
+		RTE_TEST_ASSERT_EQUAL(rte_event_port_unlink(evdev, port, NULL, 0),
+			links, "Failed to unlink port %u", port);
+	}
+	for (port = 0; port < consumers; port++)
+		RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, port, NULL, NULL, 0),
+			(int)queue_count, "Failed to link consumer port %u", port);
+	return 0;
+}
+
+static int
+_eventdev_setup(int mode, uint32_t ports)
+{
+	int ret;
 	struct rte_event_dev_config dev_conf;
+	struct rte_event_queue_conf queue_conf;
 	struct rte_event_dev_info info;
 	const char *pool_name = "evdev_dpaa2_test_pool";
+	uint32_t port_count, queue_count, step, i, port_id;
 
 	/* Create and destroy pool for each test case to make it standalone */
 	eventdev_test_mempool = rte_pktmbuf_pool_create(pool_name,
-					MAX_EVENTS,
-					0 /*MBUF_CACHE_SIZE*/,
-					0,
-					512, /* Use very small mbufs */
-					rte_socket_id());
+		MAX_EVENTS, 0 /*MBUF_CACHE_SIZE*/,
+		0, 512, /* Use very small mbufs */
+		rte_socket_id());
 	if (!eventdev_test_mempool) {
 		dpaa2_evdev_err("ERROR creating mempool");
 		return -1;
@@ -241,21 +279,27 @@ _eventdev_setup(int mode)
 				info.max_num_events, MAX_EVENTS);
 
 	devconf_set_default_sane_values(&dev_conf, &info);
+	dev_conf.nb_event_ports = RTE_MIN(ports, info.max_event_ports);
+	if (mode == TEST_EVENTDEV_SETUP_REVERSE_PORTS) {
+		dev_conf.nb_event_queues = RTE_MIN((uint32_t)info.max_event_queues, 2U);
+		if (dev_conf.nb_event_ports < 2 || dev_conf.nb_event_queues < 2) {
+			DPAA2_EVENTDEV_WARN("Port-order test requires two ports and queues");
+			return -ENOTSUP;
+		}
+	}
 	if (mode == TEST_EVENTDEV_SETUP_DEQUEUE_TIMEOUT)
 		dev_conf.event_dev_cfg |= RTE_EVENT_DEV_CFG_PER_DEQUEUE_TIMEOUT;
 
 	ret = rte_event_dev_configure(evdev, &dev_conf);
 	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to configure eventdev");
 
-	uint32_t queue_count;
 	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
-			    RTE_EVENT_DEV_ATTR_QUEUE_COUNT,
-			    &queue_count), "Queue count get failed");
+		RTE_EVENT_DEV_ATTR_QUEUE_COUNT, &queue_count),
+		"Queue count get failed");
 
 	if (mode == TEST_EVENTDEV_SETUP_PRIORITY) {
 		if (queue_count > 8) {
-			dpaa2_evdev_err(
-				"test expects the unique priority per queue");
+			dpaa2_evdev_err("test expects the unique priority per queue");
 			return -ENOTSUP;
 		}
 
@@ -263,40 +307,32 @@ _eventdev_setup(int mode)
 		 * RTE_EVENT_DEV_PRIORITY_HIGHEST to
 		 * RTE_EVENT_DEV_PRIORITY_LOWEST
 		 */
-		uint8_t step = (RTE_EVENT_DEV_PRIORITY_LOWEST + 1) /
-				queue_count;
-		for (i = 0; i < (int)queue_count; i++) {
-			struct rte_event_queue_conf queue_conf;
-
-			ret = rte_event_queue_default_conf_get(evdev, i,
-						&queue_conf);
-			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to get def_conf%d",
-					i);
+		step = (RTE_EVENT_DEV_PRIORITY_LOWEST + 1) / queue_count;
+		for (i = 0; i < queue_count; i++) {
+			ret = rte_event_queue_default_conf_get(evdev, i, &queue_conf);
+			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to get def_conf%d", i);
 			queue_conf.priority = i * step;
 			ret = rte_event_queue_setup(evdev, i, &queue_conf);
-			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup queue=%d",
-					i);
+			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup queue=%d", i);
 		}
 
 	} else {
 		/* Configure event queues with default priority */
-		for (i = 0; i < (int)queue_count; i++) {
+		for (i = 0; i < queue_count; i++) {
 			ret = rte_event_queue_setup(evdev, i, NULL);
-			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup queue=%d",
-					i);
+			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup queue=%d", i);
 		}
 	}
 	/* Configure event ports */
-	uint32_t port_count;
 	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
-				RTE_EVENT_DEV_ATTR_PORT_COUNT,
-				&port_count), "Port count get failed");
-	for (i = 0; i < (int)port_count; i++) {
-		ret = rte_event_port_setup(evdev, i, NULL);
-		RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup port=%d", i);
-		ret = rte_event_port_link(evdev, i, NULL, NULL, 0);
-		RTE_TEST_ASSERT(ret >= 0, "Failed to link all queues port=%d",
-				i);
+		RTE_EVENT_DEV_ATTR_PORT_COUNT, &port_count),
+		"Port count get failed");
+	for (i = 0; i < port_count; i++) {
+		port_id = mode == TEST_EVENTDEV_SETUP_REVERSE_PORTS ?
+			(port_count - i - 1) : i;
+
+		ret = rte_event_port_setup(evdev, port_id, NULL);
+		RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup port=%d", port_id);
 	}
 
 	ret = rte_event_dev_start(evdev);
@@ -308,14 +344,265 @@ _eventdev_setup(int mode)
 static int
 eventdev_setup(void)
 {
-	return _eventdev_setup(TEST_EVENTDEV_SETUP_DEFAULT);
+	return _eventdev_setup(TEST_EVENTDEV_SETUP_DEFAULT, 1);
+}
+
+static int
+eventdev_setup_workers(void)
+{
+	uint32_t workers = RTE_MIN(MAX_PORTS, rte_lcore_count() - 1);
+
+	return _eventdev_setup(TEST_EVENTDEV_SETUP_DEFAULT, RTE_MAX(workers, 1U));
+}
+
+static int
+eventdev_setup_ports(void)
+{
+	return _eventdev_setup(TEST_EVENTDEV_SETUP_DEFAULT, MAX_PORTS);
+}
+
+static int
+eventdev_setup_pair(void)
+{
+	return _eventdev_setup(TEST_EVENTDEV_SETUP_REVERSE_PORTS, 2);
+}
+
+static int
+eventdev_setup_reconfigure(void)
+{
+	struct rte_event_dev_info info;
+	int ret;
+
+	ret = rte_event_dev_info_get(evdev, &info);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to get event port capacity");
+	if (info.max_event_ports < 2) {
+		DPAA2_EVENTDEV_WARN("Port reconfiguration test requires two local DPIOs");
+		return -ENOTSUP;
+	}
+	return eventdev_setup();
+}
+
+static int
+test_port_dpio_ownership(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_event_port *ev_port, *other;
+	uint32_t ports, i, j;
+
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
+		RTE_EVENT_DEV_ATTR_PORT_COUNT, &ports), "Port count get failed");
+	RTE_TEST_ASSERT_EQUAL(ports, 2, "Expected two event ports");
+	for (i = 0; i < ports; i++) {
+		ev_port = dev->data->ports[i];
+		RTE_TEST_ASSERT_NOT_NULL(ev_port, "Missing event port %u", i);
+		RTE_TEST_ASSERT_EQUAL(ev_port->port_id, i, "Logical port ID changed");
+		RTE_TEST_ASSERT_EQUAL(ev_port->owner_type, RTE_PROC_PRIMARY,
+			"Primary port has a foreign owner");
+		RTE_TEST_ASSERT_NOT_NULL(ev_port->dpio_dev, "Port %u has no DPIO", i);
+		for (j = 0; j < i; j++) {
+			other = dev->data->ports[j];
+			RTE_TEST_ASSERT(ev_port->dpio_dev != other->dpio_dev,
+				"Ports %u and %u share a DPIO", i, j);
+		}
+	}
+	return 0;
+}
+
+static int
+test_reconfigure_unsetup_port(void)
+{
+	struct rte_event_dev_config conf = rte_eventdevs[evdev].data->dev_conf;
+	int ret;
+
+	rte_event_dev_stop(evdev);
+	conf.nb_event_ports = 2;
+	ret = rte_event_dev_configure(evdev, &conf);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to add an unconfigured port");
+	conf.nb_event_ports = 1;
+	ret = rte_event_dev_configure(evdev, &conf);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to release an unconfigured port");
+	return 0;
+}
+
+static int
+test_port_capacity(void)
+{
+	struct rte_event_dev_info info;
+	uint32_t ports, capacity;
+
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
+		RTE_EVENT_DEV_ATTR_PORT_COUNT, &ports), "Port count get failed");
+	capacity = dpaa2_dpio_get_available_count() + ports;
+	capacity = RTE_MIN(capacity, (uint32_t)RTE_EVENT_MAX_PORTS_PER_DEV);
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_info_get(evdev, &info),
+		"Failed to get event dev info");
+	RTE_TEST_ASSERT_EQUAL(info.max_event_ports, RTE_MIN(capacity, rte_lcore_count()),
+		"Port capacity includes unavailable DPIOs or excludes owned DPIOs");
+	RTE_TEST_ASSERT_EQUAL(ports, 1, "Single-consumer setup reserved extra DPIOs");
+	return 0;
+}
+
+static int
+test_unlink_failure_preserves_push(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_event_port *ev_port = dev->data->ports[0];
+	struct dpaa2_dpcon_dev *dpcon = priv->evq_info[0].dpcon;
+	struct rte_event ev;
+	uint32_t saved_id;
+	uint16_t got;
+	uint8_t queue = 0;
+	bool saved_quiesced;
+	int enabled, before, after, ret;
+
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1), "Failed to link test queues");
+	for (enabled = 0; enabled < 2; enabled++) {
+		if (enabled) {
+			got = rte_event_dequeue_burst(evdev, 0, &ev, 1, 0);
+			RTE_TEST_ASSERT_EQUAL(got, 0, "Unexpected event in unlink test");
+		}
+		qbman_swp_push_get(ev_port->dpio_dev->sw_portal,
+			ev_port->channel_index[queue], &before);
+		RTE_TEST_ASSERT_EQUAL(before, enabled, "Unexpected initial push state");
+		/* Reject the MC command without altering the registered channel. */
+		saved_id = dpcon->dpcon_id;
+		dpcon->dpcon_id = UINT32_MAX;
+		ret = rte_event_port_unlink(evdev, 0, &queue, 1);
+		dpcon->dpcon_id = saved_id;
+		qbman_swp_push_get(ev_port->dpio_dev->sw_portal,
+			ev_port->channel_index[queue], &after);
+		RTE_TEST_ASSERT_EQUAL(ret, 0, "Invalid DPCON unlink did not fail");
+		RTE_TEST_ASSERT_EQUAL(after, before, "Failed unlink changed portal push state");
+		RTE_TEST_ASSERT_EQUAL(ev_port->push_enabled, enabled,
+			"Failed unlink changed the software push state");
+	}
+	/* A remote process may stop the device before this process changes links. */
+	saved_quiesced = priv->quiesced;
+	priv->quiesced = true;
+	saved_id = dpcon->dpcon_id;
+	dpcon->dpcon_id = UINT32_MAX;
+	ret = rte_event_port_unlink(evdev, 0, &queue, 1);
+	dpcon->dpcon_id = saved_id;
+	priv->quiesced = saved_quiesced;
+	qbman_swp_push_get(ev_port->dpio_dev->sw_portal,
+		ev_port->channel_index[queue], &after);
+	RTE_TEST_ASSERT_EQUAL(ret, 0, "Invalid stopped-device unlink did not fail");
+	RTE_TEST_ASSERT_EQUAL(after, 0, "Stopped-device unlink re-enabled push");
+	RTE_TEST_ASSERT(!ev_port->push_enabled, "Stopped-device push state is inconsistent");
+	got = rte_event_dequeue_burst(evdev, 0, &ev, 1, 0);
+
+	RTE_TEST_ASSERT_EQUAL(got, 0, "Unexpected event after unlink failure");
+	qbman_swp_push_get(ev_port->dpio_dev->sw_portal,
+		ev_port->channel_index[queue], &after);
+	RTE_TEST_ASSERT_EQUAL(after, 1, "Dequeue did not re-enable the local portal");
+	return 0;
+}
+
+static int
+test_secondary_process_evports(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_dpio_dev *per_lcore, *config_dpio, *local_dpio, *reused_dpio;
+	struct rte_event_dev_info info;
+	struct dpaa2_event_port *ev_port, *runtime;
+	pid_t pid = getpid();
+	struct rte_event release = {
+		.op = RTE_EVENT_OP_RELEASE,
+		.sched_type = RTE_SCHED_TYPE_PARALLEL,
+	};
+	uint32_t ports, limit, checked = 0, slot, matches;
+	uint8_t port_id;
+	uint16_t accepted;
+	bool configured, foreign;
+
+	per_lcore = DPAA2_PER_LCORE_DPIO;
+
+	if (!dev->data->dev_started || priv->quiesced) {
+		DPAA2_EVENTDEV_WARN("Secondary ev_port selftest requires a started primary device");
+		return -ENOTSUP;
+	}
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
+		RTE_EVENT_DEV_ATTR_PORT_COUNT, &ports), "Failed to get event port count");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_info_get(evdev, &info),
+		"Failed to get secondary event capabilities");
+	limit = RTE_MIN((uint32_t)info.max_event_ports, 2U);
+	for (port_id = 0; port_id < ports && checked < limit; port_id++) {
+		ev_port = dev->data->ports[port_id];
+		if (!ev_port)
+			continue;
+		local_dpio = NULL;
+		reused_dpio = NULL;
+		matches = 0;
+		configured = false;
+		config_dpio = ev_port->dpio_dev;
+		foreign = ev_port->owner_type != RTE_PROC_SECONDARY || ev_port->owner_pid != pid;
+		accepted = rte_event_enqueue_burst(evdev, port_id, &release, 1);
+		if (!accepted && (rte_errno == ENODEV || rte_errno == ENOSPC))
+			break;
+		RTE_TEST_ASSERT_EQUAL(accepted, 1, "Process-local DPIO allocation failed");
+		RTE_TEST_ASSERT(per_lcore == DPAA2_PER_LCORE_DPIO,
+			"Event port changed the per-lcore DPIO");
+		rte_spinlock_lock(&priv->ports_lock);
+		for (slot = 0; slot < priv->ports_capacity; slot++) {
+			runtime = priv->ev_ports[slot];
+			if (runtime == ev_port)
+				configured = true;
+			if (runtime && runtime->port_id == port_id &&
+				runtime->owner_type == RTE_PROC_SECONDARY &&
+				runtime->owner_pid == pid) {
+				matches++;
+				local_dpio = runtime->dpio_dev;
+			}
+		}
+		rte_spinlock_unlock(&priv->ports_lock);
+		RTE_TEST_ASSERT(configured, "Logical port lost its shared configuration slot");
+		RTE_TEST_ASSERT_EQUAL(matches, 1, "Expected exactly one local runtime slot");
+		RTE_TEST_ASSERT_NOT_NULL(local_dpio, "Local event port has no DPIO");
+		if (foreign) {
+			RTE_TEST_ASSERT(ev_port->dpio_dev == config_dpio,
+				"Secondary overwrote another process's DPIO");
+			RTE_TEST_ASSERT(local_dpio != config_dpio,
+				"Same port ID reused another process's DPIO");
+		}
+		accepted = rte_event_enqueue_burst(evdev, port_id, &release, 1);
+		RTE_TEST_ASSERT_EQUAL(accepted, 1, "Cached process-local DPIO lookup failed");
+		matches = 0;
+		rte_spinlock_lock(&priv->ports_lock);
+		for (slot = 0; slot < priv->ports_capacity; slot++) {
+			runtime = priv->ev_ports[slot];
+			if (runtime && runtime->port_id == port_id &&
+				runtime->owner_type == RTE_PROC_SECONDARY &&
+				runtime->owner_pid == pid) {
+				matches++;
+				reused_dpio = runtime->dpio_dev;
+			}
+		}
+		rte_spinlock_unlock(&priv->ports_lock);
+		RTE_TEST_ASSERT_EQUAL(matches, 1, "Repeated access changed the runtime count");
+		RTE_TEST_ASSERT(reused_dpio == local_dpio,
+			"Repeated access did not reuse the DPIO");
+		checked++;
+	}
+	if (!checked) {
+		DPAA2_EVENTDEV_WARN("No local DPIO available for secondary ev_port selftest");
+		return -ENOTSUP;
+	}
+	DPAA2_EVENTDEV_INFO("Secondary ev_port selftest passed for %u ports", checked);
+	return 0;
 }
 
 static void
 eventdev_teardown(void)
 {
+	if (failed) {
+		DPAA2_EVENTDEV_ERR("Selftest failed before drain completed");
+		return;
+	}
 	rte_event_dev_stop(evdev);
 	rte_mempool_free(eventdev_test_mempool);
+	eventdev_test_mempool = NULL;
 }
 
 static void
@@ -414,6 +701,78 @@ generate_random_events(const unsigned int total_events)
 	return ret;
 }
 
+static int
+test_atomic_cpu_context(void)
+{
+	struct dpaa2_event_port *ev_port = rte_eventdevs[evdev].data->ports[0];
+	struct rte_event ev = {
+		.event_type = RTE_EVENT_TYPE_CPU,
+		.op = RTE_EVENT_OP_NEW,
+		.sched_type = RTE_SCHED_TYPE_ATOMIC,
+		.queue_id = 0,
+		.u64 = UINT64_C(0x12345678),
+	};
+	struct rte_event new_event;
+	uint64_t deadline;
+	uint16_t received;
+	uint8_t held_index;
+
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1),
+		"Failed to configure the CPU event consumer");
+	received = rte_event_enqueue_burst(evdev, 0, &ev, 1);
+	RTE_TEST_ASSERT_EQUAL(received, 1, "Failed to inject a CPU event");
+	deadline = rte_get_timer_cycles() + rte_get_timer_hz();
+	do {
+		received = rte_event_dequeue_burst(evdev, 0, &ev, 1, 0);
+		if (received || rte_get_timer_cycles() >= deadline)
+			break;
+	} while (1);
+	RTE_TEST_ASSERT_EQUAL(received, 1, "CPU event dequeue timed out");
+	RTE_TEST_ASSERT_EQUAL(ev.u64, UINT64_C(0x12345678), "CPU event payload changed");
+	RTE_TEST_ASSERT(ev.impl_opaque, "Missing atomic event context");
+	ev.op = RTE_EVENT_OP_FORWARD;
+	received = rte_event_enqueue_burst(evdev, 0, &ev, 1);
+	RTE_TEST_ASSERT_EQUAL(received, 1, "CPU atomic forward failed");
+	deadline = rte_get_timer_cycles() + rte_get_timer_hz();
+	do {
+		received = rte_event_dequeue_burst(evdev, 0, &ev, 1, 0);
+		if (received || rte_get_timer_cycles() >= deadline)
+			break;
+	} while (1);
+	RTE_TEST_ASSERT_EQUAL(received, 1, "Forwarded CPU event dequeue timed out");
+	RTE_TEST_ASSERT_EQUAL(ev.u64, UINT64_C(0x12345678), "Forward changed the CPU payload");
+	RTE_TEST_ASSERT(ev.impl_opaque, "Forwarded event has no atomic context");
+	held_index = ev.impl_opaque - 1;
+	RTE_TEST_ASSERT(held_index < RTE_DIM(ev_port->dpio_dev->dpaa2_held_bufs.mbuf),
+		"Atomic event returned an invalid token");
+	new_event = ev;
+	new_event.op = RTE_EVENT_OP_NEW;
+	new_event.sched_type = RTE_SCHED_TYPE_PARALLEL;
+	received = rte_event_enqueue_burst(evdev, 0, &new_event, 1);
+	RTE_TEST_ASSERT_EQUAL(received, 1, "Failed to inject NEW event with a context token");
+	RTE_TEST_ASSERT(ev_port->dpio_dev->dpaa2_held_bufs.dqrr_held &
+		(UINT64_C(1) << held_index), "NEW event released an existing atomic context");
+	ev.op = RTE_EVENT_OP_RELEASE;
+	ev.event_type = RTE_EVENT_TYPE_CRYPTODEV;
+	ev.queue_id = UINT8_MAX;
+	ev.sched_type = RTE_SCHED_TYPE_PARALLEL;
+	ev.event_ptr = NULL;
+	received = rte_event_enqueue_burst(evdev, 0, &ev, 1);
+	RTE_TEST_ASSERT_EQUAL(received, 1, "Payload-independent release failed");
+	RTE_TEST_ASSERT(!(ev_port->dpio_dev->dpaa2_held_bufs.dqrr_held &
+		(UINT64_C(1) << held_index)), "Release did not retire the atomic context");
+	deadline = rte_get_timer_cycles() + rte_get_timer_hz();
+	do {
+		received = rte_event_dequeue_burst(evdev, 0, &ev, 1, 0);
+		if (received || rte_get_timer_cycles() >= deadline)
+			break;
+	} while (1);
+	RTE_TEST_ASSERT_EQUAL(received, 1, "Parallel CPU event dequeue timed out");
+	RTE_TEST_ASSERT_EQUAL(ev.u64, UINT64_C(0x12345678), "NEW event payload changed");
+	RTE_TEST_ASSERT_EQUAL(ev.impl_opaque, 0, "Parallel event retained atomic context");
+	return 0;
+}
+
 
 static int
 validate_event(struct rte_event *ev)
@@ -499,6 +858,8 @@ test_simple_enqdeq(uint8_t sched_type)
 {
 	int ret;
 
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1),
+		"Failed to configure the simple event consumer");
 	ret = inject_events(0 /*flow_id */,
 				RTE_EVENT_TYPE_CPU /* event_type */,
 				0 /* sub_event_type */,
@@ -534,6 +895,8 @@ test_multi_queue_enq_single_port_deq(void)
 {
 	int ret;
 
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1),
+		"Failed to configure the multi-queue consumer");
 	ret = generate_random_events(MAX_EVENTS);
 	if (ret)
 		return -1;
@@ -665,10 +1028,6 @@ test_multi_queue_enq_multi_port_deq(void)
 	uint32_t nr_ports;
 	int ret;
 
-	ret = generate_random_events(total_events);
-	if (ret)
-		return -1;
-
 	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
 				RTE_EVENT_DEV_ATTR_PORT_COUNT,
 				&nr_ports), "Port count get failed");
@@ -680,13 +1039,19 @@ test_multi_queue_enq_multi_port_deq(void)
 		return 0;
 	}
 
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(nr_ports),
+		"Failed to configure worker ports");
+	ret = generate_random_events(total_events);
+	if (ret)
+		return ret;
+
 	return launch_workers_and_wait(worker_multi_port_fn,
 					worker_multi_port_fn, total_events,
 					nr_ports, 0xff /* invalid */);
 }
 
-static
-void flush(uint8_t dev_id, struct rte_event event, void *arg)
+static void
+dpaa2_test_stop_flush_cb(uint8_t dev_id, struct rte_event event, void *arg)
 {
 	unsigned int *count = arg;
 
@@ -697,25 +1062,49 @@ void flush(uint8_t dev_id, struct rte_event event, void *arg)
 }
 
 static int
-test_dev_stop_flush(void)
+test_stop_restart_preserves_events(void)
 {
-	unsigned int total_events = MAX_EVENTS, count = 0;
-	int ret;
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_event_port *ev_port = dev->data->ports[0];
+	struct dpaa2_dpio_dev *dpio = ev_port->dpio_dev;
+	struct rte_event event = {
+		.event_type = RTE_EVENT_TYPE_CPU,
+		.op = RTE_EVENT_OP_NEW,
+		.sched_type = RTE_SCHED_TYPE_PARALLEL,
+		.queue_id = 0,
+		.u64 = UINT64_C(0x1234abcd),
+	}, received = {0};
+	uint64_t deadline;
+	unsigned int count = 0;
+	uint16_t got = 0;
+	int ret, cleanup_ret;
 
-	ret = generate_random_events(total_events);
-	if (ret)
-		return -1;
-
-	ret = rte_event_dev_stop_flush_callback_register(evdev, flush, &count);
-	if (ret)
-		return -2;
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1),
+		"Failed to configure the restart consumer");
+	got = rte_event_dequeue_burst(evdev, 0, &received, 1, 0);
+	RTE_TEST_ASSERT_EQUAL(got, 0, "Unexpected event before stop/restart");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_stop_flush_callback_register(evdev,
+		dpaa2_test_stop_flush_cb, &count), "Failed to register restart callback");
+	ret = rte_event_enqueue_burst(evdev, 0, &event, 1);
+	if (ret != 1) {
+		cleanup_ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
+		RTE_TEST_ASSERT_SUCCESS(cleanup_ret, "Failed to unregister stop callback");
+		RTE_TEST_ASSERT_EQUAL(ret, 1, "Failed to inject restart event");
+	}
 	rte_event_dev_stop(evdev);
-	ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
-	if (ret)
-		return -3;
-	RTE_TEST_ASSERT_EQUAL(total_events, count,
-				"count mismatch total_events=%d count=%d",
-				total_events, count);
+	ret = rte_event_dev_start(evdev);
+	if (!ret) {
+		deadline = rte_get_timer_cycles() + rte_get_timer_hz();
+		while (!got && rte_get_timer_cycles() < deadline)
+			got = rte_event_dequeue_burst(evdev, 0, &received, 1, 0);
+	}
+	cleanup_ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
+	RTE_TEST_ASSERT_SUCCESS(cleanup_ret, "Failed to unregister stop callback");
+	RTE_TEST_ASSERT_SUCCESS(ret, "Event device restart failed");
+	RTE_TEST_ASSERT_EQUAL(count, 0, "Stop invoked the registered callback");
+	RTE_TEST_ASSERT_EQUAL(got, 1, "Stop/restart lost the queued event");
+	RTE_TEST_ASSERT_EQUAL(received.u64, event.u64, "Restart payload changed");
+	RTE_TEST_ASSERT_EQUAL(ev_port->dpio_dev, dpio, "Stop/restart changed the DPIO");
 	return 0;
 }
 
@@ -879,6 +1268,8 @@ test_queue_to_port_multi_link(void)
 static void dpaa2_test_run(int (*setup)(void), void (*tdown)(void),
 		int (*test)(void), const char *name)
 {
+	if (failed)
+		return;
 	if (setup() < 0) {
 		DPAA2_EVENTDEV_INFO("Error setting up test %s", name);
 		unsupported++;
@@ -899,25 +1290,43 @@ static void dpaa2_test_run(int (*setup)(void), void (*tdown)(void),
 int
 test_eventdev_dpaa2(void)
 {
-	testsuite_setup();
+	struct dpaa2_eventdev *priv;
+	int ret;
 
+	ret = testsuite_setup();
+	if (ret)
+		return ret;
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return test_secondary_process_evports();
+	priv = rte_eventdevs[evdev].data->dev_private;
+	if (rte_atomic_load_explicit(&priv->multiprocess, rte_memory_order_acquire)) {
+		DPAA2_EVENTDEV_WARN("No primary instance without secondary users");
+		return -ENOTSUP;
+	}
+
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_port_capacity);
+	DPAA2_TEST_RUN(eventdev_setup_pair, eventdev_teardown, test_port_dpio_ownership);
+	DPAA2_TEST_RUN(eventdev_setup_reconfigure, eventdev_teardown,
+			test_reconfigure_unsetup_port);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_unlink_failure_preserves_push);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_stop_restart_preserves_events);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_atomic_seq_metadata);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_event_priority_mapping);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_atomic_cpu_context);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_simple_enqdeq_atomic);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_simple_enqdeq_parallel);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_multi_queue_enq_single_port_deq);
-	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
-			test_dev_stop_flush);
-	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+	DPAA2_TEST_RUN(eventdev_setup_workers, eventdev_teardown,
 			test_multi_queue_enq_multi_port_deq);
-	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+	DPAA2_TEST_RUN(eventdev_setup_ports, eventdev_teardown,
 			test_queue_to_port_single_link);
-	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+	DPAA2_TEST_RUN(eventdev_setup_pair, eventdev_teardown,
 			test_queue_to_port_multi_link);
 
 	DPAA2_EVENTDEV_INFO("Total tests   : %d", total);
@@ -925,10 +1334,10 @@ test_eventdev_dpaa2(void)
 	DPAA2_EVENTDEV_INFO("Failed        : %d", failed);
 	DPAA2_EVENTDEV_INFO("Not supported : %d", unsupported);
 
-	testsuite_teardown();
+	ret = testsuite_teardown();
 
 	if (failed)
 		return -1;
 
-	return 0;
+	return ret;
 }

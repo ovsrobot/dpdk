@@ -36,6 +36,19 @@ RTE_DECLARE_PER_LCORE(struct dpaa2_io_portal_t, _dpaa2_io);
 	RTE_PER_LCORE(_dpaa2_io).dpio_dev->dpaa2_held_bufs.mbuf[i]
 
 /**
+ * Count unallocated DPIOs created in this process.
+ *
+ * Call with DPIO creation and removal quiesced. This is a snapshot, not
+ * a reservation; concurrent portal allocation can change availability.
+ *
+ * @return
+ *   Number of created DPIOs with no owner.
+ */
+__rte_internal
+uint32_t
+dpaa2_dpio_get_available_count(void);
+
+/**
  * Query hardware ring depths without acquiring or binding a DPIO.
  *
  * Call after DPIO discovery, with DPIO creation and removal quiesced.

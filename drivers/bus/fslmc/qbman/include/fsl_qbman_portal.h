@@ -280,6 +280,7 @@ int qbman_swp_dequeue_get_timeout(struct qbman_swp *s, unsigned int *timeout);
  * @enabled: returned boolean to show whether the push dequeue is enabled for
  * the given channel.
  */
+__rte_internal
 void qbman_swp_push_get(struct qbman_swp *s, uint8_t channel_idx, int *enabled);
 
 /**

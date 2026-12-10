@@ -152,9 +152,12 @@ dpaa2_dq_atomic_save(const struct qbman_result *dq, struct rte_mbuf *mbuf,
 	struct dpaa2_portal_dqrr *held = &dpio->dpaa2_held_bufs;
 	uint8_t index = qbman_get_dqrr_idx(dq);
 
-	dpaa2_seq(mbuf)->seqn = QBMAN_ENQUEUE_FLAG_DCA | index;
-	dpaa2_seq(mbuf)->seq_dpio_dq = dpio;
-	dpaa2_seq(mbuf)->generation = ++held->generation[index];
+	held->generation[index]++;
+	if (mbuf) {
+		dpaa2_seq(mbuf)->seqn = QBMAN_ENQUEUE_FLAG_DCA | index;
+		dpaa2_seq(mbuf)->seq_dpio_dq = dpio;
+		dpaa2_seq(mbuf)->generation = held->generation[index];
+	}
 	held->mbuf[index] = mbuf;
 	held->dqrr_held |= UINT64_C(1) << index;
 	held->dqrr_size++;

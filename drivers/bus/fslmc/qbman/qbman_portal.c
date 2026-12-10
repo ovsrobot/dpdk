@@ -1800,12 +1800,13 @@ int qbman_swp_enqueue_multiple_desc(struct qbman_swp *s,
 /* Static (push) dequeue */
 /*************************/
 
+RTE_EXPORT_INTERNAL_SYMBOL(qbman_swp_push_get)
 void qbman_swp_push_get(struct qbman_swp *s, uint8_t channel_idx, int *enabled)
 {
 	uint16_t src = (s->sdq >> QB_SDQCR_SRC_SHIFT) & QB_SDQCR_SRC_MASK;
 
 	QBMAN_BUG_ON(channel_idx > 15);
-	*enabled = src | (1 << channel_idx);
+	*enabled = !!(src & (1U << channel_idx));
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(qbman_swp_push_set)

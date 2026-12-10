@@ -99,6 +99,80 @@ but this does not confirm that the hardware destination was reset.
 For crypto queue pairs, an MC detach error is returned and software attachment
 state is retained.
 
+Event ports and software portals
+--------------------------------
+
+Each process uses its own dedicated DPIO for an event port.
+Primary port setup reserves a DPIO; other processes reserve a local DPIO
+on their first datapath call. Repeated access reuses the same reservation.
+Event operations do not use the calling thread's per-lcore portal.
+The existing FSLMC process partitioning and Ethernet/crypto Tx portal
+requirements are unchanged; leave sufficient DPIOs for those datapaths.
+Concurrent processes must select non-overlapping DPIO pools.
+
+Logical port configurations and process runtimes use a dynamically grown
+shared slot table. Its total capacity across all processes is
+``RTE_EVENT_MAX_PORTS_PER_DEV``; exhaustion reports ``ENOSPC``.
+Slots are distinguished by process ownership and logical port ID.
+A fresh secondary probe rejects leftover same-PID DPIO runtimes rather
+than reusing their process-local handles.
+Secondary close releases only that process's event DPIOs and mappings.
+Detach secondary users before destroying or reconfiguring shared ports
+and queues.
+
+New local portals enable push on their first dequeue.
+Start keeps the caller's portals disabled until used.
+An unused primary portal therefore cannot take events intended for a
+secondary worker. Enqueue can target any configured event queue, including
+queues not linked to the sending port.
+Each process reconciles its local dequeue channels with the logical links.
+Serialize link, unlink and port configuration across the device, and
+serialize link changes with datapath access to the affected port.
+
+Within each process, applications must serialize each event port's
+datapath calls. Different processes use independent portal runtimes.
+Atomic contexts remain local to their portal and do not extend across
+the next dequeue.
+Forward or release an event through the port and process that dequeued it.
+Atomic context release uses ``impl_opaque`` and does not access the payload.
+NEW events ignore stale context tokens.
+Software atomic queues retain existing ORP metadata for subsequent native Tx.
+
+The maximum port count includes available local DPIOs and DPIOs already
+owned by this event device, capped by the lcore count and shared slot capacity.
+It is a snapshot, not a reservation.
+The secondary selftest requires a configured, started primary device,
+quiesced workers and local DPIOs available.
+Run the full primary selftest on an unbound instance that has never had
+a secondary attachment.
+If a test fails before its events are reclaimed, remaining cases and
+automatic resource destruction are skipped to keep queued payloads valid.
+Quiesce workers and drain the instance before manual cleanup.
+
+Portal lifetime
+---------------
+
+Stop all producers, including Ethernet and crypto ingress, and quiesce
+workers before stopping the event device.
+Keep producers stopped until event device start succeeds.
+Delete adapter queue bindings before releasing their queues or closing
+the event device.
+
+Event device stop disables the calling process's local portal push.
+Pending events may remain across stop/start.
+
+Applications must drain events and release held contexts in every process
+before deleting bindings, releasing a port, reconfiguring ports or queues,
+or closing the event device. Include unlinked event queues: link them to
+a consumer and dequeue their events before releasing their resources.
+Keep payload pools valid until all queued events have been reclaimed.
+
+Port cleanup removes local channel mappings and returns the DPIO.
+If an undrained local DQRR frame is encountered, cleanup reports ``EBUSY``
+and retains the DPIO rather than discarding the frame.
+Drain event queue channels before cleanup; do not rely on a failed release
+to preserve the core's public port configuration.
+
 Event sequence metadata
 ----------------------
 
@@ -143,7 +217,8 @@ Platform Requirement
 DPAA2 drivers for DPDK can only work on NXP SoCs as listed in the
 ``Supported DPAA2 SoCs``.
 
-Port-core binding
-~~~~~~~~~~~~~~~~~
+Port resources
+~~~~~~~~~~~~~~
 
-DPAA2 EVENTDEV can support only one eventport per core.
+Event ports use dedicated DPIOs rather than a fixed port-core binding.
+The reported port count is capped by the lcore count and local DPIO availability.
