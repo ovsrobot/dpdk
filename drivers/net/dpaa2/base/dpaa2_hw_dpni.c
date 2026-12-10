@@ -465,32 +465,78 @@ dpaa2_distset_to_dpkg_profile_cfg(
 }
 
 int
-dpaa2_attach_bp_list(struct dpaa2_dev_priv *priv,
-	struct fsl_mc_io *dpni, void *blist)
+dpaa2_dev_set_rx_pools(struct rte_eth_dev *dev)
 {
-	/* Function to attach a DPNI with a buffer pool list. Buffer pool list
-	 * handle is passed in blist.
-	 */
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	struct fsl_mc_io *dpni = dev->process_private;
+	struct dpaa2_bp_list *tc_pools[MAX_TCS] = {0};
+	struct dpaa2_bp_list *bp_list;
+	struct dpni_pools_cfg bpool_cfg = {
+		.pool_options = DPNI_POOL_ASSOC_QPRI,
+	};
+	struct dpaa2_queue *rxq;
+	uint32_t buffer_size;
+	uint16_t queue_id, tot_size, out_min_hdr_room, in_min_hdr_room;
+	uint8_t tc, pool;
 	int32_t retcode;
-	struct dpni_pools_cfg bpool_cfg;
-	struct dpaa2_bp_list *bp_list = (struct dpaa2_bp_list *)blist;
 	struct dpni_buffer_layout layout;
-	int tot_size;
 
-	/* ... rx buffer layout .
-	 * Check alignment for buffer layouts first
-	 */
+	for (queue_id = 0; queue_id < dev->data->nb_rx_queues; queue_id++) {
+		rxq = dev->data->rx_queues[queue_id];
+		if (!rxq || !rxq->mb_pool) {
+			DPAA2_PMD_ERR("Rx queue %u has no mempool", queue_id);
+			return -EINVAL;
+		}
+		tc = rxq->tc_index;
+		if (tc >= priv->num_rx_tc || tc >= MAX_TCS) {
+			DPAA2_PMD_ERR("Rx queue %u has invalid TC %u", queue_id, tc);
+			return -EINVAL;
+		}
+		bp_list = mempool_to_bpinfo(rxq->mb_pool)->bp_list;
+		if (tc_pools[tc] && tc_pools[tc] != bp_list) {
+			DPAA2_PMD_ERR("Rx TC %u queues must use the same mempool", tc);
+			return -EINVAL;
+		}
+		tc_pools[tc] = bp_list;
+
+		for (pool = 0; pool < bpool_cfg.num_dpbp; pool++) {
+			if (bpool_cfg.pools[pool].dpbp_id ==
+				bp_list->buf_pool.dpbp_node->dpbp_id)
+				break;
+		}
+		if (pool == bpool_cfg.num_dpbp) {
+			if (pool == DPNI_MAX_DPBP) {
+				DPAA2_PMD_ERR("Too many Rx buffer pools for DPNI.%d", priv->hw_id);
+				return -ENOSPC;
+			}
+			buffer_size = RTE_ALIGN_CEIL(bp_list->buf_pool.size,
+				DPAA2_PACKET_LAYOUT_ALIGN);
+			if (buffer_size > UINT16_MAX) {
+				DPAA2_PMD_ERR("Rx TC %u buffer size %u exceeds MC limit",
+					tc, buffer_size);
+				return -EINVAL;
+			}
+			bpool_cfg.pools[pool].dpbp_id = bp_list->buf_pool.dpbp_node->dpbp_id;
+			bpool_cfg.pools[pool].buffer_size = buffer_size;
+			bpool_cfg.num_dpbp++;
+		}
+		bpool_cfg.pools[pool].priority_mask |= RTE_BIT32(tc);
+	}
+	if (!bpool_cfg.num_dpbp) {
+		DPAA2_PMD_ERR("No Rx buffer pool configured for DPNI.%d", priv->hw_id);
+		return -EINVAL;
+	}
+	/* A zero mask preserves the legacy all-TC mapping for a shared pool. */
+	if (bpool_cfg.num_dpbp == 1)
+		bpool_cfg.pools[0].priority_mask = 0;
 
 	/* ... rx buffer layout ... */
 	if (priv->flags & DPAA2_TX_DYNAMIC_CONF_ENABLE) {
-		int out_min_hdr_room, in_min_hdr_room;
 		/** Additional headroom layout for IPSec with TX configure
 		 * dynamic enabled.
 		 */
-		in_min_hdr_room = DPAA2_RX_MIN_FD_OFFSET +
-			DPAA2_SEC_SIMPLE_FD_IB_MIN;
-		out_min_hdr_room = DPAA2_DYN_TX_MIN_FD_OFFSET +
-			DPAA2_SEC_SIMPLE_FD_OB_MIN;
+		in_min_hdr_room = DPAA2_RX_MIN_FD_OFFSET + DPAA2_SEC_SIMPLE_FD_IB_MIN;
+		out_min_hdr_room = DPAA2_DYN_TX_MIN_FD_OFFSET + DPAA2_SEC_SIMPLE_FD_OB_MIN;
 		tot_size = RTE_MAX(in_min_hdr_room, out_min_hdr_room);
 		if (tot_size < RTE_PKTMBUF_HEADROOM)
 			tot_size = RTE_PKTMBUF_HEADROOM;
@@ -515,30 +561,19 @@ dpaa2_attach_bp_list(struct dpaa2_dev_priv *priv,
 	layout.data_head_room = tot_size - DPAA2_FD_PTA_SIZE -
 				DPAA2_MBUF_HW_ANNOTATION;
 	retcode = dpni_set_buffer_layout(dpni, CMD_PRI_LOW, priv->token,
-					 DPNI_QUEUE_RX, &layout);
+				DPNI_QUEUE_RX, &layout);
 	if (retcode) {
-		DPAA2_PMD_ERR("Error configuring buffer pool Rx layout (%d)",
-			     retcode);
+		DPAA2_PMD_ERR("Failed(%d) to set buffer layout on DPNI.%d",
+			retcode, priv->hw_id);
 		return retcode;
 	}
-
-	/*Attach buffer pool to the network interface as described by the user*/
-	memset(&bpool_cfg, 0, sizeof(struct dpni_pools_cfg));
-	bpool_cfg.num_dpbp = 1;
-	bpool_cfg.pools[0].dpbp_id = bp_list->buf_pool.dpbp_node->dpbp_id;
-	bpool_cfg.pools[0].backup_pool = 0;
-	bpool_cfg.pools[0].buffer_size = RTE_ALIGN_CEIL(bp_list->buf_pool.size,
-						DPAA2_PACKET_LAYOUT_ALIGN);
-	bpool_cfg.pools[0].priority_mask = 0;
 
 	retcode = dpni_set_pools(dpni, CMD_PRI_LOW, priv->token, &bpool_cfg);
-	if (retcode != 0) {
-		DPAA2_PMD_ERR("Error configuring buffer pool on interface."
-			      " bpid = %d error code = %d",
-			      bpool_cfg.pools[0].dpbp_id, retcode);
+	if (retcode) {
+		DPAA2_PMD_ERR("Failed(%d) to set buffer pools on DPNI.%d",
+			retcode, priv->hw_id);
 		return retcode;
 	}
 
-	priv->bp_list = bp_list;
 	return 0;
 }

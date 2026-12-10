@@ -409,6 +409,20 @@ Features of the DPAA2 PMD are:
 - Rx queue interrupts
 - :ref:`dpaa2_dptmapi`
 
+Rx traffic-class mempools
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Rx queues in different hardware traffic classes (TCs) may use different
+DPAA2 mempools. All queues in one TC must use the same mempool;
+queue setup rejects conflicting pools. Multiple TCs may share a pool.
+The existing queue-to-TC mapping is unchanged.
+
+The driver programs the complete pool-to-TC mapping when starting the port.
+Pool configuration errors are reported by port start.
+Stop the port before changing pools, and keep each pool alive while any
+configured Rx queue uses it. Tx copies from non-DPAA2 pools use the first
+configured Rx queue's pool and reject packets that do not fit its buffers.
+
 
 Supported DPAA2 SoCs
 --------------------

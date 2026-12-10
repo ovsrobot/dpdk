@@ -933,17 +933,39 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct fsl_mc_io *dpni = dev->process_private;
 	bool dpcon_allocated = false;
-	struct dpaa2_queue *dpaa2_q;
+	struct dpaa2_queue *dpaa2_q, *other_q;
 	struct dpni_queue cfg;
 	uint8_t options = 0;
 	uint8_t flow_id;
-	uint32_t bpid;
+	uint16_t queue_id;
 	int i, ret;
 
 	PMD_INIT_FUNC_TRACE();
 
 	DPAA2_PMD_DEBUG("dev =%p, queue =%d, pool = %p, conf =%p",
 			dev, rx_queue_id, mb_pool, rx_conf);
+
+	if (!mb_pool || mb_pool->ops_index != priv->mem_ops_index || !mb_pool->pool_data) {
+		DPAA2_PMD_ERR("Rx queue %u requires a DPAA2 mempool", rx_queue_id);
+		return -EINVAL;
+	}
+	dpaa2_q = priv->rx_vq[rx_queue_id];
+	for (queue_id = 0; queue_id < dev->data->nb_rx_queues; queue_id++) {
+		other_q = dev->data->rx_queues[queue_id];
+		if (queue_id == rx_queue_id || !other_q ||
+			other_q->tc_index != dpaa2_q->tc_index)
+			continue;
+		if (other_q->mb_pool != mb_pool) {
+			DPAA2_PMD_ERR("Rx queues %u and %u in TC %u must use the same mempool",
+				rx_queue_id, queue_id, dpaa2_q->tc_index);
+			return -EINVAL;
+		}
+	}
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
+		ret = rte_dpaa2_bpid_info_init(mb_pool);
+		if (ret)
+			return ret;
+	}
 
 	total_nb_rx_desc += nb_rx_desc;
 	if (total_nb_rx_desc > MAX_NB_RX_DESC_IN_PEB &&
@@ -956,21 +978,6 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 			       nb_rx_desc);
 	}
 
-	if (!priv->bp_list || priv->bp_list->mp != mb_pool) {
-		if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
-			ret = rte_dpaa2_bpid_info_init(mb_pool);
-			if (ret)
-				return ret;
-		}
-		bpid = mempool_to_bpid(mb_pool);
-		ret = dpaa2_attach_bp_list(priv, dpni,
-				rte_dpaa2_bpid_info[bpid].bp_list);
-		if (ret)
-			return ret;
-	}
-	dpaa2_q = priv->rx_vq[rx_queue_id];
-	dpaa2_q->mb_pool = mb_pool; /**< mbuf pool to populate RX ring. */
-	dpaa2_q->bp_array = rte_dpaa2_bpid_info;
 	dpaa2_q->offloads = rx_conf->offloads;
 
 	/* NAPI: grab a DPCON channel so dev_start can bind this FQ statically.
@@ -1117,6 +1124,8 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 		}
 	}
 
+	dpaa2_q->mb_pool = mb_pool;
+	dpaa2_q->bp_array = rte_dpaa2_bpid_info;
 	dev->data->rx_queues[rx_queue_id] = dpaa2_q;
 	return 0;
 
@@ -1317,6 +1326,8 @@ dpaa2_dev_rx_queue_release(struct rte_eth_dev *dev, uint16_t rx_queue_id)
 	/* keep the DPCON on the FQ across a reconfigure; freed at dev_close */
 	if (dpaa2_q->napi_dpcon)
 		dpaa2_dev_rx_queue_intr_unbind(dpaa2_q);
+
+	dpaa2_q->mb_pool = NULL;
 }
 
 static int
@@ -1456,6 +1467,33 @@ dpaa2_eth_setup_irqs(struct rte_eth_dev *dev, int enable)
 }
 
 static int
+dpaa2_dev_disable(struct rte_eth_dev *dev)
+{
+	struct fsl_mc_io *dpni = dev->process_private;
+	const struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	int ret, enabled, retries = 10;
+
+	do {
+		ret = dpni_disable(dpni, 0, priv->token);
+		if (ret) {
+			DPAA2_PMD_ERR("DPNI.%d disable failed: %d", priv->hw_id, ret);
+			return ret;
+		}
+		ret = dpni_is_enabled(dpni, 0, priv->token, &enabled);
+		if (ret) {
+			DPAA2_PMD_ERR("DPNI.%d enable check failed: %d", priv->hw_id, ret);
+			return ret;
+		}
+		if (!enabled)
+			return 0;
+		rte_delay_ms(CHECK_INTERVAL);
+	} while (--retries);
+
+	DPAA2_PMD_ERR("DPNI.%d is still enabled after disable retries", priv->hw_id);
+	return -ETIMEDOUT;
+}
+
+static int
 dpaa2_dev_start(struct rte_eth_dev *dev)
 {
 	struct rte_dpaa2_device *dpaa2_dev;
@@ -1492,6 +1530,15 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 			dev->rx_pkt_burst = dpaa2_dev_rx_channel;
 		else
 			dev->rx_pkt_burst = dpaa2_dev_prefetch_rx_channel;
+	}
+
+	if (data->nb_rx_queues) {
+		ret = dpaa2_dev_disable(dev);
+		if (ret)
+			return ret;
+		ret = dpaa2_dev_set_rx_pools(dev);
+		if (ret)
+			return ret;
 	}
 
 	ret = dpni_enable(dpni, CMD_PRI_LOW, priv->token);
@@ -2418,14 +2465,10 @@ static int
 dpaa2_dev_set_link_down(struct rte_eth_dev *dev)
 {
 	int ret = -EINVAL;
-	struct dpaa2_dev_priv *priv;
 	struct fsl_mc_io *dpni;
-	int dpni_enabled = 0;
-	int retries = 10;
 
 	PMD_INIT_FUNC_TRACE();
 
-	priv = dev->data->dev_private;
 	dpni = dev->process_private;
 
 	if (!dpni) {
@@ -2436,33 +2479,10 @@ dpaa2_dev_set_link_down(struct rte_eth_dev *dev)
 	/*changing  tx burst function to avoid any more enqueues */
 	dev->tx_pkt_burst = rte_eth_pkt_burst_dummy;
 
-	/* Loop while dpni_disable() attempts to drain the egress FQs
-	 * and confirm them back to us.
-	 */
-	do {
-		ret = dpni_disable(dpni, 0, priv->token);
-		if (ret) {
-			DPAA2_PMD_ERR("dpni disable failed (%d)", ret);
-			return ret;
-		}
-		ret = dpni_is_enabled(dpni, 0, priv->token, &dpni_enabled);
-		if (ret) {
-			DPAA2_PMD_ERR("dpni enable check failed (%d)", ret);
-			return ret;
-		}
-		if (dpni_enabled)
-			/* Allow the MC some slack */
-			rte_delay_ms(CHECK_INTERVAL);
-	} while (dpni_enabled && --retries);
-
-	if (!retries) {
-		DPAA2_PMD_WARN("Retry count exceeded disabling dpni");
-		/* todo- we may have to manually cleanup queues.
-		 */
-	} else {
-		DPAA2_PMD_INFO("Port %d Link DOWN successful",
-			       dev->data->port_id);
-	}
+	ret = dpaa2_dev_disable(dev);
+	if (ret)
+		return ret;
+	DPAA2_PMD_INFO("Port %d Link DOWN successful", dev->data->port_id);
 
 	dev->data->dev_link.link_status = 0;
 
@@ -3441,6 +3461,12 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	int ret, hw_id, i;
 
 	PMD_INIT_FUNC_TRACE();
+
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
+		priv->mem_ops_index = rte_dpaa2_mpool_get_ops_idx();
+		if (priv->mem_ops_index < 0)
+			return priv->mem_ops_index;
+	}
 
 	dpni_dev = rte_malloc(NULL, sizeof(struct fsl_mc_io), 0);
 	if (!dpni_dev) {

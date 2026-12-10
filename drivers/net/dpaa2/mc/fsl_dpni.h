@@ -260,7 +260,7 @@ struct dpni_pools_cfg {
 	uint8_t num_dpbp;
 	uint8_t pool_options;
 	struct {
-		int		dpbp_id;
+		uint32_t	dpbp_id;
 		uint8_t		priority_mask;
 		uint16_t	buffer_size;
 		int		backup_pool;

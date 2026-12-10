@@ -413,13 +413,13 @@ struct dpaa2_dev_priv {
 	void *hw;
 	int32_t hw_id;
 	int32_t qdid;
+	int32_t mem_ops_index;
 	uint16_t token;
 	uint8_t nb_tx_queues;
 	uint8_t nb_rx_queues;
 	uint32_t options;
 	void *rx_vq[MAX_RX_QUEUES];
 	void *tx_vq[MAX_TX_QUEUES];
-	struct dpaa2_bp_list *bp_list; /**<Attached buffer pool list */
 	void *tx_conf_vq[MAX_TX_QUEUES * DPAA2_MAX_CHANNELS];
 	void *rx_err_vq;
 	uint32_t flags; /*dpaa2 config flags */
@@ -509,8 +509,8 @@ int dpaa2_setup_flow_dist_size(struct rte_eth_dev *eth_dev,
 int dpaa2_remove_flow_dist(struct rte_eth_dev *eth_dev,
 			   uint8_t tc_index);
 
-int dpaa2_attach_bp_list(struct dpaa2_dev_priv *priv,
-	struct fsl_mc_io *dpni, void *blist);
+/* Program all configured Rx TC pools while the DPNI is disabled. */
+int dpaa2_dev_set_rx_pools(struct rte_eth_dev *dev);
 
 __rte_internal
 int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,

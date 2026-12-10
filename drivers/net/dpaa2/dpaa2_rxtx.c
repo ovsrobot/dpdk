@@ -643,29 +643,44 @@ eth_mbuf_to_fd(struct rte_mbuf *mbuf,
 }
 
 static inline int __rte_hot
-eth_copy_mbuf_to_fd(struct rte_mbuf *mbuf,
-		    struct qbman_fd *fd, uint16_t bpid)
+eth_copy_mbuf_to_fd(struct rte_eth_dev_data *eth_data,
+	struct rte_mbuf *mbuf, struct qbman_fd *fd)
 {
+	struct dpaa2_queue *rxq = eth_data->nb_rx_queues ? eth_data->rx_queues[0] : NULL;
+	struct rte_mempool *mp;
+	uint16_t data_room_size;
 	struct rte_mbuf *m;
-	void *mb = NULL;
 
-	if (rte_dpaa2_mbuf_alloc_bulk(
-		rte_dpaa2_bpid_info[bpid].bp_list->mp, &mb, 1)) {
-		DPAA2_PMD_DP_DEBUG("Unable to allocated DPAA2 buffer");
-		return -1;
+	if (!rxq || !rxq->mb_pool) {
+		DPAA2_PMD_ERR("Port %u has no Rx mempool for Tx copies", eth_data->port_id);
+		return -EINVAL;
 	}
-	m = (struct rte_mbuf *)mb;
+	mp = rxq->mb_pool;
+	data_room_size = rte_pktmbuf_data_room_size(mp);
+	if (mbuf->data_off > data_room_size ||
+		mbuf->pkt_len > (uint32_t)(data_room_size - mbuf->data_off)) {
+		DPAA2_PMD_ERR("Packet length %u at offset %u exceeds Tx copy pool %s buffer size %u",
+			mbuf->pkt_len, mbuf->data_off, mp->name, data_room_size);
+		return -ENOSPC;
+	}
+	m = rte_pktmbuf_alloc(mp);
+	if (!m) {
+		DPAA2_PMD_ERR("Unable to allocate Tx copy buffer from pool %s", mp->name);
+		return -ENOMEM;
+	}
 	memcpy((char *)m->buf_addr + mbuf->data_off,
 	       (void *)((char *)mbuf->buf_addr + mbuf->data_off),
 		mbuf->pkt_len);
 
 	/* Copy required fields */
 	m->data_off = mbuf->data_off;
+	m->data_len = mbuf->data_len;
+	m->pkt_len = mbuf->pkt_len;
 	m->ol_flags = mbuf->ol_flags;
 	m->packet_type = mbuf->packet_type;
 	m->tx_offload = mbuf->tx_offload;
 
-	DPAA2_MBUF_TO_CONTIG_FD(m, fd, bpid);
+	DPAA2_MBUF_TO_CONTIG_FD(m, fd, mempool_to_bpid(mp));
 
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 	rte_mempool_check_cookies(rte_mempool_from_obj((void *)m),
@@ -1458,7 +1473,7 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				 * the FD appropriately here itself.
 				 */
 				if (likely(mp && mp->ops_index ==
-				    priv->bp_list->dpaa2_ops_index &&
+				    priv->mem_ops_index &&
 				    (*bufs)->nb_segs == 1 &&
 				    rte_mbuf_refcnt_read((*bufs)) == 1)) {
 					if (unlikely((*bufs)->ol_flags
@@ -1510,8 +1525,8 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 			}
 
 			/* Not a hw_pkt pool allocated frame */
-			if (unlikely(!mp || !priv->bp_list)) {
-				DPAA2_PMD_ERR("Err: No buffer pool attached");
+			if (unlikely(!mp)) {
+				DPAA2_PMD_ERR("Tx packet has no mempool");
 				goto send_n_return;
 			}
 
@@ -1520,20 +1535,15 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				if (ret)
 					goto send_n_return;
 			}
-			if (mp->ops_index != priv->bp_list->dpaa2_ops_index) {
+			if (mp->ops_index != priv->mem_ops_index) {
 				DPAA2_PMD_WARN("Non DPAA2 buffer pool");
-				/* alloc should be from the default buffer pool
-				 * attached to this interface
-				 */
-				bpid = priv->bp_list->buf_pool.bpid;
-
 				if (unlikely((*bufs)->nb_segs > 1)) {
 					DPAA2_PMD_ERR("S/G support not added"
 						" for non hw offload buffer");
 					goto send_n_return;
 				}
-				if (eth_copy_mbuf_to_fd(*bufs,
-							&fd_arr[loop], bpid)) {
+				if (eth_copy_mbuf_to_fd(eth_data, *bufs,
+							&fd_arr[loop])) {
 					goto send_n_return;
 				}
 				/* free the original packet */
@@ -1783,7 +1793,7 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 			 * the FD appropriately here itself.
 			 */
 			if (likely(mp && mp->ops_index ==
-				priv->bp_list->dpaa2_ops_index &&
+				priv->mem_ops_index &&
 				(*bufs)->nb_segs == 1 &&
 				rte_mbuf_refcnt_read((*bufs)) == 1)) {
 				if (unlikely((*bufs)->ol_flags
@@ -1803,25 +1813,20 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 			mp = mi->pool;
 		}
 		/* Not a hw_pkt pool allocated frame */
-		if (unlikely(!mp || !priv->bp_list)) {
-			DPAA2_PMD_ERR("Err: No buffer pool attached");
+		if (unlikely(!mp)) {
+			DPAA2_PMD_ERR("Tx packet has no mempool");
 			goto send_frames;
 		}
 
-		if (mp->ops_index != priv->bp_list->dpaa2_ops_index) {
+		if (mp->ops_index != priv->mem_ops_index) {
 			DPAA2_PMD_WARN("Non DPAA2 buffer pool");
-			/* alloc should be from the default buffer pool
-			 * attached to this interface
-			 */
-			bpid = priv->bp_list->buf_pool.bpid;
-
 			if (unlikely((*bufs)->nb_segs > 1)) {
 				DPAA2_PMD_ERR(
 					"S/G not supp for non hw offload buffer");
 				goto send_frames;
 			}
-			if (eth_copy_mbuf_to_fd(*bufs,
-						&fd_arr[loop], bpid)) {
+			if (eth_copy_mbuf_to_fd(eth_data, *bufs,
+						&fd_arr[loop])) {
 				goto send_frames;
 			}
 			/* free the original packet */
@@ -1960,7 +1965,7 @@ dpaa2_dev_tx_ordered(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				 * the FD appropriately here itself.
 				 */
 				if (likely(mp && mp->ops_index ==
-				    priv->bp_list->dpaa2_ops_index &&
+				    priv->mem_ops_index &&
 				    (*bufs)->nb_segs == 1 &&
 				    rte_mbuf_refcnt_read((*bufs)) == 1)) {
 					if (unlikely((*bufs)->ol_flags
@@ -1980,25 +1985,20 @@ dpaa2_dev_tx_ordered(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				mp = mi->pool;
 			}
 			/* Not a hw_pkt pool allocated frame */
-			if (unlikely(!mp || !priv->bp_list)) {
-				DPAA2_PMD_ERR("Err: No buffer pool attached");
+			if (unlikely(!mp)) {
+				DPAA2_PMD_ERR("Tx packet has no mempool");
 				goto send_n_return;
 			}
 
-			if (mp->ops_index != priv->bp_list->dpaa2_ops_index) {
+			if (mp->ops_index != priv->mem_ops_index) {
 				DPAA2_PMD_WARN("Non DPAA2 buffer pool");
-				/* alloc should be from the default buffer pool
-				 * attached to this interface
-				 */
-				bpid = priv->bp_list->buf_pool.bpid;
-
 				if (unlikely((*bufs)->nb_segs > 1)) {
 					DPAA2_PMD_ERR(
 						"S/G not supp for non hw offload buffer");
 					goto send_n_return;
 				}
-				if (eth_copy_mbuf_to_fd(*bufs,
-							&fd_arr[loop], bpid)) {
+				if (eth_copy_mbuf_to_fd(eth_data, *bufs,
+							&fd_arr[loop])) {
 					goto send_n_return;
 				}
 				/* free the original packet */

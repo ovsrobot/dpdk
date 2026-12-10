@@ -61,6 +61,11 @@ New Features
   Added type-level device argument matching, with object-level arguments
   taking precedence.
 
+* **Updated NXP DPAA2 Ethernet driver.**
+
+  Added per-Rx-traffic-class mempool selection. Queues in the same traffic
+  class must share a mempool; hardware pool configuration is applied at port start.
+
 
 Removed Items
 -------------
