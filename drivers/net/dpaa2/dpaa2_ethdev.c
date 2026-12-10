@@ -97,8 +97,16 @@ static uint64_t dev_tx_offloads_sup =
 		RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE;
 
 /* Tx offloads which cannot be disabled */
-static uint64_t dev_tx_offloads_nodis =
-		RTE_ETH_TX_OFFLOAD_MULTI_SEGS;
+static uint64_t dev_tx_offloads_nodis = RTE_ETH_TX_OFFLOAD_MULTI_SEGS;
+
+#define DPAA2_SP_PTYPES \
+	RTE_PTYPE_TUNNEL_GENEVE, \
+	RTE_PTYPE_INNER_L2_ETHER, \
+	RTE_PTYPE_INNER_L3_IPV4, \
+	RTE_PTYPE_INNER_L3_IPV6
+
+#define DPAA2_SP_PTYPE_COUNT \
+	(sizeof((const uint32_t[]){ DPAA2_SP_PTYPES }) / sizeof(uint32_t))
 
 /* enable timestamp in mbuf */
 bool dpaa2_enable_ts[RTE_MAX_ETHPORTS];
@@ -1385,9 +1393,17 @@ dpaa2_dev_rx_queue_count(void *rx_queue)
 static const uint32_t *
 dpaa2_supported_ptypes_get(struct rte_eth_dev *dev, size_t *no_of_elements)
 {
+	const struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	static const uint32_t ptypes[] = {
-		/*todo -= add more types */
+		/* Keep soft-parser types first for offset-based selection. */
+		DPAA2_SP_PTYPES,
+
 		RTE_PTYPE_L2_ETHER,
+		RTE_PTYPE_L2_ETHER_VLAN,
+		RTE_PTYPE_L2_ETHER_QINQ,
+		RTE_PTYPE_L2_ETHER_ARP,
+		RTE_PTYPE_L2_ETHER_MPLS,
+		RTE_PTYPE_L2_ETHER_TIMESYNC,
 		RTE_PTYPE_L3_IPV4,
 		RTE_PTYPE_L3_IPV4_EXT,
 		RTE_PTYPE_L3_IPV6,
@@ -1397,20 +1413,17 @@ dpaa2_supported_ptypes_get(struct rte_eth_dev *dev, size_t *no_of_elements)
 		RTE_PTYPE_L4_SCTP,
 		RTE_PTYPE_L4_ICMP,
 		RTE_PTYPE_L4_FRAG,
+		RTE_PTYPE_L4_NONFRAG,
 		RTE_PTYPE_TUNNEL_ESP,
 		RTE_PTYPE_TUNNEL_GTPU,
 		RTE_PTYPE_TUNNEL_GTPC,
+		RTE_PTYPE_TUNNEL_GRE,
+		RTE_PTYPE_TUNNEL_VXLAN,
 	};
+	size_t offset = priv->sp_protocol ? 0 : DPAA2_SP_PTYPE_COUNT;
 
-	if (dev->rx_pkt_burst == dpaa2_dev_prefetch_rx ||
-		dev->rx_pkt_burst == dpaa2_dev_rx ||
-		dev->rx_pkt_burst == dpaa2_dev_loopback_rx ||
-		dev->rx_pkt_burst == dpaa2_dev_rx_channel ||
-		dev->rx_pkt_burst == dpaa2_dev_prefetch_rx_channel) {
-		*no_of_elements = RTE_DIM(ptypes);
-		return ptypes;
-	}
-	return NULL;
+	*no_of_elements = RTE_DIM(ptypes) - offset;
+	return ptypes + offset;
 }
 
 /**
