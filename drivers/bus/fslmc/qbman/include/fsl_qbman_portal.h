@@ -1223,6 +1223,18 @@ __rte_internal
 int qbman_swp_acquire(struct qbman_swp *s, uint16_t bpid, uint64_t *buffers,
 		      unsigned int num_buffers);
 
+/**
+ * qbman_swp_portal_dqrr_size() - Number of entries in a portal's DQRR.
+ * @p: an initialized, non-NULL software portal object.
+ */
+uint32_t qbman_swp_portal_dqrr_size(const struct qbman_swp *p);
+
+/**
+ * qbman_swp_portal_eqcr_size() - Number of entries in a portal's EQCR.
+ * @p: an initialized, non-NULL software portal object.
+ */
+uint32_t qbman_swp_portal_eqcr_size(const struct qbman_swp *p);
+
 	/*****************/
 	/* FQ management */
 	/*****************/

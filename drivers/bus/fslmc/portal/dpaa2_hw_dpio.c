@@ -65,6 +65,28 @@ static uint32_t io_space_count;
 /* Variable to hold the portal_key, once created.*/
 static pthread_key_t dpaa2_portal_key;
 
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_get_ring_sizes)
+int
+dpaa2_dpio_get_ring_sizes(const struct dpaa2_dpio_dev *dpio,
+	uint32_t *eqcr_size, uint32_t *dqrr_size)
+{
+	if (!eqcr_size || !dqrr_size) {
+		DPAA2_BUS_ERR("Missing output for DPIO ring size query");
+		return -EINVAL;
+	}
+
+	if (!dpio)
+		dpio = TAILQ_FIRST(&dpio_dev_list);
+	if (!dpio || !dpio->sw_portal) {
+		DPAA2_BUS_ERR("No initialized DPIO for ring size query");
+		return -ENODEV;
+	}
+
+	*eqcr_size = qbman_swp_portal_eqcr_size(dpio->sw_portal);
+	*dqrr_size = qbman_swp_portal_dqrr_size(dpio->sw_portal);
+	return 0;
+}
+
 static struct dpaa2_dpio_dev *get_dpio_dev_from_id(int32_t dpio_id)
 {
 	struct dpaa2_dpio_dev *dpio_dev = NULL;

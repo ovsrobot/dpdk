@@ -239,6 +239,16 @@ static int (*qbman_swp_release_ptr)(struct qbman_swp *s,
 			const uint64_t *buffers, unsigned int num_buffers)
 			= qbman_swp_release_direct;
 
+uint32_t qbman_swp_portal_dqrr_size(const struct qbman_swp *p)
+{
+	return p->dqrr.dqrr_size;
+}
+
+uint32_t qbman_swp_portal_eqcr_size(const struct qbman_swp *p)
+{
+	return p->eqcr.pi_ring_size;
+}
+
 /*********************************/
 /* Portal constructor/destructor */
 /*********************************/

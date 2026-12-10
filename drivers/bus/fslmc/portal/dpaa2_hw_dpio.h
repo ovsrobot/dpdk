@@ -35,6 +35,27 @@ RTE_DECLARE_PER_LCORE(struct dpaa2_io_portal_t, _dpaa2_io);
 #define DPAA2_PER_LCORE_DQRR_MBUF(i) \
 	RTE_PER_LCORE(_dpaa2_io).dpio_dev->dpaa2_held_bufs.mbuf[i]
 
+/**
+ * Query hardware ring depths without acquiring or binding a DPIO.
+ *
+ * Call after DPIO discovery, with DPIO creation and removal quiesced.
+ *
+ * @param dpio
+ *   DPIO to query, or NULL to use the first created DPIO. Portals on the
+ *   same SoC have the same ring depths.
+ * @param eqcr_size
+ *   Output number of EQCR entries, not the available enqueue credits.
+ * @param dqrr_size
+ *   Output number of DQRR entries, not the maximum pull size.
+ * @return
+ *   0 on success, -EINVAL for NULL output pointers, or -ENODEV if no
+ *   initialized DPIO is available. Outputs are unchanged on error.
+ */
+__rte_internal
+int
+dpaa2_dpio_get_ring_sizes(const struct dpaa2_dpio_dev *dpio,
+	uint32_t *eqcr_size, uint32_t *dqrr_size);
+
 /* Affine a DPIO portal to current processing thread */
 __rte_internal
 int dpaa2_affine_qbman_swp(void);
