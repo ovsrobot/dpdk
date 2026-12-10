@@ -3404,7 +3404,8 @@ dpaa2_eth_eventq_attach_common(const struct rte_eth_dev *dev,
 	struct dpni_queue cfg;
 	struct opr_cfg ocfg;
 	uint8_t options, priority;
-	bool hold_active;
+	enum dpaa2_queue_order_type order_type;
+	bool hold_active, enable_orp;
 	int ret, opr_ret;
 
 	if ((!event_owner && !standalone) || !eth_priv || rxq_id < 0 ||
@@ -3435,14 +3436,19 @@ dpaa2_eth_eventq_attach_common(const struct rte_eth_dev *dev,
 		DPAA2_PMD_ERR("Rx queue %d already has a destination", rxq_id);
 		return -EBUSY;
 	}
+	ret = dpaa2_eventq_attach_plan(queue_conf->ev.sched_type, !eth_priv->en_loose_ordered,
+		&hold_active, &enable_orp, &order_type);
+	if (ret) {
+		DPAA2_PMD_ERR("Rx queue %d: unsupported scheduling type %u",
+			rxq_id, queue_conf->ev.sched_type);
+		return ret;
+	}
 	if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_PARALLEL)
 		cb = dpaa2_dev_process_parallel_event;
 	else if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ATOMIC)
 		cb = dpaa2_dev_process_atomic_event;
-	else if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ORDERED)
-		cb = dpaa2_dev_process_ordered_event;
 	else
-		return -EINVAL;
+		cb = dpaa2_dev_process_ordered_event;
 
 	priority = dpaa2_event_priority(queue_conf->ev.priority, dpcon->num_priorities, false);
 
@@ -3451,27 +3457,13 @@ dpaa2_eth_eventq_attach_common(const struct rte_eth_dev *dev,
 	cfg.destination.id = dpcon->dpcon_id;
 	cfg.destination.priority = priority;
 
-	hold_active = queue_conf->ev.sched_type == RTE_SCHED_TYPE_ATOMIC;
 	if (cfg.destination.hold_active != hold_active)
 		options |= DPNI_QUEUE_OPT_HOLD_ACTIVE;
 	cfg.destination.hold_active = hold_active;
 
-	if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ORDERED) {
-		memset(&ocfg, 0, sizeof(ocfg));
-		/* Restoration window size = 256 frames */
-		ocfg.oprrws = 3;
-		/* Restoration window size = 512 frames for LX2 */
-		if (eth_priv->svr_family == SVR_LX2160A)
-			ocfg.oprrws = 4;
-		/* Auto advance NESN window enabled */
-		ocfg.oa = 1;
-		/* Late arrival window size disabled */
-		ocfg.olws = 0;
-		/* ORL resource exhaustion advance NESN disabled */
-		ocfg.oeane = 0;
-		/* Loose ordering enabled */
-		ocfg.oloe = eth_priv->en_loose_ordered ? 1 : 0;
-
+	if (enable_orp) {
+		dpaa2_orp_config_helper(&ocfg, order_type == DPAA2_QUEUE_STRICT_ORP_ORDER,
+			eth_priv->svr_family);
 		ret = dpni_set_opr(dpni, CMD_PRI_LOW, eth_priv->token,
 				dpaa2_ethq->tc_index, flow_id, OPR_OPT_CREATE, &ocfg, 0);
 		if (ret) {
@@ -3491,7 +3483,7 @@ dpaa2_eth_eventq_attach_common(const struct rte_eth_dev *dev,
 			     dpaa2_ethq->tc_index, flow_id, options, &cfg);
 	if (ret) {
 		*ctx = saved_ctx;
-		if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ORDERED) {
+		if (enable_orp) {
 			memset(&ocfg, 0, sizeof(ocfg));
 			opr_ret = dpni_set_opr(dpni, CMD_PRI_LOW, eth_priv->token,
 				dpaa2_ethq->tc_index, flow_id, OPR_OPT_RETIRE, &ocfg, 0);
@@ -3504,6 +3496,7 @@ dpaa2_eth_eventq_attach_common(const struct rte_eth_dev *dev,
 	}
 
 	eth_priv->rx_queue_cfg[rxq_id] = cfg;
+	ctx->order_type = order_type;
 	ctx->event_owner = event_owner;
 	ctx->attached = true;
 	eth_priv->evq_attach_num++;
@@ -3544,6 +3537,7 @@ dpaa2_eth_eventq_detach_common(const struct rte_eth_dev *dev,
 	struct dpni_queue cfg;
 	struct opr_cfg ocfg;
 	uint8_t options;
+	bool clear_hold_active, retire_opr;
 	int ret;
 
 	if (event_ctx)
@@ -3572,7 +3566,9 @@ dpaa2_eth_eventq_detach_common(const struct rte_eth_dev *dev,
 	}
 	flow_id = dpaa2_ethq->flow_id;
 	cfg = eth_priv->rx_queue_cfg[rxq_id];
-	if (ctx->ev.sched_type == RTE_SCHED_TYPE_ORDERED) {
+	dpaa2_eventq_detach_plan(ctx->order_type, cfg.destination.hold_active,
+		&clear_hold_active, &retire_opr);
+	if (retire_opr) {
 		memset(&ocfg, 0, sizeof(ocfg));
 		ret = dpni_set_opr(dpni, CMD_PRI_LOW, eth_priv->token,
 			dpaa2_ethq->tc_index, flow_id, OPR_OPT_RETIRE, &ocfg, 0);
@@ -3585,7 +3581,7 @@ dpaa2_eth_eventq_detach_common(const struct rte_eth_dev *dev,
 	cfg.destination.type = DPNI_DEST_NONE;
 	cfg.destination.id = 0;
 	cfg.destination.priority = 0;
-	if (ctx->ev.sched_type == RTE_SCHED_TYPE_ATOMIC || cfg.destination.hold_active) {
+	if (clear_hold_active) {
 		options |= DPNI_QUEUE_OPT_HOLD_ACTIVE;
 		cfg.destination.hold_active = false;
 	}
@@ -3605,6 +3601,7 @@ dpaa2_eth_eventq_detach_common(const struct rte_eth_dev *dev,
 		eth_priv->rx_queue_cfg[rxq_id] = cfg;
 		ctx->cb = NULL;
 	}
+	ctx->order_type = DPAA2_QUEUE_NONE_ORDER;
 	ctx->attached = false;
 	ctx->event_owner = NULL;
 	eth_priv->evq_attach_num--;

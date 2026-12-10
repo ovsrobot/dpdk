@@ -4269,9 +4269,13 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 	struct fsl_mc_io *dpseci;
 	struct dpaa2_sec_qp *qp;
 	struct dpseci_rx_queue_cfg cfg;
+	struct opr_cfg ocfg;
+	dpaa2_eventq_cb *cb;
+	enum dpaa2_queue_order_type order_type;
+	bool hold_active, enable_orp;
 	uint8_t priority;
-	int ret;
-	struct dpaa2_event_ctx *ctx;
+	int ret, opr_ret;
+	struct dpaa2_event_ctx saved_ctx, *ctx;
 
 	if (!event_owner || !priv || qp_id < 0 || qp_id >= dev->data->nb_queue_pairs ||
 		!dev->data->queue_pairs || !dev->data->queue_pairs[qp_id]) {
@@ -4289,18 +4293,21 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 		DPAA2_SEC_ERR("Crypto event attach has no local MC portal or destination");
 		return -ESTALE;
 	}
+	ret = dpaa2_eventq_attach_plan(event->sched_type, !priv->en_loose_ordered,
+		&hold_active, &enable_orp, &order_type);
+	if (ret) {
+		DPAA2_SEC_ERR("QP %d: unsupported scheduling type %u", qp_id, event->sched_type);
+		return ret;
+	}
 	if (event->sched_type == RTE_SCHED_TYPE_PARALLEL)
-		ctx->cb = dpaa2_sec_process_parallel_event;
+		cb = dpaa2_sec_process_parallel_event;
 	else if (event->sched_type == RTE_SCHED_TYPE_ATOMIC)
-		ctx->cb = dpaa2_sec_process_atomic_event;
-	else if (event->sched_type == RTE_SCHED_TYPE_ORDERED)
-		ctx->cb = dpaa2_sec_process_ordered_event;
+		cb = dpaa2_sec_process_atomic_event;
 	else
-		return -EINVAL;
+		cb = dpaa2_sec_process_ordered_event;
 
 	priority = dpaa2_event_priority(event->priority, dpcon->num_priorities, false);
 
-	memcpy(&ctx->ev, event, sizeof(ctx->ev));
 	memset(&cfg, 0, sizeof(struct dpseci_rx_queue_cfg));
 	cfg.options = DPSECI_QUEUE_OPT_DEST;
 	cfg.dest_cfg.dest_type = DPSECI_DEST_DPCON;
@@ -4309,47 +4316,44 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 
 	cfg.options |= DPSECI_QUEUE_OPT_USER_CTX;
 	cfg.user_ctx = (size_t)ctx;
-	if (event->sched_type == RTE_SCHED_TYPE_ATOMIC) {
+	if (hold_active) {
 		cfg.options |= DPSECI_QUEUE_OPT_ORDER_PRESERVATION;
 		cfg.order_preservation_en = 1;
 	}
 
-	if (event->sched_type == RTE_SCHED_TYPE_ORDERED) {
-		struct opr_cfg ocfg;
-
-		/* Restoration window size = 256 frames */
-		ocfg.oprrws = 3;
-		/* Restoration window size = 512 frames for LX2 */
-		if (priv->svr_family == SVR_LX2160A)
-			ocfg.oprrws = 4;
-		/* Auto advance NESN window enabled */
-		ocfg.oa = 1;
-		/* Late arrival window size disabled */
-		ocfg.olws = 0;
-		/* ORL resource exhaustaion advance NESN disabled */
-		ocfg.oeane = 0;
-
-		if (priv->en_loose_ordered)
-			ocfg.oloe = 1;
-		else
-			ocfg.oloe = 0;
-
+	if (enable_orp) {
+		dpaa2_orp_config_helper(&ocfg, order_type == DPAA2_QUEUE_STRICT_ORP_ORDER,
+			priv->svr_family);
 		ret = dpseci_set_opr(dpseci, CMD_PRI_LOW, priv->token,
 				   qp_id, OPR_OPT_CREATE, &ocfg);
 		if (ret) {
 			DPAA2_SEC_ERR("Error setting opr: ret: %d", ret);
 			return ret;
 		}
-		qp->tx_vq.cb_eqresp_free = dpaa2_sec_free_eqresp_buf;
 	}
 
+	/* The FQ can become visible before the MC command returns. */
+	saved_ctx = *ctx;
+	ctx->cb = cb;
+	memcpy(&ctx->ev, event, sizeof(ctx->ev));
 	ret = dpseci_set_rx_queue(dpseci, CMD_PRI_LOW, priv->token,
 				  qp_id, &cfg);
 	if (ret) {
+		*ctx = saved_ctx;
+		if (enable_orp) {
+			memset(&ocfg, 0, sizeof(ocfg));
+			opr_ret = dpseci_set_opr(dpseci, CMD_PRI_LOW, priv->token,
+				qp_id, OPR_OPT_RETIRE, &ocfg);
+			if (opr_ret)
+				DPAA2_SEC_WARN("Failed(%d) to retire qp.%d", opr_ret, qp_id);
+		}
 		DPAA2_SEC_ERR("Error in dpseci_set_queue: ret: %d", ret);
 		return ret;
 	}
 
+	if (enable_orp)
+		qp->tx_vq.cb_eqresp_free = dpaa2_sec_free_eqresp_buf;
+	ctx->order_type = order_type;
 	ctx->event_owner = event_owner;
 	ctx->attached = true;
 
@@ -4367,7 +4371,9 @@ dpaa2_sec_eventq_detach(const struct rte_cryptodev *dev,
 	struct dpaa2_sec_qp *qp;
 	struct dpaa2_event_ctx *ctx;
 	struct dpseci_rx_queue_cfg cfg;
-	int ret;
+	struct opr_cfg ocfg;
+	bool clear_hold_active, retire_opr;
+	int ret, enabled = 0;
 
 	if (event_ctx)
 		*event_ctx = NULL;
@@ -4387,10 +4393,33 @@ dpaa2_sec_eventq_detach(const struct rte_cryptodev *dev,
 		DPAA2_SEC_ERR("Crypto event detach has no local MC portal");
 		return -ESTALE;
 	}
+	dpaa2_eventq_detach_plan(ctx->order_type, false, &clear_hold_active, &retire_opr);
+	if (retire_opr) {
+		ret = dpseci_is_enabled(dpseci, CMD_PRI_LOW, priv->token, &enabled);
+		if (ret) {
+			DPAA2_SEC_ERR("QP %d: failed to query DPSECI state: %d", qp_id, ret);
+			return ret;
+		}
+		if (!enabled) {
+			memset(&ocfg, 0, sizeof(ocfg));
+			ret = dpseci_set_opr(dpseci, CMD_PRI_LOW, priv->token, qp_id,
+				OPR_OPT_RETIRE, &ocfg);
+			if (ret) {
+				DPAA2_SEC_ERR("Error retiring opr: ret: %d", ret);
+				return ret;
+			}
+		} else {
+			DPAA2_SEC_WARN("QP %d: OPR retirement deferred to DPSECI reset", qp_id);
+		}
+	}
 	memset(&cfg, 0, sizeof(struct dpseci_rx_queue_cfg));
 	cfg.options = DPSECI_QUEUE_OPT_DEST | DPSECI_QUEUE_OPT_USER_CTX;
 	cfg.dest_cfg.dest_type = DPSECI_DEST_NONE;
 	cfg.user_ctx = (uint64_t)&qp->rx_vq;
+	if (clear_hold_active) {
+		cfg.options |= DPSECI_QUEUE_OPT_ORDER_PRESERVATION;
+		cfg.order_preservation_en = 0;
+	}
 
 	ret = dpseci_set_rx_queue(dpseci, CMD_PRI_LOW, priv->token,
 				  qp_id, &cfg);
@@ -4398,6 +4427,8 @@ dpaa2_sec_eventq_detach(const struct rte_cryptodev *dev,
 		DPAA2_SEC_ERR("Error in dpseci_set_queue: ret: %d", ret);
 		return ret;
 	}
+	ctx->order_type = DPAA2_QUEUE_NONE_ORDER;
+	ctx->cb = NULL;
 	ctx->attached = false;
 	ctx->event_owner = NULL;
 	if (event_ctx)

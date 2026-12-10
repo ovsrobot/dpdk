@@ -98,6 +98,66 @@
 #define DPAA2_SEC_SIMPLE_FD_IB_MIN \
 	((-SEC_FLC_DHR_INBOUND) + sizeof(void *) * 2)
 
+enum dpaa2_queue_order_type {
+	DPAA2_QUEUE_NONE_ORDER,
+	DPAA2_QUEUE_HOLD_ACTIVE_ORDER,
+	DPAA2_QUEUE_LOOSE_ORP_ORDER,
+	DPAA2_QUEUE_STRICT_ORP_ORDER,
+};
+
+static __rte_always_inline int
+dpaa2_eventq_attach_plan(uint8_t sched_type, bool strict_orp, bool *hold_active,
+	bool *enable_orp, enum dpaa2_queue_order_type *order_type)
+{
+	*hold_active = false;
+	*enable_orp = false;
+	*order_type = DPAA2_QUEUE_NONE_ORDER;
+
+	if (sched_type == RTE_SCHED_TYPE_PARALLEL)
+		return 0;
+	if (sched_type == RTE_SCHED_TYPE_ATOMIC) {
+		*hold_active = true;
+		*order_type = DPAA2_QUEUE_HOLD_ACTIVE_ORDER;
+		return 0;
+	}
+	if (sched_type == RTE_SCHED_TYPE_ORDERED) {
+		*enable_orp = true;
+		*order_type = strict_orp ?
+			DPAA2_QUEUE_STRICT_ORP_ORDER : DPAA2_QUEUE_LOOSE_ORP_ORDER;
+		return 0;
+	}
+	return -EINVAL;
+}
+
+static __rte_always_inline void
+dpaa2_eventq_detach_plan(enum dpaa2_queue_order_type order_type,
+	bool hold_active_cfg, bool *clear_hold_active, bool *retire_opr)
+{
+	*clear_hold_active = order_type == DPAA2_QUEUE_HOLD_ACTIVE_ORDER ||
+		hold_active_cfg;
+	*retire_opr = order_type == DPAA2_QUEUE_LOOSE_ORP_ORDER ||
+		order_type == DPAA2_QUEUE_STRICT_ORP_ORDER;
+}
+
+static __rte_always_inline void
+dpaa2_orp_config_helper(struct opr_cfg *ocfg, bool strict, uint32_t svr_family)
+{
+	memset(ocfg, 0, sizeof(*ocfg));
+	/* Restoration window size = 256 frames */
+	ocfg->oprrws = 3;
+	/* Restoration window size = 512 frames for LX2 */
+	if (svr_family == SVR_LX2160A)
+		ocfg->oprrws = 4;
+	/* Auto advance NESN window enabled */
+	ocfg->oa = 1;
+	/* Late arrival window size disabled */
+	ocfg->olws = 0;
+	/* ORL resource exhaustion advance NESN disabled */
+	ocfg->oeane = 0;
+	/* Strict ordering enabled (loose ordering disabled) */
+	ocfg->oloe = strict ? 0 : 1;
+}
+
 struct dpaa2_queue;
 
 struct eqresp_metadata {
@@ -291,6 +351,7 @@ struct dpaa2_event_ctx {
 	dpaa2_eventq_cb *cb;
 	struct rte_mempool *env_pool; /* Eventdev-managed Rx pool; peer Tx borrows it. */
 	struct rte_event ev;
+	enum dpaa2_queue_order_type order_type;
 	bool attached;
 };
 

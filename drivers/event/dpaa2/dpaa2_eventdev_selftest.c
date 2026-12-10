@@ -125,6 +125,46 @@ test_atomic_seq_metadata(void)
 }
 
 static int
+test_event_queue_order_plans(void)
+{
+	enum dpaa2_queue_order_type order_type;
+	bool hold_active, enable_orp, clear_hold_active, retire_opr;
+	uint32_t strict;
+	int ret;
+
+	ret = dpaa2_eventq_attach_plan(RTE_SCHED_TYPE_ATOMIC, true,
+		&hold_active, &enable_orp, &order_type);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Atomic attach plan failed");
+	RTE_TEST_ASSERT(hold_active && !enable_orp &&
+		order_type == DPAA2_QUEUE_HOLD_ACTIVE_ORDER, "Invalid atomic attach plan");
+	dpaa2_eventq_detach_plan(order_type, false, &clear_hold_active, &retire_opr);
+	RTE_TEST_ASSERT(clear_hold_active && !retire_opr, "Atomic detach does not clear hold");
+
+	ret = dpaa2_eventq_attach_plan(RTE_SCHED_TYPE_PARALLEL, true,
+		&hold_active, &enable_orp, &order_type);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Parallel attach plan failed");
+	RTE_TEST_ASSERT(!hold_active && !enable_orp && order_type == DPAA2_QUEUE_NONE_ORDER,
+		"Parallel attach retained the previous atomic plan");
+	dpaa2_eventq_detach_plan(order_type, true, &clear_hold_active, &retire_opr);
+	RTE_TEST_ASSERT(clear_hold_active && !retire_opr, "Cached hold-active was not cleared");
+
+	for (strict = 0; strict < 2; strict++) {
+		ret = dpaa2_eventq_attach_plan(RTE_SCHED_TYPE_ORDERED, strict,
+			&hold_active, &enable_orp, &order_type);
+		RTE_TEST_ASSERT_SUCCESS(ret, "Ordered attach plan failed");
+		RTE_TEST_ASSERT(!hold_active && enable_orp &&
+			order_type == (strict ? DPAA2_QUEUE_STRICT_ORP_ORDER :
+				DPAA2_QUEUE_LOOSE_ORP_ORDER), "Invalid ordered attach plan");
+		dpaa2_eventq_detach_plan(order_type, false, &clear_hold_active, &retire_opr);
+		RTE_TEST_ASSERT(!clear_hold_active && retire_opr, "Ordered detach does not retire OPR");
+	}
+	ret = dpaa2_eventq_attach_plan(UINT8_MAX, false,
+		&hold_active, &enable_orp, &order_type);
+	RTE_TEST_ASSERT_EQUAL(ret, -EINVAL, "Unsupported scheduling type accepted");
+	return 0;
+}
+
+static int
 test_event_priority_mapping(void)
 {
 	uint16_t priority;
@@ -1994,6 +2034,8 @@ test_eventdev_dpaa2(void)
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_dev_drain_failure_guards);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_atomic_seq_metadata);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_event_queue_order_plans);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_event_priority_mapping);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
