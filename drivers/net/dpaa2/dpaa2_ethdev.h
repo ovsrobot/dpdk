@@ -422,6 +422,8 @@ struct dpaa2_dev_priv {
 	uint32_t options;
 	struct dpaa2_queue *q_base;
 	void *rx_vq[MAX_RX_QUEUES];
+	struct dpni_queue rx_queue_cfg[MAX_RX_QUEUES]; /* Last successful DPNI Rx configuration. */
+	bool rx_queue_cfg_valid[MAX_RX_QUEUES];
 	void *tx_vq[MAX_TX_QUEUES];
 	struct rte_mempool *tx_sg_pool;
 	bool tx_sg_pool_owned; /**< False when borrowing an application Rx pool */
