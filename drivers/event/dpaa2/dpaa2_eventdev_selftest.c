@@ -838,6 +838,33 @@ test_reconfigure_unsetup_port(void)
 }
 
 static int
+test_dequeue_timeout_conversion(void)
+{
+	static const struct {
+		uint64_t ns;
+		uint64_t ticks;
+	} cases[] = {
+		{0, 0},
+		{1, 1},
+		{999999, 1},
+		{1000000, 1},
+		{1000001, 2},
+		{UINT64_MAX, UINT64_C(18446744073710)},
+	};
+	uint64_t ticks;
+	uint32_t i;
+	int ret;
+
+	for (i = 0; i < RTE_DIM(cases); i++) {
+		ret = rte_event_dequeue_timeout_ticks(evdev, cases[i].ns, &ticks);
+		RTE_TEST_ASSERT_SUCCESS(ret, "Timeout conversion failed for case %u", i);
+		RTE_TEST_ASSERT_EQUAL(ticks, cases[i].ticks,
+			"Incorrect timeout rounding for case %u", i);
+	}
+	return 0;
+}
+
+static int
 test_port_capacity(void)
 {
 	struct rte_event_dev_info info;
@@ -1908,6 +1935,7 @@ test_eventdev_dpaa2(void)
 	}
 
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_port_capacity);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_dequeue_timeout_conversion);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_native_binding_guards);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_native_binding_owners);
 	DPAA2_TEST_RUN(eventdev_setup_single_link_pair, eventdev_teardown,

@@ -99,6 +99,25 @@ but this does not confirm that the hardware destination was reset.
 For crypto queue pairs, an MC detach error is returned and software attachment
 state is retained.
 
+Dequeue timeouts
+---------------
+
+The driver uses millisecond timeout ticks for interrupt waits.
+``rte_event_dequeue_timeout_ticks()`` rounds nonzero nanosecond requests up
+to the next whole millisecond; zero remains zero.
+
+A dequeue call with ``timeout_ticks == 0`` never waits.
+For a nonzero argument, ``RTE_EVENT_DEV_CFG_PER_DEQUEUE_TIMEOUT`` selects
+the supplied ticks. Otherwise, the driver uses the global
+``dequeue_timeout_ns`` configured for the device, rounded up to milliseconds.
+A global configuration of zero retains the 100 ns driver default, which
+rounds up to a 1 ms wait.
+
+Waiting occurs only when no event has been dequeued and the port is empty.
+Each wait is capped at ``INT_MAX`` milliseconds to avoid a negative
+``epoll_wait()`` timeout. Interrupts or signals may end the wait early,
+and system scheduling can delay its completion.
+
 Event ports and software portals
 --------------------------------
 

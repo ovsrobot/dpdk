@@ -784,8 +784,14 @@ quit:
 	return num_tx;
 }
 
+static uint64_t
+dpaa2_eventdev_timeout_ns_to_ms(uint64_t ns)
+{
+	return ns / UINT64_C(1000000) + !!(ns % UINT64_C(1000000));
+}
+
 static void
-dpaa2_eventdev_dequeue_wait(struct dpaa2_dpio_dev *dpio, uint64_t timeout_ticks)
+dpaa2_eventdev_dequeue_wait(struct dpaa2_dpio_dev *dpio, uint64_t timeout_ms)
 {
 	struct epoll_event epoll_ev;
 	int ret;
@@ -793,7 +799,7 @@ dpaa2_eventdev_dequeue_wait(struct dpaa2_dpio_dev *dpio, uint64_t timeout_ticks)
 	qbman_swp_interrupt_clear_status(dpio->sw_portal, QBMAN_SWP_INTERRUPT_DQRI);
 
 	ret = epoll_wait(dpio->epoll_fd, &epoll_ev, 1,
-		RTE_MIN(timeout_ticks, (uint64_t)INT_MAX));
+		(int)RTE_MIN(timeout_ms, (uint64_t)INT_MAX));
 	if (ret < 0 && errno != EINTR)
 		DPAA2_EVENTDEV_ERR("Event wait failed: %s", strerror(errno));
 }
@@ -841,13 +847,14 @@ dpaa2_eventdev_process_atomic(struct dpaa2_dpio_dev *dpio_dev,
 
 static uint16_t
 dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
-	uint16_t nb_events, uint64_t timeout_ticks)
+	uint16_t nb_events, uint64_t timeout_ms)
 {
 	const struct qbman_result *dq;
 	struct dpaa2_dpio_dev *dpio_dev;
 	struct dpaa2_event_port *ev_port = port, *runtime;
 	struct qbman_swp *swp;
 	uint16_t num_pkts = 0;
+	uint64_t timeout_ns = ev_port->priv->dequeue_timeout_ns;
 
 	if (unlikely(ev_port->priv->quiesced)) {
 		rte_errno = EBUSY;
@@ -878,10 +885,13 @@ dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 		else
 			dq = qbman_swp_dqrr_next(swp);
 		if (!dq) {
-			if (!num_pkts && timeout_ticks) {
+			if (!num_pkts && timeout_ms) {
+				if (!(ev_port->priv->event_dev_cfg &
+					RTE_EVENT_DEV_CFG_PER_DEQUEUE_TIMEOUT))
+					timeout_ms = dpaa2_eventdev_timeout_ns_to_ms(timeout_ns);
 				qbman_swp_dqrr_consume(swp, NULL);
-				dpaa2_eventdev_dequeue_wait(dpio_dev, timeout_ticks);
-				timeout_ticks = 0;
+				dpaa2_eventdev_dequeue_wait(dpio_dev, timeout_ms);
+				timeout_ms = 0;
 				continue;
 			}
 			break;
@@ -1592,14 +1602,12 @@ dpaa2_eventdev_port_link(struct rte_eventdev *dev, void *port,
 
 static int
 dpaa2_eventdev_timeout_ticks(struct rte_eventdev *dev, uint64_t ns,
-	uint64_t *timeout_ticks)
+	uint64_t *timeout_ms)
 {
-	uint32_t scale = 1000*1000;
-
 	EVENTDEV_INIT_FUNC_TRACE();
 
 	RTE_SET_USED(dev);
-	*timeout_ticks = ns / scale;
+	*timeout_ms = dpaa2_eventdev_timeout_ns_to_ms(ns);
 
 	return 0;
 }
