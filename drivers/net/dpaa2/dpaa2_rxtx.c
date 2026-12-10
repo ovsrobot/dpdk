@@ -329,8 +329,8 @@ dpaa2_dev_rx_parse(struct rte_mbuf *mbuf, void *hw_annot_addr)
 }
 
 static inline struct rte_mbuf *__rte_hot
-eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
-		  int port_id, uint32_t svr_family)
+dpaa2_dev_sg_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
+	const struct qbman_fd *fd)
 {
 	struct qbman_sge *sgt, *sge;
 	size_t sg_addr, fd_addr;
@@ -358,12 +358,11 @@ eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
 	first_seg->pkt_len = DPAA2_GET_FD_LEN(fd);
 	first_seg->nb_segs = 1;
 	first_seg->next = NULL;
-	first_seg->port = port_id;
-	if (svr_family == SVR_LX2160A)
+	first_seg->port = priv->port_id;
+	if (priv->svr_family == SVR_LX2160A)
 		dpaa2_dev_rx_parse_new(first_seg, fd, hw_annot_addr);
 	else
-		first_seg->packet_type =
-			dpaa2_dev_rx_parse(first_seg, hw_annot_addr);
+		first_seg->packet_type = dpaa2_dev_rx_parse(first_seg, hw_annot_addr);
 
 	rte_mbuf_refcnt_set(first_seg, 1);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
@@ -403,8 +402,8 @@ eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
 }
 
 static inline struct rte_mbuf *__rte_hot
-eth_fd_to_mbuf(const struct qbman_fd *fd,
-	       int port_id, uint32_t svr_family)
+dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
+	const struct qbman_fd *fd)
 {
 	void *v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
 	void *hw_annot_addr = (void *)((size_t)v_addr + DPAA2_FD_PTA_SIZE);
@@ -419,7 +418,7 @@ eth_fd_to_mbuf(const struct qbman_fd *fd,
 	mbuf->data_off = DPAA2_GET_FD_OFFSET(fd);
 	mbuf->data_len = DPAA2_GET_FD_LEN(fd);
 	mbuf->pkt_len = mbuf->data_len;
-	mbuf->port = port_id;
+	mbuf->port = priv->port_id;
 	mbuf->next = NULL;
 	mbuf->hash.sched.color = DPAA2_GET_FD_DROPP(fd);
 	rte_mbuf_refcnt_set(mbuf, 1);
@@ -434,7 +433,7 @@ eth_fd_to_mbuf(const struct qbman_fd *fd,
 	 * the private - sw annotation area
 	 */
 
-	if (svr_family == SVR_LX2160A)
+	if (priv->svr_family == SVR_LX2160A)
 		dpaa2_dev_rx_parse_new(mbuf, fd, hw_annot_addr);
 	else
 		mbuf->packet_type = dpaa2_dev_rx_parse(mbuf, hw_annot_addr);
@@ -721,7 +720,6 @@ dump_err_pkts(struct dpaa2_queue *dpaa2_q)
 	struct qbman_swp *swp;
 	const struct qbman_fd *fd;
 	struct qbman_pull_desc pulldesc;
-	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
 	uint32_t lcore_id = rte_lcore_id();
 	void *v_addr, *hw_annot_addr;
 	struct dpaa2_fas *fas;
@@ -790,13 +788,13 @@ dump_err_pkts(struct dpaa2_queue *dpaa2_q)
 			dpaa2_print_parse_result(hw_annot_addr, priv->sp_protocol);
 
 		if (DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg)
-			mbuf = eth_sg_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
+			mbuf = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
 		else
-			mbuf = eth_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
+			mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
 
 		dpaa2_dev_rx_print_mbuf_result(priv, mbuf, dpaa2_q);
 
-		DPAA2_PMD_ERR("Err pkt on port[%d]:", eth_data->port_id);
+		DPAA2_PMD_ERR("Err pkt on port[%d]:", priv->port_id);
 		DPAA2_PMD_ERR("FD offset: %d, FD err: %x, FAS status: %x",
 			DPAA2_GET_FD_OFFSET(fd), DPAA2_GET_FD_ERR(fd),
 			fas_status);
@@ -848,8 +846,7 @@ dpaa2_dev_prefetch_rx_common(void *queue, struct rte_mbuf **bufs,
 	const struct qbman_fd *fd;
 	struct qbman_pull_desc pulldesc;
 	struct queue_storage_info_t *q_storage;
-	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
-	struct dpaa2_dev_priv *priv = eth_data->dev_private;
+	struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
 
 	q_storage = dpaa2_q->q_storage[rte_lcore_id()];
 
@@ -963,9 +960,9 @@ dpaa2_dev_prefetch_rx_common(void *queue, struct rte_mbuf **bufs,
 		dpaa2_dev_rx_print_parser_result(priv, fd);
 
 		if (unlikely(DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg))
-			bufs[num_rx] = eth_sg_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
+			bufs[num_rx] = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
 		else
-			bufs[num_rx] = eth_fd_to_mbuf(fd, eth_data->port_id, priv->svr_family);
+			bufs[num_rx] = dpaa2_dev_fd_to_mbuf(priv, fd);
 #if defined(RTE_LIBRTE_IEEE1588)
 		if (bufs[num_rx]->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST) {
 			priv->rx_timestamp =
@@ -1044,7 +1041,7 @@ dpaa2_dev_process_parallel_event(struct qbman_swp *swp,
 	ev->priority = rxq->ev.priority;
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
-	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id, priv->svr_family);
+	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
 	dpaa2_dev_rx_print_mbuf_result(priv, ev->mbuf, rxq);
 
 	qbman_swp_dqrr_consume(swp, dq);
@@ -1072,7 +1069,7 @@ dpaa2_dev_process_atomic_event(struct qbman_swp *swp __rte_unused,
 	ev->priority = rxq->ev.priority;
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
-	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id, priv->svr_family);
+	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
 	dpaa2_dev_rx_print_mbuf_result(priv, ev->mbuf, rxq);
 
 	dqrr_index = qbman_get_dqrr_idx(dq);
@@ -1103,7 +1100,7 @@ dpaa2_dev_process_ordered_event(struct qbman_swp *swp,
 	ev->priority = rxq->ev.priority;
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
-	ev->mbuf = eth_fd_to_mbuf(fd, rxq->eth_data->port_id, priv->svr_family);
+	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
 	dpaa2_dev_rx_print_mbuf_result(priv, ev->mbuf, rxq);
 
 	*dpaa2_seqn(ev->mbuf) = DPAA2_ENQUEUE_FLAG_ORP;
@@ -1222,11 +1219,9 @@ dpaa2_dev_rx_common(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts,
 			dpaa2_dev_rx_print_parser_result(priv, fd);
 
 			if (unlikely(DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg))
-				bufs[num_rx] = eth_sg_fd_to_mbuf(fd,
-							eth_data->port_id, priv->svr_family);
+				bufs[num_rx] = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
 			else
-				bufs[num_rx] = eth_fd_to_mbuf(fd,
-							eth_data->port_id, priv->svr_family);
+				bufs[num_rx] = dpaa2_dev_fd_to_mbuf(priv, fd);
 
 #if defined(RTE_LIBRTE_IEEE1588)
 		if (bufs[num_rx]->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST) {
@@ -1675,16 +1670,16 @@ sw_td:
 
 void
 dpaa2_dev_free_eqresp_buf(uint16_t eqresp_ci,
-			  __rte_unused struct dpaa2_queue *dpaa2_q)
+	struct dpaa2_queue *dpaa2_q)
 {
+	const struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
 	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
 	struct qbman_fd *fd;
 	struct rte_mbuf *m;
 
 	fd = qbman_result_eqresp_fd(&dpio_dev->eqresp[eqresp_ci]);
 
-	/* Setting port id does not matter as we are to free the mbuf */
-	m = eth_fd_to_mbuf(fd, 0, qbman_swp_get_desc(dpio_dev->sw_portal)->soc_family);
+	m = dpaa2_dev_fd_to_mbuf(priv, fd);
 	rte_pktmbuf_free(m);
 }
 

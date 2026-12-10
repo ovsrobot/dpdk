@@ -412,6 +412,7 @@ struct dpaa2_dev_priv {
 	int32_t qdid;
 	int32_t mem_ops_index;
 	uint16_t token;
+	uint16_t port_id;
 	uint8_t nb_tx_queues;
 	uint8_t nb_rx_queues;
 	uint32_t options;
@@ -460,7 +461,6 @@ struct dpaa2_dev_priv {
 	 */
 	struct dpaa2_queue *next_tx_conf_queue;
 
-	struct rte_eth_dev *eth_dev; /**< Pointer back to holding ethdev */
 	rte_spinlock_t lpbk_qp_lock;
 
 	bool sp_protocol;

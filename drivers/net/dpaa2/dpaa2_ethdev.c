@@ -836,13 +836,13 @@ dpaa2_eth_dev_configure(struct rte_eth_dev *dev)
 			DPAA2_PMD_ERR("Error to register timestamp field/flag");
 			return -rte_errno;
 		}
-		dpaa2_enable_ts[dev->data->port_id] = true;
+		dpaa2_enable_ts[priv->port_id] = true;
 	}
 
 #if defined(RTE_LIBRTE_IEEE1588)
 	/* By default setting ptp correction offset for Ethernet SYNC packets */
 	ptp_correction_offset = RTE_ETHER_HDR_LEN + 8;
-	rte_pmd_dpaa2_set_one_step_ts(dev->data->port_id, ptp_correction_offset, 0);
+	rte_pmd_dpaa2_set_one_step_ts(priv->port_id, ptp_correction_offset, 0);
 #endif
 	if (tx_offloads & RTE_ETH_TX_OFFLOAD_IPV4_CKSUM)
 		tx_l3_csum_offload = true;
@@ -1314,7 +1314,7 @@ dpaa2_dev_rx_queue_release(struct rte_eth_dev *dev, uint16_t rx_queue_id)
 {
 	struct dpaa2_queue *dpaa2_q = dev->data->rx_queues[rx_queue_id];
 	struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
-	struct fsl_mc_io *dpni = priv->eth_dev->process_private;
+	struct fsl_mc_io *dpni = dev->process_private;
 	uint8_t options = 0;
 	int ret;
 	struct dpni_queue cfg;
@@ -2468,11 +2468,12 @@ dpaa2_dev_link_update(struct rte_eth_dev *dev,
 		link.link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
 
 	ret = rte_eth_linkstatus_set(dev, &link);
-	if (ret < 0)
+	if (ret < 0) {
 		DPAA2_PMD_DEBUG("No change in status");
-	else
-		DPAA2_PMD_INFO("Port %d Link is %s", dev->data->port_id,
-			       link.link_status ? "Up" : "Down");
+	} else {
+		DPAA2_PMD_INFO("Port %d Link is %s",
+			priv->port_id, link.link_status ? "Up" : "Down");
+	}
 
 	return ret;
 }
@@ -2531,9 +2532,9 @@ dpaa2_dev_set_link_up(struct rte_eth_dev *dev)
 		dev->data->dev_link.link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
 
 	if (state.up)
-		DPAA2_PMD_DEBUG("Port %d Link is Up", dev->data->port_id);
+		DPAA2_PMD_DEBUG("Port %d Link is Up", priv->port_id);
 	else
-		DPAA2_PMD_DEBUG("Port %d Link is Down", dev->data->port_id);
+		DPAA2_PMD_DEBUG("Port %d Link is Down", priv->port_id);
 	return ret;
 }
 
@@ -3805,7 +3806,7 @@ rte_pmd_dpaa2_get_one_step_ts(uint16_t port_id, bool mc_query)
 {
 	struct rte_eth_dev *dev = &rte_eth_devices[port_id];
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
-	struct fsl_mc_io *dpni = priv->eth_dev->process_private;
+	struct fsl_mc_io *dpni = dev->process_private;
 	struct dpni_single_step_cfg ptp_cfg;
 	int err;
 
@@ -3876,7 +3877,7 @@ rte_dpaa2_probe(struct rte_dpaa2_driver *dpaa2_drv,
 		}
 		eth_dev->data->dev_private = (void *)dev_priv;
 		/* Store a pointer to eth_dev in dev_private */
-		dev_priv->eth_dev = eth_dev;
+		dev_priv->port_id = eth_dev->data->port_id;
 	} else {
 		eth_dev = rte_eth_dev_attach_secondary(dpaa2_dev->device.name);
 		if (!eth_dev) {

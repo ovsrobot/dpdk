@@ -4278,7 +4278,7 @@ dpaa2_flow_redirect_dev(struct dpaa2_dev_priv *priv,
 			return NULL;
 		dest_dev = &rte_eth_devices[idx];
 	} else {
-		dest_dev = priv->eth_dev;
+		dest_dev = &rte_eth_devices[priv->port_id];
 	}
 
 	return dest_dev;
@@ -4545,7 +4545,7 @@ dpaa2_configure_fs_rss_table(struct dpaa2_dev_priv *priv,
 	if (rss_dist)
 		return 0;
 
-	uint16_t nb_rxq = priv->eth_dev->data->nb_rx_queues;
+	uint16_t nb_rxq = rte_eth_devices[priv->port_id].data->nb_rx_queues;
 	uint16_t first = tc_id * dist_size;
 
 	tc_cfg.enable = true;
