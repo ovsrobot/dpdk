@@ -7024,10 +7024,8 @@ rte_eth_dev_get_module_eeprom(uint16_t port_id,
 			      struct rte_dev_eeprom_info *info)
 {
 	struct rte_eth_dev *dev;
+	eth_get_module_eeprom_t get_module_eeprom;
 	int ret;
-
-	RTE_ETH_VALID_PORTID_OR_ERR_RET(port_id, -ENODEV);
-	dev = &rte_eth_devices[port_id];
 
 	if (info == NULL) {
 		RTE_ETHDEV_LOG_LINE(ERR,
@@ -7050,9 +7048,19 @@ rte_eth_dev_get_module_eeprom(uint16_t port_id,
 		return -EINVAL;
 	}
 
-	if (dev->dev_ops->get_module_eeprom == NULL)
+	rte_spinlock_lock(rte_mcfg_ethdev_get_lock());
+	if (!rte_eth_dev_is_valid_port(port_id)) {
+		rte_spinlock_unlock(rte_mcfg_ethdev_get_lock());
+		RTE_ETHDEV_LOG_LINE(ERR, "Invalid port_id=%u", port_id);
+		return -ENODEV;
+	}
+	dev = &rte_eth_devices[port_id];
+	get_module_eeprom = dev->dev_ops->get_module_eeprom;
+	rte_spinlock_unlock(rte_mcfg_ethdev_get_lock());
+
+	if (get_module_eeprom == NULL)
 		return -ENOTSUP;
-	ret = dev->dev_ops->get_module_eeprom(dev, info);
+	ret = get_module_eeprom(dev, info);
 
 	rte_ethdev_trace_get_module_eeprom(port_id, info, ret);
 
