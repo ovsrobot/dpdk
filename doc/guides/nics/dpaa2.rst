@@ -791,6 +791,19 @@ For four Rx TCs with 64 queues each, only queues 0 through 127 are exposed:
 queues 0 through 63 belong to TC 0 and queues 64 through 127 belong to TC 1.
 This Rx mapping is independent of the Tx channel/TC mapping.
 
+Receive congestion groups
+-------------------------
+
+Rx queues in a TC share a custom congestion group when available.
+Its frame-based taildrop threshold is the sum of descriptor counts of
+successfully configured queues in that TC. Otherwise, per-queue byte-based
+taildrop applies. Disabling Rx taildrop disables both forms.
+
+Failed taildrop restoration or queue release is retried before queue setup,
+release or device enable (start or link up). Enable fails if recovery cannot
+complete. Event-bound queues must be detached before pending release can
+finish, and cannot be reattached until release succeeds.
+
 Transmit queue mapping
 ----------------------
 

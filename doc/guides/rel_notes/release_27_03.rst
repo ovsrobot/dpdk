@@ -90,6 +90,9 @@ New Features
   Fixed Rx queue exposure to cap at 128 queues while preserving
   hardware traffic-class boundaries for queue mapping and flow steering.
 
+  Changed Rx taildrop from per-queue limits to a shared per-TC budget when
+  custom congestion groups are available.
+
   Removed the advertised ``RTE_ETH_TX_OFFLOAD_VLAN_INSERT`` capability
   and software VLAN insertion from the Tx paths.
   The implementation provided no hardware acceleration and added

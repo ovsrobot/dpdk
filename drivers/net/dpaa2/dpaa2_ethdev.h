@@ -410,6 +410,12 @@ struct extract_s {
 	uint8_t *tc_extract_param[MAX_TCS];
 };
 
+struct dpaa2_rx_cg_desc {
+	uint8_t cgid_in_use;
+	uint32_t cg_nb_desc;
+	bool cg_dirty;
+};
+
 struct dpaa2_dev_priv {
 	void *hw;
 	int32_t hw_id;
@@ -440,7 +446,8 @@ struct dpaa2_dev_priv {
 	uint8_t num_channels;
 	uint8_t en_loose_ordered;
 	uint8_t max_cgs;
-	uint8_t cgid_in_use[MAX_RX_QUEUES];
+	struct dpaa2_rx_cg_desc cg_desc[MAX_TCS];
+	bool rx_release_pending[MAX_RX_QUEUES];
 	uint16_t evq_attach_num;
 
 	/* Current hash distribution size per RX TC, written by
