@@ -1093,6 +1093,23 @@ dpaa2_eventdev_queue_def_conf(struct rte_eventdev *dev, uint8_t queue_id,
 	queue_conf->priority = RTE_EVENT_DEV_PRIORITY_NORMAL;
 }
 
+static uint16_t
+dpaa2_eventdev_queue_link_count(struct dpaa2_eventdev *priv, uint8_t queue)
+{
+	const struct dpaa2_event_port *ev_port;
+	uint16_t slot, count = 0;
+
+	rte_spinlock_lock(&priv->ports_lock);
+	for (slot = 0; slot < priv->ports_capacity; slot++) {
+		ev_port = priv->ev_ports[slot];
+		if (!ev_port || !ev_port->is_config || !ev_port->evq_info[queue])
+			continue;
+		count++;
+	}
+	rte_spinlock_unlock(&priv->ports_lock);
+	return count;
+}
+
 static int
 dpaa2_eventdev_queue_setup(struct rte_eventdev *dev, uint8_t queue_id,
 			   const struct rte_event_queue_conf *queue_conf)
@@ -1110,6 +1127,11 @@ dpaa2_eventdev_queue_setup(struct rte_eventdev *dev, uint8_t queue_id,
 	default:
 		DPAA2_EVENTDEV_ERR("Schedule type is not supported.");
 		return -1;
+	}
+	if ((queue_conf->event_queue_cfg & RTE_EVENT_QUEUE_CFG_SINGLE_LINK) &&
+		dpaa2_eventdev_queue_link_count(priv, queue_id) > 1) {
+		DPAA2_EVENTDEV_ERR("Queue%u was multi-linked", queue_id);
+		return -EBUSY;
 	}
 	evq_info->event_queue_cfg = queue_conf->event_queue_cfg;
 	evq_info->event_queue_id = queue_id;
@@ -1238,6 +1260,12 @@ dpaa2_eventdev_port_link(struct rte_eventdev *dev, void *port,
 		if (ev_port->evq_info[queues[i]])
 			continue;
 		evq_info = &priv->evq_info[queues[i]];
+		if ((evq_info->event_queue_cfg & RTE_EVENT_QUEUE_CFG_SINGLE_LINK) &&
+			dpaa2_eventdev_queue_link_count(priv, queues[i])) {
+			DPAA2_EVENTDEV_ERR("Single-link queue%u was linked", queues[i]);
+			rte_errno = EDQUOT;
+			break;
+		}
 		if (runtime) {
 			ret = dpaa2_eventdev_runtime_link(runtime, queues[i]);
 			if (ret)

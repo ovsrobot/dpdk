@@ -229,11 +229,13 @@ enum {
 	TEST_EVENTDEV_SETUP_DEQUEUE_TIMEOUT,
 	TEST_EVENTDEV_SETUP_REVERSE_PORTS,
 	TEST_EVENTDEV_SETUP_SERIALIZED_PORT,
+	TEST_EVENTDEV_SETUP_SINGLE_LINK_PAIR,
 };
 
 static int
 eventdev_link_consumers(uint32_t consumers)
 {
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
 	uint8_t queues[RTE_EVENT_MAX_QUEUES_PER_DEV];
 	uint8_t priorities[RTE_EVENT_MAX_QUEUES_PER_DEV];
 	uint32_t ports, queue_count, port;
@@ -245,6 +247,8 @@ eventdev_link_consumers(uint32_t consumers)
 		RTE_EVENT_DEV_ATTR_QUEUE_COUNT, &queue_count), "Queue count get failed");
 	RTE_TEST_ASSERT(consumers <= ports, "Too many consumer ports");
 	for (port = 0; port < ports; port++) {
+		if (!dev->data->ports[port])
+			continue;
 		links = rte_event_port_links_get(evdev, port, queues, priorities);
 		RTE_TEST_ASSERT(links >= 0, "Failed to get port links");
 		RTE_TEST_ASSERT_EQUAL(rte_event_port_unlink(evdev, port, NULL, 0),
@@ -285,18 +289,24 @@ _eventdev_setup(int mode, uint32_t ports)
 
 	devconf_set_default_sane_values(&dev_conf, &info);
 	dev_conf.nb_event_ports = RTE_MIN(ports, info.max_event_ports);
-	if (mode == TEST_EVENTDEV_SETUP_REVERSE_PORTS) {
+	if (mode == TEST_EVENTDEV_SETUP_REVERSE_PORTS ||
+		mode == TEST_EVENTDEV_SETUP_SINGLE_LINK_PAIR) {
 		dev_conf.nb_event_queues = RTE_MIN((uint32_t)info.max_event_queues, 2U);
 		if (dev_conf.nb_event_ports < 2 || dev_conf.nb_event_queues < 2) {
-			DPAA2_EVENTDEV_WARN("Port-order test requires two ports and queues");
+			DPAA2_EVENTDEV_WARN("Pair test requires two ports and queues");
 			return -ENOTSUP;
 		}
+		if (mode == TEST_EVENTDEV_SETUP_SINGLE_LINK_PAIR)
+			dev_conf.nb_single_link_event_port_queues = 1;
 	}
 	if (mode == TEST_EVENTDEV_SETUP_DEQUEUE_TIMEOUT)
 		dev_conf.event_dev_cfg |= RTE_EVENT_DEV_CFG_PER_DEQUEUE_TIMEOUT;
 
 	ret = rte_event_dev_configure(evdev, &dev_conf);
 	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to configure eventdev");
+	if (mode == TEST_EVENTDEV_SETUP_SINGLE_LINK_PAIR)
+		RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(0),
+			"Failed to unlink queues before single-link setup");
 
 	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
 		RTE_EVENT_DEV_ATTR_QUEUE_COUNT, &queue_count),
@@ -324,7 +334,14 @@ _eventdev_setup(int mode, uint32_t ports)
 	} else {
 		/* Configure event queues with default priority */
 		for (i = 0; i < queue_count; i++) {
-			ret = rte_event_queue_setup(evdev, i, NULL);
+			if (mode == TEST_EVENTDEV_SETUP_SINGLE_LINK_PAIR && !i) {
+				ret = rte_event_queue_default_conf_get(evdev, i, &queue_conf);
+				RTE_TEST_ASSERT_SUCCESS(ret, "Failed to get single-link defaults");
+				queue_conf.event_queue_cfg |= RTE_EVENT_QUEUE_CFG_SINGLE_LINK;
+				ret = rte_event_queue_setup(evdev, i, &queue_conf);
+			} else {
+				ret = rte_event_queue_setup(evdev, i, NULL);
+			}
 			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup queue=%d", i);
 		}
 	}
@@ -377,6 +394,90 @@ static int
 eventdev_setup_pair(void)
 {
 	return _eventdev_setup(TEST_EVENTDEV_SETUP_REVERSE_PORTS, 2);
+}
+
+static int
+eventdev_setup_single_link_pair(void)
+{
+	return _eventdev_setup(TEST_EVENTDEV_SETUP_SINGLE_LINK_PAIR, 2);
+}
+
+static int
+test_single_link_queue_limit(void)
+{
+	struct dpaa2_eventdev *priv = rte_eventdevs[evdev].data->dev_private;
+	struct dpaa2_dpcon_dev *dpcon = priv->evq_info[0].dpcon;
+	uint8_t single = 0, regular = 1, links[] = {1, 0};
+	uint8_t queues[DPAA2_EVENT_MAX_QUEUES], priorities[DPAA2_EVENT_MAX_QUEUES];
+	uint32_t saved_id;
+	int ret;
+
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 0, &single, NULL, 1),
+		1, "Failed to link single-link queue");
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 0, &single, NULL, 1),
+		1, "Repeated link to the same port failed");
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 0, &regular, NULL, 1),
+		1, "Failed to link regular queue");
+	rte_errno = 0;
+	ret = rte_event_port_link(evdev, 1, links, NULL, RTE_DIM(links));
+	RTE_TEST_ASSERT_EQUAL(ret, 1, "Expected only the regular queue to link");
+	RTE_TEST_ASSERT_EQUAL(rte_errno, EDQUOT, "Missing single-link quota error");
+	ret = rte_event_port_links_get(evdev, 1, queues, priorities);
+	RTE_TEST_ASSERT_EQUAL(ret, 1, "Failed link changed the accepted prefix");
+	RTE_TEST_ASSERT_EQUAL(queues[0], regular, "Single-link queue leaked into port links");
+
+	saved_id = dpcon->dpcon_id;
+	dpcon->dpcon_id = UINT32_MAX;
+	ret = rte_event_port_unlink(evdev, 0, &single, 1);
+	dpcon->dpcon_id = saved_id;
+	RTE_TEST_ASSERT_EQUAL(ret, 0, "Invalid DPCON unlink did not fail");
+	rte_errno = 0;
+	ret = rte_event_port_link(evdev, 1, &single, NULL, 1);
+	RTE_TEST_ASSERT_EQUAL(ret, 0, "Failed unlink released single-link ownership");
+	RTE_TEST_ASSERT_EQUAL(rte_errno, EDQUOT, "Failed unlink lost the quota error");
+
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_unlink(evdev, 0, &single, 1),
+		1, "Failed to unlink original owner");
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 1, &single, NULL, 1),
+		1, "Failed to transfer single-link ownership");
+	rte_event_dev_stop(evdev);
+	RTE_TEST_ASSERT_SUCCESS(rte_event_port_setup(evdev, 1, NULL),
+		"Failed to reconfigure the owning port");
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 0, &single, NULL, 1),
+		1, "Port reconfiguration retained single-link ownership");
+	return 0;
+}
+
+static int
+test_single_link_queue_reconfigure(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct rte_event_queue_conf saved = dev->data->queues_cfg[0], conf = saved;
+	uint8_t queue = 0;
+	int ret, restore_ret;
+
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 0, &queue, NULL, 1),
+		1, "Failed to link the first regular-queue owner");
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 1, &queue, NULL, 1),
+		1, "Regular queue rejected a second owner");
+	rte_event_dev_stop(evdev);
+	conf.event_queue_cfg |= RTE_EVENT_QUEUE_CFG_SINGLE_LINK;
+	ret = rte_event_queue_setup(evdev, queue, &conf);
+	restore_ret = rte_event_queue_setup(evdev, queue, &saved);
+	RTE_TEST_ASSERT_SUCCESS(restore_ret, "Failed to restore regular queue configuration");
+	RTE_TEST_ASSERT_EQUAL(ret, -EBUSY, "Single-link setup accepted multiple owners");
+
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_unlink(evdev, 1, &queue, 1),
+		1, "Failed to remove the extra owner");
+	RTE_TEST_ASSERT_SUCCESS(rte_event_queue_setup(evdev, queue, &conf),
+		"Single-link setup rejected one existing owner");
+	RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, 0, &queue, NULL, 1),
+		1, "Repeated link failed after single-link setup");
+	rte_errno = 0;
+	ret = rte_event_port_link(evdev, 1, &queue, NULL, 1);
+	RTE_TEST_ASSERT_EQUAL(ret, 0, "Reconfigured single-link queue accepted a second owner");
+	RTE_TEST_ASSERT_EQUAL(rte_errno, EDQUOT, "Reconfigured queue lost the quota error");
+	return 0;
 }
 
 static int
@@ -1450,6 +1551,10 @@ test_eventdev_dpaa2(void)
 	}
 
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_port_capacity);
+	DPAA2_TEST_RUN(eventdev_setup_single_link_pair, eventdev_teardown,
+			test_single_link_queue_limit);
+	DPAA2_TEST_RUN(eventdev_setup_pair, eventdev_teardown,
+			test_single_link_queue_reconfigure);
 	DPAA2_TEST_RUN(eventdev_setup_serialized_port, eventdev_teardown,
 			test_serialized_port_access);
 	DPAA2_TEST_RUN(eventdev_setup_default_port, eventdev_teardown,

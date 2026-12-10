@@ -129,6 +129,16 @@ Each process reconciles its local dequeue channels with the logical links.
 Serialize link, unlink and port configuration across the device, and
 serialize link changes with datapath access to the affected port.
 
+Queues configured with ``RTE_EVENT_QUEUE_CFG_SINGLE_LINK`` have one
+logical event port owner. Repeated links to that port succeed.
+Linking another port returns the accepted prefix and sets ``rte_errno``
+to ``EDQUOT``. Successful unlink releases ownership; a failed unlink
+keeps the original owner.
+SINGLE_LINK counts logical queue-to-port links, not process-local
+port runtimes or DPIOs.
+Before enabling SINGLE_LINK on an already linked queue, unlink extra
+ports; queue setup returns ``EBUSY`` if multiple logical owners remain.
+
 By default, applications must serialize each event port's
 datapath calls within a process.
 Different processes use independent portal runtimes.
