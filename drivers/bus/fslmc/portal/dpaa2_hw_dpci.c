@@ -98,6 +98,7 @@ dpaa2_create_dpci_device(int vdev_fd __rte_unused,
 		dpci_node->dpci_id = attr.id;
 		dpci_node->rx_queue_num = attr.num_of_priorities;
 	}
+	dpci_node->svr_family = rte_fslmc_get_svr_family(obj->bus_info->svr);
 
 	if (dpci_node->rx_queue_num) {
 		dpci_node->rx_queue = rte_zmalloc(NULL,
@@ -257,6 +258,10 @@ void rte_dpaa2_free_dpci_dev(struct dpaa2_dpci_dev *dpci)
 	TAILQ_FOREACH(dpci_dev, &dpci_dev_list, next) {
 		if (dpci_dev != dpci)
 			continue;
+		if (dpci_dev->opr_queue_mask || dpci_dev->opr_restore_pending) {
+			DPAA2_BUS_ERR("DPCI.%d OPR cleanup is still pending", dpci_dev->dpci_id);
+			return;
+		}
 		for (i = 0; i < dpci_dev->rx_queue_num; i++) {
 			if (dpci_dev->rx_queue[i].event_ctx.attached) {
 				DPAA2_BUS_ERR("DPCI.%d Rx queue%d is still attached",
@@ -306,23 +311,87 @@ dpaa2_close_dpci_device(int object_id)
 	rte_free(dpci_dev);
 }
 
+static int
+dpaa2_dpci_restore(struct dpaa2_dpci_dev *dpci_dev)
+{
+	int ret;
+
+	if (!dpci_dev->opr_restore_pending)
+		return 0;
+	ret = dpci_enable(&dpci_dev->dpci, CMD_PRI_LOW, dpci_dev->token);
+	if (ret) {
+		DPAA2_BUS_ERR("DPCI.%d restore after OPR configuration failed: %d",
+			dpci_dev->dpci_id, ret);
+		return ret;
+	}
+	dpci_dev->opr_restore_pending = false;
+	return 0;
+}
+
+static int
+dpaa2_dpci_set_opr(struct dpaa2_dpci_dev *dpci_dev, uint16_t index,
+	enum dpaa2_queue_order_type order_type)
+{
+	struct opr_cfg ocfg = {0};
+	bool create = order_type == DPAA2_QUEUE_LOOSE_ORP_ORDER ||
+		order_type == DPAA2_QUEUE_STRICT_ORP_ORDER;
+	int ret, restore_ret;
+
+	/* Failed MC disable/enable commands may still change the device state. */
+	dpci_dev->opr_restore_pending = true;
+	ret = dpci_disable(&dpci_dev->dpci, CMD_PRI_LOW, dpci_dev->token);
+	if (ret) {
+		DPAA2_BUS_ERR("DPCI.%d disable before OPR configuration failed: %d",
+			dpci_dev->dpci_id, ret);
+	} else {
+		if (create) {
+			dpaa2_orp_config_helper(&ocfg,
+				order_type == DPAA2_QUEUE_STRICT_ORP_ORDER, dpci_dev->svr_family);
+		}
+		ret = dpci_set_opr(&dpci_dev->dpci, CMD_PRI_LOW, dpci_dev->token,
+			index, create ? OPR_OPT_CREATE : OPR_OPT_RETIRE, &ocfg);
+		if (ret) {
+			DPAA2_BUS_ERR("DPCI.%d Rx queue%u OPR %s failed: %d",
+				dpci_dev->dpci_id, index, create ? "create" : "retire", ret);
+		} else if (create) {
+			dpci_dev->opr_queue_mask |= RTE_BIT32(index);
+		} else {
+			dpci_dev->opr_queue_mask &= ~RTE_BIT32(index);
+		}
+	}
+	restore_ret = dpaa2_dpci_restore(dpci_dev);
+	return ret ? ret : restore_ret;
+}
+
 RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_dpci_link_attach)
 int
 rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 	enum dpci_dest dest_type, uint32_t dest_id, uint8_t priority,
-	dpaa2_eventq_cb *rx_cb, struct dpaa2_queue **txq)
+	dpaa2_eventq_cb *rx_cb, enum dpaa2_queue_order_type order_type,
+	struct dpaa2_queue **txq)
 {
 	struct dpci_rx_queue_cfg rx_queue_cfg;
 	uint16_t i;
-	int ret;
+	int ret, cleanup_ret;
 	struct dpaa2_dpci_dev *peer_dpci;
-	struct dpaa2_event_ctx *event_ctx;
+	struct dpaa2_event_ctx *event_ctx = NULL;
+	bool orp = order_type == DPAA2_QUEUE_LOOSE_ORP_ORDER ||
+		order_type == DPAA2_QUEUE_STRICT_ORP_ORDER;
 
+	if ((unsigned int)order_type > DPAA2_QUEUE_STRICT_ORP_ORDER) {
+		DPAA2_BUS_ERR("DPCI.%u invalid queue order type %u",
+			dpci_dev->dpci_id, (unsigned int)order_type);
+		return -EINVAL;
+	}
 	if (!rx_cb) {
 		DPAA2_BUS_ERR("DPCI.%d attach requires an Rx callback",
 			dpci_dev->dpci_id);
 		return -EINVAL;
 	}
+
+	ret = dpaa2_dpci_restore(dpci_dev);
+	if (ret)
+		return ret;
 
 	memset(&rx_queue_cfg, 0, sizeof(struct dpci_rx_queue_cfg));
 	if (dpci_dev->dpci_id == dpci_dev->peer_id) {
@@ -344,29 +413,40 @@ rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 	/*Do settings to get the frame on a DPCON object*/
 	rx_queue_cfg.options = DPCI_QUEUE_OPT_DEST |
 		  DPCI_QUEUE_OPT_USER_CTX;
+	if (order_type == DPAA2_QUEUE_HOLD_ACTIVE_ORDER) {
+		rx_queue_cfg.options |= DPCI_QUEUE_OPT_HOLD_ACTIVE;
+		rx_queue_cfg.order_preservation_en = true;
+	}
 	rx_queue_cfg.dest_cfg.dest_type = dest_type;
 	rx_queue_cfg.dest_cfg.dest_id = dest_id;
 	rx_queue_cfg.dest_cfg.priority = priority;
-	rx_queue_cfg.order_preservation_en = 0;
 
 	for (i = 0; i < dpci_dev->rx_queue_num; i++) {
-		if (!dpci_dev->rx_queue[i].event_ctx.attached)
+		if (!dpci_dev->rx_queue[i].event_ctx.attached &&
+			!(dpci_dev->opr_queue_mask & RTE_BIT32(i))) {
+			event_ctx = &dpci_dev->rx_queue[i].event_ctx;
 			break;
+		}
 	}
 	if (i >= dpci_dev->rx_queue_num || i >= peer_dpci->tx_queue_num) {
 		DPAA2_BUS_ERR("DPCI.%d No queue pair available!", dpci_dev->dpci_id);
 		return -EBUSY;
 	}
 
-	event_ctx = &dpci_dev->rx_queue[i].event_ctx;
+	if (orp) {
+		ret = dpaa2_dpci_set_opr(dpci_dev, i, order_type);
+		if (ret)
+			goto err_opr;
+	}
 	rx_queue_cfg.user_ctx = (uint64_t)event_ctx;
 	ret = dpci_set_rx_queue(&dpci_dev->dpci, CMD_PRI_LOW,
 		dpci_dev->token, i, &rx_queue_cfg);
 	if (ret) {
 		DPAA2_BUS_ERR("DPCI.%d Rx queue%d setup failed: err(%d)",
 			dpci_dev->dpci_id, i, ret);
-		return ret;
+		goto err_opr;
 	}
+	event_ctx->order_type = order_type;
 	event_ctx->cb = rx_cb;
 	event_ctx->attached = true;
 
@@ -376,6 +456,16 @@ rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 		*txq = &peer_dpci->tx_queue[i];
 
 	return 0;
+
+err_opr:
+	if (orp && (dpci_dev->opr_queue_mask & RTE_BIT32(i))) {
+		cleanup_ret = dpaa2_dpci_set_opr(dpci_dev, i, DPAA2_QUEUE_NONE_ORDER);
+		if (cleanup_ret) {
+			DPAA2_BUS_ERR("DPCI.%d Rx queue%u OPR rollback failed: %d",
+				dpci_dev->dpci_id, i, cleanup_ret);
+		}
+	}
+	return ret;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_dpci_link_detach)
@@ -384,29 +474,37 @@ rte_dpaa2_dpci_link_detach(struct dpaa2_dpci_dev *dpci_dev)
 {
 	struct dpaa2_dpci_dev *peer_dpci = get_dpci_from_id(dpci_dev->peer_id);
 	struct dpci_rx_queue_cfg cfg = {
-		.options = DPCI_QUEUE_OPT_DEST | DPCI_QUEUE_OPT_USER_CTX,
+		.options = DPCI_QUEUE_OPT_DEST | DPCI_QUEUE_OPT_USER_CTX |
+			DPCI_QUEUE_OPT_HOLD_ACTIVE,
 		.dest_cfg = { .dest_type = DPCI_DEST_NONE },
+		.order_preservation_en = false,
 	};
 	uint16_t i;
 	int ret;
 
 	for (i = 0; i < dpci_dev->rx_queue_num; i++) {
-		if (!dpci_dev->rx_queue[i].event_ctx.attached)
-			continue;
-		cfg.user_ctx = (uint64_t)&dpci_dev->rx_queue[i];
-		ret = dpci_set_rx_queue(&dpci_dev->dpci, CMD_PRI_LOW,
-			dpci_dev->token, i, &cfg);
-		if (ret) {
-			DPAA2_BUS_ERR("DPCI.%d Rx queue%d detach failed: %d",
-				dpci_dev->dpci_id, i, ret);
-			return ret;
+		if (dpci_dev->rx_queue[i].event_ctx.attached) {
+			cfg.user_ctx = (uint64_t)&dpci_dev->rx_queue[i];
+			ret = dpci_set_rx_queue(&dpci_dev->dpci, CMD_PRI_LOW,
+				dpci_dev->token, i, &cfg);
+			if (ret) {
+				DPAA2_BUS_ERR("DPCI.%d Rx queue%d detach failed: %d",
+					dpci_dev->dpci_id, i, ret);
+				return ret;
+			}
+			dpci_dev->rx_queue[i].event_ctx.attached = false;
+			dpci_dev->rx_queue[i].event_ctx.order_type = DPAA2_QUEUE_NONE_ORDER;
+			if (peer_dpci)
+				peer_dpci->tx_queue[i].event_ctx.env_pool = NULL;
 		}
-		dpci_dev->rx_queue[i].event_ctx.attached = false;
-		if (peer_dpci)
-			peer_dpci->tx_queue[i].event_ctx.env_pool = NULL;
+		if (dpci_dev->opr_queue_mask & RTE_BIT32(i)) {
+			ret = dpaa2_dpci_set_opr(dpci_dev, i, DPAA2_QUEUE_NONE_ORDER);
+			if (ret)
+				return ret;
+		}
 	}
 
-	return 0;
+	return dpaa2_dpci_restore(dpci_dev);
 }
 
 static struct rte_dpaa2_object rte_dpaa2_dpci_obj = {

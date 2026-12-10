@@ -56,6 +56,12 @@
  * Soft Event Flow is DPCI Instance
  */
 
+struct dpaa2_eventdev_dpci_qdesc {
+	uint8_t sched_type;
+	enum dpaa2_queue_order_type order_type;
+	dpaa2_eventq_cb *rx_cb;
+};
+
 #define DPAA2_EV_TX_RETRY_COUNT 10000
 #define DPAA2_EVENT_DRAIN_GRACE_MS 200ULL
 
@@ -662,7 +668,7 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 	struct rte_event *ev_tx[MAX_TX_RING_SLOTS];
 	struct rte_mbuf *mbufs[MAX_TX_RING_SLOTS], *mbuf;
 	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
-	uint32_t dca_flags[MAX_TX_RING_SLOTS];
+	uint32_t dca_flags[MAX_TX_RING_SLOTS], seqn;
 	bool invalid_event = false;
 	void *obj;
 
@@ -713,11 +719,8 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 			dpci_txq[loop] = evq_info->dpci_txqs[event->sched_type];
 
 			/* Prepare enqueue descriptor */
-			qbman_eq_desc_clear(&eqdesc[loop]);
-			qbman_eq_desc_set_fq(&eqdesc[loop], dpci_txq[loop]->fqid);
-			qbman_eq_desc_set_no_orp(&eqdesc[loop], 0);
-			qbman_eq_desc_set_response(&eqdesc[loop], 0, 0);
-
+			mbuf = dpaa2_eventdev_mbuf(event);
+			seqn = mbuf ? *dpaa2_seqn(mbuf) : 0;
 			mbufs[loop] = NULL;
 			dca_flags[loop] = 0;
 			if (event->op == RTE_EVENT_OP_FORWARD) {
@@ -725,14 +728,24 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 				if (index != UINT8_MAX)
 					dca_flags[loop] = QBMAN_ENQUEUE_FLAG_DCA | index;
 			}
-			/* Preserve ORP metadata for a later Ethernet/crypto enqueue. */
-			mbuf = dpaa2_eventdev_mbuf(event);
-			if (mbuf && (*dpaa2_seqn(mbuf) & QBMAN_ENQUEUE_FLAG_DCA) &&
-				!(*dpaa2_seqn(mbuf) & DPAA2_ENQUEUE_FLAG_ORP))
+			/* Keep deferred ORP metadata unless this enqueue restores it. */
+			if ((seqn & QBMAN_ENQUEUE_FLAG_DCA) &&
+				!(seqn & DPAA2_ENQUEUE_FLAG_ORP))
 				mbufs[loop] = mbuf;
-			if (dca_flags[loop]) {
-				qbman_eq_desc_set_dca(&eqdesc[loop], 1,
-					dca_flags[loop] & QBMAN_EQCR_DCA_IDXMASK, 0);
+			if (event->sched_type != RTE_SCHED_TYPE_ORDERED)
+				seqn = 0;
+			else if (seqn & DPAA2_ENQUEUE_FLAG_ORP) {
+				mbufs[loop] = mbuf;
+				/* Software injection restores upstream ORP in loose mode. */
+				seqn &= ~DPAA2_EQCR_STRICT_MASK;
+			}
+			ret = dpaa2_set_enqueue_desc(dpci_txq[loop], seqn, &eqdesc[loop],
+				dca_flags[loop], NULL);
+			if (ret) {
+				rte_errno = -ret;
+				DPAA2_EVENTDEV_ERR("Failed(%d) to set eq descriptor", ret);
+				invalid_event = true;
+				goto send_partial;
 			}
 
 			memset(&fd_arr[loop], 0, sizeof(struct qbman_fd));
@@ -848,6 +861,21 @@ dpaa2_eventdev_process_atomic(struct dpaa2_dpio_dev *dpio_dev,
 }
 
 static void
+dpaa2_eventdev_process_order(struct dpaa2_dpio_dev *dpio_dev,
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
+{
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	const struct dpaa2_event_ctx *event_ctx = ctx;
+	struct rte_mbuf *mbuf;
+
+	dpaa2_eventdev_rx_get_event(fd, event_ctx, ev);
+	mbuf = dpaa2_eventdev_mbuf(ev);
+	if (mbuf)
+		dpaa2_dq_order_save(dq, mbuf, event_ctx->order_type);
+	qbman_swp_dqrr_consume(dpio_dev->sw_portal, dq);
+}
+
+static void
 dpaa2_eventdev_bind_worker(struct dpaa2_event_port *runtime)
 {
 	uint64_t now = rte_get_timer_cycles();
@@ -943,10 +971,12 @@ dpaa2_eventdev_drain_check_event(const struct dpaa2_event_ctx *ctx,
 	if (!ctx)
 		return 0;
 	if (ctx->cb == dpaa2_eventdev_process_parallel ||
-		ctx->cb == dpaa2_eventdev_process_atomic) {
+		ctx->cb == dpaa2_eventdev_process_atomic ||
+		ctx->cb == dpaa2_eventdev_process_order) {
 		event = (const void *)DPAA2_GET_FD_ADDR(qbman_result_DQ_fd(dq));
 		mbuf = dpaa2_eventdev_mbuf(event);
-		if (!mbuf || !(*dpaa2_seqn(mbuf) & DPAA2_ENQUEUE_FLAG_ORP))
+		if (!mbuf || (ctx->cb != dpaa2_eventdev_process_order &&
+			!(*dpaa2_seqn(mbuf) & DPAA2_ENQUEUE_FLAG_ORP)))
 			return 0;
 	} else if (ctx->ev.sched_type != RTE_SCHED_TYPE_ORDERED) {
 		return 0;
@@ -2238,6 +2268,12 @@ static struct eventdev_ops dpaa2_eventdev_ops = {
 	.crypto_adapter_stop		= dpaa2_eventdev_crypto_stop,
 };
 
+static const struct dpaa2_eventdev_dpci_qdesc s_dpaa2_eventdev_dpci_qdesc[] = {
+	{ RTE_SCHED_TYPE_PARALLEL, DPAA2_QUEUE_NONE_ORDER, dpaa2_eventdev_process_parallel },
+	{ RTE_SCHED_TYPE_ATOMIC, DPAA2_QUEUE_HOLD_ACTIVE_ORDER, dpaa2_eventdev_process_atomic },
+	{ RTE_SCHED_TYPE_ORDERED, DPAA2_QUEUE_LOOSE_ORP_ORDER, dpaa2_eventdev_process_order },
+};
+
 static int
 dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 {
@@ -2250,7 +2286,9 @@ dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 	struct dpaa2_queue *rxq;
 	char pool_name[RTE_MEMPOOL_NAMESIZE];
 	uint32_t slot, i;
+	uint16_t max_dpci_queues;
 	int ret, cleanup_ret;
+	const struct dpaa2_eventdev_dpci_qdesc *dpci_qdesc;
 
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY && dpaa2_pending_cleanup) {
 		ret = dpaa2_eventdev_release_resources(dpaa2_pending_cleanup);
@@ -2309,19 +2347,18 @@ dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 
 		dpci_dev = rte_dpaa2_alloc_dpci_dev();
 		if (!dpci_dev) {
-			rte_dpaa2_free_dpcon_dev(dpcon_dev);
-			evq_info->dpcon = NULL;
-			break;
+			DPAA2_EVENTDEV_WARN("No DPCI available for event queue %u; native adapters only",
+				priv->max_event_queues);
+			goto queue_ready;
 		}
 		evq_info->dpci = dpci_dev;
 
-		if (dpci_dev->rx_queue_num < DPAA2_EVENT_DPCI_MAX_QUEUES) {
-			DPAA2_EVENTDEV_ERR("DPCI.%u requires two Rx priorities",
-				dpci_dev->dpci_id);
-			ret = -EINVAL;
-			goto cleanup;
+		max_dpci_queues = RTE_MIN(dpci_dev->rx_queue_num, DPAA2_EVENT_DPCI_MAX_QUEUES);
+		if (max_dpci_queues < DPAA2_EVENT_DPCI_MAX_QUEUES) {
+			DPAA2_EVENTDEV_WARN("DPCI.%u supports %u software scheduling types",
+				dpci_dev->dpci_id, max_dpci_queues);
 		}
-		for (i = 0; i < DPAA2_EVENT_DPCI_MAX_QUEUES; i++) {
+		for (i = 0; i < max_dpci_queues; i++) {
 			rxq = &dpci_dev->rx_queue[i];
 			snprintf(pool_name, sizeof(pool_name), "dpci%u_qid%u_env",
 				dpci_dev->dpci_id, i);
@@ -2335,37 +2372,25 @@ dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 					dpci_dev->dpci_id, i, ret);
 				goto cleanup;
 			}
+			dpci_qdesc = &s_dpaa2_eventdev_dpci_qdesc[i];
+			ret = rte_dpaa2_dpci_link_attach(dpci_dev, DPCI_DEST_DPCON,
+				dpcon_dev->dpcon_id, 0, dpci_qdesc->rx_cb, dpci_qdesc->order_type,
+				&evq_info->dpci_txqs[dpci_qdesc->sched_type]);
+			if (ret) {
+				DPAA2_EVENTDEV_ERR("DPCI.%u Rx priority%u attach failed: %d",
+					dpci_dev->dpci_id, i, ret);
+				goto cleanup;
+			}
 		}
 
-		ret = rte_dpaa2_dpci_link_attach(dpci_dev, DPCI_DEST_DPCON,
-			dpcon_dev->dpcon_id, 0,
-			dpaa2_eventdev_process_parallel,
-			&evq_info->dpci_txqs[RTE_SCHED_TYPE_PARALLEL]);
-		if (ret) {
-			DPAA2_EVENTDEV_ERR("DPCI attach parallel RX failed: err(%d)", ret);
-			goto cleanup;
-		}
-
-		ret = rte_dpaa2_dpci_link_attach(dpci_dev, DPCI_DEST_DPCON,
-			dpcon_dev->dpcon_id, 0,
-			dpaa2_eventdev_process_atomic,
-			&evq_info->dpci_txqs[RTE_SCHED_TYPE_ATOMIC]);
-		if (ret) {
-			DPAA2_EVENTDEV_ERR("DPCI attach atomic RX failed: err(%d)", ret);
-			goto cleanup;
-		}
-
-		/* Preserve the existing ordered-event path through the parallel queue. */
-		evq_info->dpci_txqs[RTE_SCHED_TYPE_ORDERED] =
-			evq_info->dpci_txqs[RTE_SCHED_TYPE_PARALLEL];
-
+queue_ready:
 		evq_info->valid = true;
 
 		priv->max_event_queues++;
 	} while (priv->max_event_queues < DPAA2_EVENT_MAX_QUEUES);
 
 	if (!priv->max_event_queues) {
-		DPAA2_EVENTDEV_ERR("No DPCI/DPCON resources for event device %s", name);
+		DPAA2_EVENTDEV_ERR("No DPCON resources for event device %s", name);
 		ret = -ENODEV;
 		goto cleanup;
 	}

@@ -3,6 +3,7 @@
  */
 
 #include <errno.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <rte_byteorder.h>
@@ -18,6 +19,7 @@
 #include <rte_event_eth_rx_adapter.h>
 #include <rte_event_eth_tx_adapter.h>
 #include <rte_hexdump.h>
+#include <rte_kvargs.h>
 #include <rte_mbuf.h>
 #include <rte_malloc.h>
 #include <rte_memcpy.h>
@@ -50,6 +52,8 @@ static int total;
 static int passed;
 static int failed;
 static int unsupported;
+static char test_filter[128];
+static bool mbuf_event_cleanup_pending;
 
 static int evdev;
 static struct rte_mempool *eventdev_test_mempool;
@@ -1497,6 +1501,449 @@ test_simple_enqdeq_parallel(void)
 	return test_simple_enqdeq(RTE_SCHED_TYPE_PARALLEL);
 }
 
+static int
+test_dpci_order_type_guard(void)
+{
+	struct dpaa2_eventdev *priv = rte_eventdevs[evdev].data->dev_private;
+	struct dpaa2_dpci_dev dpci = {0};
+	struct dpaa2_queue *txq = priv->evq_info[0].dpci_txqs[RTE_SCHED_TYPE_PARALLEL];
+	struct dpaa2_queue *saved_txq = txq;
+	dpaa2_eventq_cb *cb;
+	const enum dpaa2_queue_order_type invalid[] = {
+		(enum dpaa2_queue_order_type)-1,
+		(enum dpaa2_queue_order_type)(DPAA2_QUEUE_STRICT_ORP_ORDER + 1),
+	};
+	uint32_t i;
+	int ret;
+
+	if (!priv->evq_info[0].dpci || !txq) {
+		DPAA2_EVENTDEV_INFO("DPCI order-type test requires a parallel software queue");
+		return -ENOTSUP;
+	}
+	cb = priv->evq_info[0].dpci->rx_queue[0].event_ctx.cb;
+	for (i = 0; i < RTE_DIM(invalid); i++) {
+		ret = rte_dpaa2_dpci_link_attach(&dpci, DPCI_DEST_NONE, 0, 0,
+			cb, invalid[i], &txq);
+		RTE_TEST_ASSERT_EQUAL(ret, -EINVAL, "Invalid DPCI order type accepted");
+		RTE_TEST_ASSERT_EQUAL(txq, saved_txq, "Failed attach changed the Tx queue output");
+	}
+	return 0;
+}
+
+static int
+test_ordered_opr_config(void)
+{
+	struct dpaa2_eventdev *priv = rte_eventdevs[evdev].data->dev_private;
+	struct dpaa2_dpci_dev *dpci = priv->evq_info[0].dpci;
+	struct opr_cfg cfg;
+	struct opr_qry qry;
+	int ret;
+
+	if (!priv->evq_info[0].dpci_txqs[RTE_SCHED_TYPE_ORDERED])
+		return -ENOTSUP;
+
+	ret = dpci_get_opr(&dpci->dpci, CMD_PRI_LOW, dpci->token,
+		DPAA2_EVENT_DPCI_ORDERED_QUEUE, &cfg, &qry);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to query ordered DPCI OPR");
+	RTE_TEST_ASSERT(qry.enable, "Ordered DPCI OPR is not enabled");
+	RTE_TEST_ASSERT(cfg.oloe, "Ordered DPCI OPR is not configured for loose ordering");
+	return 0;
+}
+
+static const uint8_t test_mbuf_event_order[MAX_EVENTS] = {7, 0, 6, 1, 5, 2, 4, 3};
+
+struct test_mbuf_event_payload {
+	uint32_t index;
+	uint32_t original_seqn;
+};
+
+struct test_mbuf_event_state {
+	struct rte_mbuf *mbufs[MAX_EVENTS];
+	bool queued[MAX_EVENTS];
+	uint32_t flushed;
+	int error;
+};
+
+static int
+test_mbuf_event_index(const struct test_mbuf_event_state *state, const struct rte_mbuf *mbuf)
+{
+	if (!mbuf)
+		return -1;
+	for (unsigned int i = 0; i < MAX_EVENTS; i++)
+		if (state->mbufs[i] == mbuf)
+			return i;
+	return -1;
+}
+
+static int
+test_mbuf_event_enqueue(struct test_mbuf_event_state *state,
+	const struct rte_event events[], uint16_t count)
+{
+	uint8_t indices[MAX_EVENTS];
+	uint16_t sent = 0, n, i;
+	uint64_t start = rte_get_timer_cycles();
+	int index;
+
+	RTE_TEST_ASSERT(count <= MAX_EVENTS, "Too many mbuf-backed events");
+	for (i = 0; i < count; i++) {
+		index = test_mbuf_event_index(state, events[i].mbuf);
+		RTE_TEST_ASSERT(index >= 0 && !state->queued[index],
+			"Event enqueue does not own its payload");
+		indices[i] = index;
+	}
+	while (sent < count) {
+		n = rte_event_enqueue_burst(evdev, 0, &events[sent], count - sent);
+		for (i = 0; i < n; i++)
+			state->queued[indices[sent + i]] = true;
+		sent += n;
+		if (sent == count)
+			return 0;
+		if (rte_get_timer_cycles() - start >= rte_get_timer_hz()) {
+			DPAA2_EVENTDEV_ERR("Mbuf event enqueue timed out after %u of %u events",
+				sent, count);
+			return -ETIMEDOUT;
+		}
+		rte_pause();
+	}
+	return 0;
+}
+
+static int
+test_mbuf_event_inject(struct test_mbuf_event_state *state, struct rte_event events[],
+	uint8_t sched_type, const uint8_t *order)
+{
+	struct test_mbuf_event_payload *payload;
+	uint16_t i;
+
+	for (i = 0; i < MAX_EVENTS; i++) {
+		state->mbufs[i] = rte_pktmbuf_alloc(eventdev_test_mempool);
+		RTE_TEST_ASSERT_NOT_NULL(state->mbufs[i], "Event mbuf allocation failed");
+		*dpaa2_seqn(state->mbufs[i]) = DPAA2_INVALID_MBUF_SEQN;
+		payload = (void *)rte_pktmbuf_append(state->mbufs[i], sizeof(*payload));
+		RTE_TEST_ASSERT_NOT_NULL(payload, "Insufficient space for event test payload");
+		*payload = (struct test_mbuf_event_payload) {.index = order ? order[i] : i};
+		events[i] = (struct rte_event) {
+			.event_type = RTE_EVENT_TYPE_ETHDEV,
+			.op = RTE_EVENT_OP_NEW,
+			.sched_type = sched_type,
+			.queue_id = 0,
+			.flow_id = 0,
+			.mbuf = state->mbufs[i],
+		};
+	}
+	return test_mbuf_event_enqueue(state, events, MAX_EVENTS);
+}
+
+static int
+test_mbuf_event_dequeued(struct test_mbuf_event_state *state, const struct rte_event *event)
+{
+	int index;
+
+	RTE_TEST_ASSERT(event->event_type == RTE_EVENT_TYPE_ETHDEV,
+		"Dequeue returned a non-mbuf event");
+	index = test_mbuf_event_index(state, event->mbuf);
+	RTE_TEST_ASSERT(index >= 0 && state->queued[index], "Unexpected event payload");
+	state->queued[index] = false;
+	return 0;
+}
+
+static int
+test_mbuf_event_dequeue(struct test_mbuf_event_state *state, struct rte_event *event,
+	uint8_t sched_type, uint8_t *owner)
+{
+	uint64_t start = rte_get_timer_cycles();
+	uint8_t ports = sched_type == RTE_SCHED_TYPE_ATOMIC ? 2 : 1, port;
+	uint16_t n = 0;
+	int ret;
+
+	do {
+		for (port = 0; port < ports; port++) {
+			n = rte_event_dequeue_burst(evdev, port, event, 1, 0);
+			if (n)
+				break;
+		}
+		if (n)
+			break;
+		if ((rte_get_timer_cycles() - start) > rte_get_timer_hz())
+			break;
+		rte_pause();
+	} while (1);
+	if (!n) {
+		DPAA2_EVENTDEV_ERR("Mbuf event dequeue timed out");
+		return -ETIMEDOUT;
+	}
+	if (owner)
+		*owner = port;
+	ret = test_mbuf_event_dequeued(state, event);
+	if (ret)
+		return ret;
+	RTE_TEST_ASSERT(event->sched_type == sched_type && event->queue_id == 0,
+		"Event scheduling metadata changed");
+	return 0;
+}
+
+static void
+test_mbuf_event_stop_flush(uint8_t dev_id __rte_unused, struct rte_event event, void *arg)
+{
+	struct test_mbuf_event_state *state = arg;
+	int index = event.event_type == RTE_EVENT_TYPE_ETHDEV ?
+		test_mbuf_event_index(state, event.mbuf) : -1;
+
+	if (index < 0 || !state->queued[index]) {
+		DPAA2_EVENTDEV_ERR("Unexpected payload in mbuf event stop flush");
+		state->error = -EIO;
+		return;
+	}
+	state->queued[index] = false;
+	if (*dpaa2_seqn(event.mbuf) & DPAA2_ENQUEUE_FLAG_ORP) {
+		DPAA2_EVENTDEV_ERR("Mbuf event stop flush did not complete the ORP sequence");
+		state->error = -EIO;
+		return;
+	}
+	rte_pktmbuf_free(event.mbuf);
+	state->mbufs[index] = NULL;
+	state->flushed++;
+}
+
+static int
+test_mbuf_event_cleanup(struct test_mbuf_event_state *state, bool ordered)
+{
+	struct dpaa2_eventdev *priv = rte_eventdevs[evdev].data->dev_private;
+	int ret, stop_ret = 0, result = 0;
+	uint16_t i;
+	struct rte_event event;
+
+	if (ordered) {
+		ret = eventdev_link_consumers(0);
+		if (ret)
+			result = ret;
+		for (i = 0; i < MAX_EVENTS; i++) {
+			if (!state->mbufs[i] || state->queued[i] ||
+				!(*dpaa2_seqn(state->mbufs[i]) & DPAA2_ENQUEUE_FLAG_ORP))
+				continue;
+			/* Parallel forwarding retains the tuple for the driver's stop drain. */
+			event = (struct rte_event) {
+				.event_type = RTE_EVENT_TYPE_ETHDEV,
+				.op = RTE_EVENT_OP_FORWARD,
+				.sched_type = RTE_SCHED_TYPE_PARALLEL,
+				.queue_id = 0,
+				.mbuf = state->mbufs[i],
+			};
+			ret = test_mbuf_event_enqueue(state, &event, 1);
+			if (!result && ret)
+				result = ret;
+		}
+	}
+	rte_event_dev_stop(evdev);
+	if (priv->drain_pending || state->error) {
+		DPAA2_EVENTDEV_ERR("Mbuf event selftest stop/drain did not complete");
+		stop_ret = state->error ? state->error : -EIO;
+		mbuf_event_cleanup_pending = true;
+	}
+	ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
+	if (ret) {
+		DPAA2_EVENTDEV_ERR("Mbuf event flush callback removal failed: %d", ret);
+		if (!stop_ret)
+			stop_ret = ret;
+		mbuf_event_cleanup_pending = true;
+	}
+	if (!result)
+		result = stop_ret;
+	for (i = 0; i < MAX_EVENTS; i++) {
+		if (!stop_ret && state->mbufs[i] && !state->queued[i] &&
+			!(*dpaa2_seqn(state->mbufs[i]) & DPAA2_ENQUEUE_FLAG_ORP)) {
+			rte_pktmbuf_free(state->mbufs[i]);
+			state->mbufs[i] = NULL;
+		}
+		if (state->mbufs[i]) {
+			DPAA2_EVENTDEV_ERR("Retaining selftest after incomplete cleanup");
+			mbuf_event_cleanup_pending = true;
+			if (!result)
+				result = -EIO;
+		}
+	}
+	return result;
+}
+
+static int
+test_dpci_orp_reorder_run(struct test_mbuf_event_state *state)
+{
+	struct rte_event source[MAX_EVENTS], shuffled[MAX_EVENTS], received;
+	struct test_mbuf_event_payload *payload;
+	uint32_t original_seqns[MAX_EVENTS];
+	uint16_t base = 0, orpid = 0, id, sequence, i;
+	int ret;
+
+	ret = test_mbuf_event_inject(state, source, RTE_SCHED_TYPE_ORDERED, NULL);
+	if (ret)
+		return ret;
+	for (i = 0; i < MAX_EVENTS; i++) {
+		ret = test_mbuf_event_dequeue(state, &source[i], RTE_SCHED_TYPE_ORDERED, NULL);
+		if (ret)
+			return ret;
+		payload = rte_pktmbuf_mtod(source[i].mbuf, struct test_mbuf_event_payload *);
+		RTE_TEST_ASSERT_EQUAL(payload->index, i, "Source event order changed");
+		original_seqns[i] = *dpaa2_seqn(source[i].mbuf);
+		RTE_TEST_ASSERT(original_seqns[i] & DPAA2_ENQUEUE_FLAG_ORP,
+			"Ordered dequeue did not save an OPR tuple in the mbuf");
+		payload->original_seqn = original_seqns[i];
+		DPAA2_SEQN_GET_ORP(original_seqns[i], id, sequence);
+		if (!i) {
+			base = sequence;
+			orpid = id;
+		}
+		RTE_TEST_ASSERT(id == orpid && sequence == (base + i),
+			"Source OPR sequence is not contiguous");
+	}
+	DPAA2_EVENTDEV_INFO("ORP %u: restoring %u sequences through event API in shuffled order",
+		orpid, MAX_EVENTS);
+	for (i = 0; i < MAX_EVENTS; i++) {
+		shuffled[i] = source[test_mbuf_event_order[i]];
+		shuffled[i].op = RTE_EVENT_OP_FORWARD;
+	}
+	ret = test_mbuf_event_enqueue(state, shuffled, MAX_EVENTS);
+	if (ret)
+		return ret;
+	for (i = 0; i < MAX_EVENTS; i++) {
+		ret = test_mbuf_event_dequeue(state, &received, RTE_SCHED_TYPE_ORDERED, NULL);
+		if (ret)
+			return ret;
+		payload = rte_pktmbuf_mtod(received.mbuf, struct test_mbuf_event_payload *);
+		RTE_TEST_ASSERT(payload->index == i && payload->original_seqn == original_seqns[i],
+			"ORP output %u is not in original sequence order", i);
+	}
+	return 0;
+}
+
+static void
+eventdev_mbuf_event_teardown(void)
+{
+	if (mbuf_event_cleanup_pending) {
+		DPAA2_EVENTDEV_ERR("Retaining mbuf event test resources after incomplete cleanup");
+		return;
+	}
+	eventdev_teardown();
+}
+
+static int
+test_dpci_atomic_order_run(struct test_mbuf_event_state *state)
+{
+	struct rte_event events[MAX_EVENTS], received, competing;
+	struct test_mbuf_event_payload *payload;
+	uint32_t i;
+	uint8_t owner = 0;
+	uint64_t start;
+	uint16_t n = 0;
+	int ret, index;
+
+	ret = test_mbuf_event_inject(state, events, RTE_SCHED_TYPE_ATOMIC, test_mbuf_event_order);
+	if (ret)
+		return ret;
+	for (i = 0; i < MAX_EVENTS; i++) {
+		ret = test_mbuf_event_dequeue(state, &received, RTE_SCHED_TYPE_ATOMIC, &owner);
+		if (ret)
+			return ret;
+		payload = rte_pktmbuf_mtod(received.mbuf, struct test_mbuf_event_payload *);
+		RTE_TEST_ASSERT(received.flow_id == 0 && payload->index == test_mbuf_event_order[i],
+			"Atomic same-flow output changed the submission order at event %u", i);
+		RTE_TEST_ASSERT(received.impl_opaque, "Atomic event has no held context");
+		start = rte_get_timer_cycles();
+		do {
+			n = rte_event_dequeue_burst(evdev, owner ^ 1, &competing, 1, 0);
+			if (n) {
+				ret = test_mbuf_event_dequeued(state, &competing);
+				if (ret)
+					return ret;
+				DPAA2_EVENTDEV_ERR("Atomic flow reached another port before context release");
+				return -EIO;
+			}
+			if ((rte_get_timer_cycles() - start) > (rte_get_timer_hz() / 100))
+				break;
+			rte_pause();
+		} while (1);
+		received.op = RTE_EVENT_OP_RELEASE;
+		RTE_TEST_ASSERT_EQUAL(rte_event_enqueue_burst(evdev, owner, &received, 1),
+			1, "Atomic context release failed");
+		index = test_mbuf_event_index(state, received.mbuf);
+		rte_pktmbuf_free(received.mbuf);
+		state->mbufs[index] = NULL;
+	}
+	return 0;
+}
+
+static int
+test_dpci_mbuf_order(bool ordered)
+{
+	struct dpaa2_eventdev *priv = rte_eventdevs[evdev].data->dev_private;
+	uint8_t sched_type = ordered ? RTE_SCHED_TYPE_ORDERED : RTE_SCHED_TYPE_ATOMIC;
+	struct dpaa2_queue *txq = priv->evq_info[0].dpci_txqs[sched_type];
+	struct dpaa2_queue *parallel = priv->evq_info[0].dpci_txqs[RTE_SCHED_TYPE_PARALLEL];
+	/* Remain valid if an incomplete drain retains the registered callback. */
+	static struct test_mbuf_event_state state;
+	uint32_t ports, available, parallel_available = 0, mbuf_available;
+	uint8_t required_ports = ordered ? 1 : 2, queue = 0;
+	int ret, cleanup_ret;
+
+	if (ordered) {
+		DPAA2_EVENTDEV_INFO("ORP mbuf selftest requires unsupported software ORP stop recovery");
+		return -ENOTSUP;
+	}
+	if (!txq || (ordered && !parallel)) {
+		DPAA2_EVENTDEV_INFO("DPCI %s test requires %u Rx priorities on queue 0",
+			ordered ? "ORP" : "atomic", ordered ? 3 : 2);
+		return -ENOTSUP;
+	}
+	if (ordered) {
+		ret = test_ordered_opr_config();
+		if (ret)
+			return ret;
+	}
+	RTE_TEST_ASSERT_SUCCESS(rte_event_dev_attr_get(evdev,
+		RTE_EVENT_DEV_ATTR_PORT_COUNT, &ports), "Failed to query event ports");
+	if (ports < required_ports)
+		return -ENOTSUP;
+	RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(0), "Failed to unlink consumers");
+	for (unsigned int i = 0; i < required_ports; i++)
+		RTE_TEST_ASSERT_EQUAL(rte_event_port_link(evdev, i, &queue, NULL, 1),
+			1, "Failed to link test queue to port %u", i);
+	available = rte_mempool_avail_count(txq->event_ctx.env_pool);
+	mbuf_available = rte_mempool_avail_count(eventdev_test_mempool);
+	if (ordered)
+		parallel_available = rte_mempool_avail_count(parallel->event_ctx.env_pool);
+	memset(&state, 0, sizeof(state));
+	ret = rte_event_dev_stop_flush_callback_register(evdev, test_mbuf_event_stop_flush, &state);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Failed to register mbuf event cleanup callback");
+	ret = ordered ? test_dpci_orp_reorder_run(&state) : test_dpci_atomic_order_run(&state);
+	cleanup_ret = test_mbuf_event_cleanup(&state, ordered);
+	if (!ret)
+		ret = cleanup_ret;
+	if (ret)
+		return ret;
+	RTE_TEST_ASSERT_EQUAL(rte_mempool_avail_count(txq->event_ctx.env_pool), available,
+		"Test did not reclaim its event objects");
+	RTE_TEST_ASSERT_EQUAL(rte_mempool_avail_count(eventdev_test_mempool), mbuf_available,
+		"Test did not reclaim its mbufs");
+	if (ordered) {
+		RTE_TEST_ASSERT_EQUAL(state.flushed, MAX_EVENTS, "Stop did not reclaim all ORP payloads");
+		RTE_TEST_ASSERT_EQUAL(rte_mempool_avail_count(parallel->event_ctx.env_pool),
+			parallel_available, "ORP cleanup did not reclaim parallel event objects");
+		return test_ordered_opr_config();
+	}
+	return 0;
+}
+
+static int
+test_dpci_orp_reorder(void)
+{
+	return test_dpci_mbuf_order(true);
+}
+
+static int
+test_dpci_atomic_order(void)
+{
+	return test_dpci_mbuf_order(false);
+}
+
 /*
  * Generate a prescribed number of events and spread them across available
  * queues. On dequeue, using single event port(port 0) verify the enqueued
@@ -1656,6 +2103,88 @@ dpaa2_test_stop_flush_cb(uint8_t dev_id, struct rte_event event, void *arg)
 	RTE_SET_USED(dev_id);
 	if (event.event_type == RTE_EVENT_TYPE_CPU)
 		*count = *count + 1;
+}
+
+static int
+test_event_object_pool(void)
+{
+	struct dpaa2_eventdev *priv = rte_eventdevs[evdev].data->dev_private;
+	struct dpaa2_eventq *evq = &priv->evq_info[0];
+	struct rte_mempool *pools[DPAA2_EVENT_DPCI_MAX_QUEUES];
+	struct rte_event events[] = {
+		{ .event_type = RTE_EVENT_TYPE_CPU, .op = RTE_EVENT_OP_NEW,
+		  .sched_type = RTE_SCHED_TYPE_PARALLEL, .queue_id = 0 },
+		{ .event_type = RTE_EVENT_TYPE_CPU, .op = RTE_EVENT_OP_NEW,
+		  .sched_type = RTE_SCHED_TYPE_ATOMIC, .queue_id = 0 },
+		{ .event_type = RTE_EVENT_TYPE_CPU, .op = RTE_EVENT_OP_NEW,
+		  .sched_type = RTE_SCHED_TYPE_ORDERED, .queue_id = 0 },
+	};
+	struct rte_event received;
+	static unsigned int count;
+	uint64_t deadline;
+	uint32_t i, j, round;
+	uint16_t n;
+	int ret;
+
+	for (i = 0; i < RTE_DIM(events); i++) {
+		if (!evq->dpci_txqs[events[i].sched_type]) {
+			DPAA2_EVENTDEV_INFO("Pool selftest requires all three software scheduling types");
+			return -ENOTSUP;
+		}
+		pools[i] = evq->dpci_txqs[events[i].sched_type]->event_ctx.env_pool;
+		RTE_TEST_ASSERT_NOT_NULL(pools[i], "Missing event pool %u", i);
+		RTE_TEST_ASSERT_EQUAL(pools[i], evq->dpci->rx_queue[i].event_ctx.env_pool,
+			"Tx pool does not belong to destination Rx priority %u", i);
+		for (j = 0; j < i; j++)
+			RTE_TEST_ASSERT(pools[i] != pools[j], "Rx priorities share an event pool");
+	}
+
+	for (round = 0; round < 2; round++) {
+		RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(0), "Failed to unlink queues");
+		for (i = 0; i < RTE_DIM(pools); i++)
+			RTE_TEST_ASSERT(rte_mempool_full(pools[i]), "Event pool was not reclaimed");
+		for (i = 0; i < DPAA2_DPCI_EVENT_POOL_SIZE; i++) {
+			for (j = 0; j < RTE_DIM(events); j++) {
+				if (!j && i + 1 == DPAA2_DPCI_EVENT_POOL_SIZE)
+					continue;
+				RTE_TEST_ASSERT_EQUAL(rte_event_enqueue_burst(evdev, 0,
+					&events[j], 1), 1, "Event injection failed for pool %u", j);
+			}
+		}
+		RTE_TEST_ASSERT_EQUAL(rte_event_enqueue_burst(evdev, 0, events,
+			RTE_DIM(events)), 1, "Pool exhaustion lost the accepted prefix");
+		RTE_TEST_ASSERT_EQUAL(rte_event_enqueue_burst(evdev, 0, events, 1),
+			0, "Enqueue exceeded pool capacity");
+
+		RTE_TEST_ASSERT_SUCCESS(eventdev_link_consumers(1), "Failed to relink queues");
+		deadline = rte_get_timer_cycles() + rte_get_timer_hz();
+		do {
+			n = rte_event_dequeue_burst(evdev, 0, &received, 1, 0);
+			if (n || rte_get_timer_cycles() >= deadline)
+				break;
+		} while (1);
+		RTE_TEST_ASSERT_EQUAL(n, 1, "Pooled event dequeue timed out");
+		RTE_TEST_ASSERT_EQUAL(rte_mempool_avail_count(pools[0]) +
+			rte_mempool_avail_count(pools[1]) + rte_mempool_avail_count(pools[2]),
+			1, "Dequeue did not return exactly one event object");
+		received.op = RTE_EVENT_OP_RELEASE;
+		RTE_TEST_ASSERT_EQUAL(rte_event_enqueue_burst(evdev, 0, &received, 1),
+			1, "Pooled event release failed");
+
+		count = 0;
+		ret = rte_event_dev_stop_flush_callback_register(evdev,
+			dpaa2_test_stop_flush_cb, &count);
+		RTE_TEST_ASSERT_SUCCESS(ret, "Failed to register pool flush callback");
+		rte_event_dev_stop(evdev);
+		ret = rte_event_dev_stop_flush_callback_register(evdev, NULL, NULL);
+		RTE_TEST_ASSERT_SUCCESS(ret, "Failed to unregister pool flush callback");
+		RTE_TEST_ASSERT_EQUAL(count, 3U * DPAA2_DPCI_EVENT_POOL_SIZE - 1,
+			"Stop lost pooled events");
+		for (i = 0; i < RTE_DIM(pools); i++)
+			RTE_TEST_ASSERT(rte_mempool_full(pools[i]), "Stop did not reclaim event pool");
+		RTE_TEST_ASSERT_SUCCESS(rte_event_dev_start(evdev), "Pool restart failed");
+	}
+	return 0;
 }
 
 static int
@@ -2071,7 +2600,9 @@ static void dpaa2_test_run(int (*setup)(void), void (*tdown)(void),
 {
 	int ret;
 
-	if (failed)
+	if (failed || mbuf_event_cleanup_pending)
+		return;
+	if (test_filter[0] && strcmp(test_filter, name))
 		return;
 	ret = setup();
 	if (ret)
@@ -2093,12 +2624,63 @@ static void dpaa2_test_run(int (*setup)(void), void (*tdown)(void),
 	tdown();
 }
 
+static int
+test_filter_set(const char *key __rte_unused, const char *value, void *opaque __rte_unused)
+{
+	const char *name = value;
+	size_t length;
+
+	if (!value) {
+		DPAA2_EVENTDEV_ERR("selftest requires all, orp, atomic, or an exact case name");
+		return -EINVAL;
+	}
+	if (!strcmp(value, "orp"))
+		name = "test_dpci_orp_reorder";
+	else if (!strcmp(value, "atomic"))
+		name = "test_dpci_atomic_order";
+	else if (!strcmp(value, "all"))
+		name = "";
+	length = strlen(name);
+	if (length >= sizeof(test_filter)) {
+		DPAA2_EVENTDEV_ERR("Selftest case name is too long");
+		return -EINVAL;
+	}
+	memcpy(test_filter, name, length + 1);
+	return 0;
+}
+
+static int
+test_filter_init(void)
+{
+	const struct rte_device *device = rte_eventdevs[evdev].device;
+	struct rte_kvargs *kvargs;
+	int ret;
+
+	test_filter[0] = '\0';
+	if (!device || !device->devargs || !device->devargs->args ||
+		!device->devargs->args[0])
+		return 0;
+	kvargs = rte_kvargs_parse(device->devargs->args, NULL);
+	if (!kvargs) {
+		DPAA2_EVENTDEV_ERR("Cannot parse selftest arguments");
+		return -EINVAL;
+	}
+	ret = rte_kvargs_process(kvargs, "selftest", test_filter_set, NULL);
+	rte_kvargs_free(kvargs);
+	return ret;
+}
+
 int
 test_eventdev_dpaa2(void)
 {
 	struct dpaa2_eventdev *priv;
-	int ret;
+	uint32_t i;
+	int ret, cleanup_ret;
 
+	if (mbuf_event_cleanup_pending) {
+		DPAA2_EVENTDEV_ERR("Previous mbuf event test cleanup failed; use a fresh process");
+		return -EBUSY;
+	}
 	total = passed = failed = unsupported = 0;
 	ret = testsuite_setup();
 	if (ret)
@@ -2111,6 +2693,26 @@ test_eventdev_dpaa2(void)
 		return -ENOTSUP;
 	}
 
+	ret = test_filter_init();
+	if (ret)
+		goto cleanup;
+	for (i = 0; i < priv->max_event_queues; i++) {
+		if (!test_filter[0] &&
+			(!priv->evq_info[i].dpci ||
+			 !priv->evq_info[i].dpci_txqs[RTE_SCHED_TYPE_PARALLEL] ||
+			 !priv->evq_info[i].dpci_txqs[RTE_SCHED_TYPE_ATOMIC] ||
+			 !priv->evq_info[i].dpci_txqs[RTE_SCHED_TYPE_ORDERED])) {
+			DPAA2_EVENTDEV_INFO("Full software selftests require all scheduling types on every queue");
+			ret = -ENOTSUP;
+			goto cleanup;
+		}
+	}
+
+	DPAA2_TEST_RUN(eventdev_setup_pair, eventdev_mbuf_event_teardown,
+			test_dpci_atomic_order);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_mbuf_event_teardown,
+			test_dpci_orp_reorder);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_event_object_pool);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_port_capacity);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_dequeue_timeout_conversion);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_native_binding_guards);
@@ -2143,6 +2745,10 @@ test_eventdev_dpaa2(void)
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_event_priority_mapping);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_dpci_order_type_guard);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_ordered_opr_config);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_atomic_cpu_context);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_simple_enqdeq_atomic);
@@ -2169,5 +2775,17 @@ test_eventdev_dpaa2(void)
 	if (failed)
 		return -1;
 
-	return ret;
+	if (ret)
+		return ret;
+	if (!total) {
+		DPAA2_EVENTDEV_ERR("No selftest matches '%s'", test_filter);
+		return -EINVAL;
+	}
+	if (test_filter[0] && unsupported == total)
+		return -ENOTSUP;
+	return 0;
+
+cleanup:
+	cleanup_ret = testsuite_teardown();
+	return cleanup_ret ? cleanup_ret : ret;
 }

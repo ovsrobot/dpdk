@@ -516,6 +516,9 @@ struct dpaa2_dpci_dev {
 	uint32_t peer_id;
 	uint16_t rx_queue_num;
 	uint16_t tx_queue_num;
+	uint32_t opr_queue_mask;
+	bool opr_restore_pending;
+	uint32_t svr_family;
 	struct dpaa2_queue *rx_queue;
 	struct dpaa2_queue *tx_queue;
 };
@@ -1027,16 +1030,22 @@ struct dpaa2_dpci_dev *rte_dpaa2_alloc_dpci_dev(void);
 __rte_internal
 void rte_dpaa2_free_dpci_dev(struct dpaa2_dpci_dev *dpci);
 
+/**
+ * Attach a free Rx queue with no ordering, hold-active, or loose/strict OPR.
+ * The callback, order type and returned peer Tx queue are published on success.
+ * After failure, detach before releasing the DPCI to finish pending OPR cleanup.
+ */
 __rte_internal
 int rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 	enum dpci_dest dest_type, uint32_t dest_id, uint8_t priority,
-	dpaa2_eventq_cb *rx_cb, struct dpaa2_queue **txq);
+	dpaa2_eventq_cb *rx_cb, enum dpaa2_queue_order_type order_type,
+	struct dpaa2_queue **txq);
 
 /**
  * Detach all attached Rx queues of an exclusively owned DPCI.
  * The caller must quiesce producers and drain pending dequeues first.
- * Successfully detached queues are reusable; on an MC error, the failed
- * queue and remaining queues remain attached for a subsequent retry.
+ * Queues are reusable after detachment and OPR cleanup succeed. On an MC
+ * error, unresolved queue, OPR and device state is retained for retry.
  * Do not release the DPCI or its destinations until this returns zero.
  *
  * @return 0 on success, or the MC error code on failure.

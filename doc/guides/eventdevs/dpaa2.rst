@@ -22,6 +22,7 @@ The DPAA2 EVENTDEV implements many features in the eventdev API;
 - 8 event queues
 - Parallel flows
 - Atomic flows
+- Software ordered path (best effort)
 
 Supported DPAA2 SoCs
 --------------------
@@ -65,20 +66,25 @@ Example:
 DPCI resources and peer connections
 -----------------------------------
 
-Each event queue reserves one DPCON and one DPCI with at least two available
-Rx priorities: one for parallel events and one for atomic events.
+Each event queue reserves one DPCON. When a DPCI is available, the queue also
+reserves it and uses up to three available Rx priorities for parallel, atomic
+and ordered software events, in that order.
 Additional priorities on that DPCI do not create additional event queues.
-If resources are exhausted after complete event queues have been created,
-the device exposes that reduced capacity. No available event queue, or a
-failure to attach either Rx priority, causes device creation to fail.
+DPCON availability determines the number of event queues.
+If no DPCI is available, the driver warns and keeps the queue for Native
+Ethernet and crypto adapters; software event injection to that queue is
+unavailable. Fewer than three Rx priorities produce a warning, not a failure
+solely due to the priority count. No available DPCON, or a failure to allocate
+a pool or attach an available Rx priority on an allocated DPCI, causes device
+creation to fail.
 
 An unconnected DPCI uses its own Rx FQIDs for local event injection.
 For a connected DPCI, both endpoints must be visible to the process and
 successfully initialized by the fslmc bus before the event device is created.
 The driver binds the local Rx queues to the event queue's DPCON and uses
 the peer's corresponding Tx queues to inject events into those local queues.
-The endpoints may have different Rx priority counts; each endpoint used
-for an event queue must still provide the two required Rx priorities.
+The endpoints may have different Rx priority counts; each event queue uses
+the priorities provided by its destination DPCI.
 
 Configure DPCI connections before EAL initialization and keep them unchanged
 while the driver is using the devices. Runtime reconnection and peer removal
@@ -86,9 +92,21 @@ are not supported by this queue mapping. Stop producers and drain pending
 events before destroying the event device so its Rx bindings can be detached
 before the DPCI and DPCON resources are reused.
 
-Parallel and atomic scheduling are supported. Ordered events retain the
-legacy parallel-queue path; the driver does not advertise ordered scheduling
-and does not provide ordered scheduling guarantees through that path.
+Native Ethernet and crypto Rx scheduling is independent of DPCI priorities.
+Software scheduling is best effort, without guaranteed atomicity or ordering;
+ordered scheduling is not advertised. An unavailable software scheduling type
+causes a short enqueue with an error log, not fallback to another type.
+
+Software ordered events use a separate DPCI queue with a loose OPR.
+For mbuf-backed events, enqueue restores upstream ORP metadata in loose mode
+and dequeue records the destination OPR tuple. DPCI Tx queues have no EQRESP
+pools. Parallel and atomic destinations preserve upstream ORP metadata for
+later restoration. General ordered RELEASE and hole completion are unsupported.
+Mbuf-backed software ordered events and deferred ORP payloads must be drained
+and restored by the application before stop; automatic drain retains them.
+
+DPCI OPR setup and retirement temporarily disable the device and restore it
+afterwards. Failed restoration or retirement retains resources for cleanup retry.
 
 Native queue detach
 -------------------
@@ -102,9 +120,8 @@ state is retained.
 Software event object pools
 --------------------------
 
-Each event queue has separate 1024-object pools for parallel and atomic DPCI
-Rx priorities. The legacy ordered path shares the parallel pool; connected
-peer Tx queues use their destination Rx pools.
+Each available parallel, atomic and ordered DPCI Rx priority has a separate
+1024-object pool. Connected peer Tx queues use their destination Rx pools.
 
 Enqueue copies events into pooled objects, returned on dequeue independently
 of payload and atomic-context lifetime. RELEASE does not allocate objects.
@@ -114,6 +131,11 @@ prefix transfers ownership; unsent events and payloads remain with the applicati
 Follow the stop and multiprocess drain requirements in `Portal lifetime`_.
 Pools are released only after all objects are returned and DPCI Rx detach
 succeeds; failed cleanup retains them.
+
+Select selftests with ``--vdev=event_dpaa2,selftest=atomic``, ``orp``, ``all``,
+or an exact case name. The ORP mbuf case reports ``ENOTSUP`` because the current
+stop path does not restore remaining ORP payload contexts. Full software
+selftests require all three software scheduling types on every event queue.
 
 Dequeue timeouts
 ---------------
@@ -310,8 +332,9 @@ Event sequence metadata
 
 DPAA2 uses the sequence dynfield to identify DCA and ORP metadata;
 a zero sequence value indicates no event metadata.
-Enqueue clears the sequence value before publishing an event mbuf and
-restores the metadata only for an unaccepted mbuf.
+Enqueue clears selected sequence values before publishing event mbufs and
+restores the original metadata for unaccepted mbufs. Software enqueue to
+parallel or atomic destinations preserves deferred upstream ORP metadata.
 Sequence metadata does not use a dynamic flag in ``ol_flags``.
 
 Ethernet Tx checks sequence metadata while building frame descriptors.
