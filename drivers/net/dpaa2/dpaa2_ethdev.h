@@ -614,17 +614,36 @@ typedef int (*dpaa2_eth_eventq_cleanup_t)(struct rte_eth_dev *dev);
 __rte_internal
 void dpaa2_eth_eventq_cleanup_register(dpaa2_eth_eventq_cleanup_t cb);
 
-uint16_t dpaa2_dev_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts);
+static __rte_always_inline void
+dpaa2_dev_qbman_pull(struct qbman_pull_desc *pulldesc, uint32_t id,
+	uint8_t numframes, struct qbman_result *v_storage, uint64_t p_storage,
+	bool by_channel, enum qbman_pull_type_e dct)
+{
+	qbman_pull_desc_clear(pulldesc);
+	qbman_pull_desc_set_numframes(pulldesc, numframes);
+	if (by_channel)
+		qbman_pull_desc_set_channel(pulldesc, id, dct);
+	else
+		qbman_pull_desc_set_fq(pulldesc, id);
+	qbman_pull_desc_set_storage(pulldesc, v_storage, p_storage, 1);
+}
 
-uint16_t dpaa2_dev_loopback_rx(void *queue, struct rte_mbuf **bufs,
-				uint16_t nb_pkts);
+__rte_internal
+void
+dpaa2_dev_rx_active_dq_storage(struct queue_storage_info_t *q_storage,
+	struct dpaa2_dpio_dev *dpio, uint32_t id, uint8_t pull_size,
+	bool by_channel, enum qbman_pull_type_e dct);
 
-uint16_t dpaa2_dev_prefetch_rx(void *queue, struct rte_mbuf **bufs,
-			       uint16_t nb_pkts);
-uint16_t dpaa2_dev_prefetch_rx_channel(void *queue, struct rte_mbuf **bufs,
-				       uint16_t nb_pkts);
-uint16_t dpaa2_dev_rx_channel(void *queue, struct rte_mbuf **bufs,
-			      uint16_t nb_pkts);
+struct qbman_result *
+dpaa2_dev_rx_wait_active_dq(struct queue_storage_info_t *q_storage,
+	struct qbman_result *dq, struct dpaa2_dpio_dev *dpio, bool clear_active);
+
+uint16_t
+dpaa2_dev_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts);
+uint16_t
+dpaa2_dev_loopback_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts);
+uint16_t
+dpaa2_dev_prefetch_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts);
 void dpaa2_dev_process_parallel_event(struct dpaa2_dpio_dev *dpio_dev,
 	const struct qbman_result *dq, void *ctx, struct rte_event *ev);
 void dpaa2_dev_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,

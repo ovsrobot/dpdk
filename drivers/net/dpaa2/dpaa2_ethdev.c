@@ -682,11 +682,9 @@ dpaa2_clear_queue_active_dps(struct dpaa2_queue *q, int num_lcores)
 			continue;
 
 		if (qs->active_dqs) {
-			while (!qbman_check_command_complete(qs->active_dqs))
-				continue; /* wait */
-
-			clear_swp_active_dqs(qs->active_dpio_id);
+			(void)dpaa2_dev_rx_wait_active_dq(qs, NULL, NULL, true);
 			qs->active_dqs = NULL;
+			qs->active_dpio = NULL;
 		}
 	}
 }
@@ -1829,9 +1827,9 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 	struct rte_dpaa2_device *dpaa2_dev;
 	struct rte_eth_dev_data *data = dev->data;
 	struct dpaa2_dev_priv *priv = data->dev_private;
-	struct fsl_mc_io *dpni = (struct fsl_mc_io *)dev->process_private;
+	struct fsl_mc_io *dpni = dev->process_private;
 	struct dpni_queue cfg;
-	struct dpni_error_cfg	err_cfg;
+	struct dpni_error_cfg err_cfg;
 	struct dpni_queue_id qid;
 	struct dpaa2_queue *dpaa2_q;
 	int ret, i, disable_ret;
@@ -1851,26 +1849,6 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 	if (ret)
 		return ret;
 
-	/* napi: FQs are scheduled to their DPCON at rx_queue_setup, not here; just
-	 * select the channel burst (the worker subscribes its portal later)
-	 */
-	if (dev->data->dev_conf.intr_conf.rxq) {
-		for (i = 0; i < data->nb_rx_queues; i++) {
-			dpaa2_q = data->rx_queues[i];
-			/* the channel burst below derefs napi_dpcon, so every
-			 * rx queue must own a channel
-			 */
-			if (!dpaa2_q->napi_dpcon) {
-				DPAA2_PMD_ERR("napi: rxq %d has no DPCON channel", i);
-				return -ENODEV;
-			}
-		}
-		if (priv->flags & DPAA2_NO_PREFETCH_RX)
-			dev->rx_pkt_burst = dpaa2_dev_rx_channel;
-		else
-			dev->rx_pkt_burst = dpaa2_dev_prefetch_rx_channel;
-	}
-
 	if (data->nb_rx_queues) {
 		ret = dpaa2_dev_disable(dev);
 		if (ret)
@@ -1882,8 +1860,7 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 
 	ret = dpni_enable(dpni, CMD_PRI_LOW, priv->token);
 	if (ret) {
-		DPAA2_PMD_ERR("Failure in enabling dpni %d device: err=%d",
-			      priv->hw_id, ret);
+		DPAA2_PMD_ERR("Failure(%d) in enabling dpni.%d", ret, priv->hw_id);
 		return ret;
 	}
 
@@ -1896,8 +1873,7 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 				DPNI_QUEUE_RX, dpaa2_q->tc_index,
 				dpaa2_q->flow_id, &cfg, &qid);
 		if (ret) {
-			DPAA2_PMD_ERR("Error in getting flow information: "
-				      "err=%d", ret);
+			DPAA2_PMD_ERR("Error in getting flow information: err=%d", ret);
 			goto disable;
 		}
 		dpaa2_q->fqid = qid.fqid;
@@ -1905,10 +1881,9 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 
 	if (priv->flags & DPAA2_RX_ERROR_QUEUE_FLAG) {
 		ret = dpni_get_queue(dpni, CMD_PRI_LOW, priv->token,
-				     DPNI_QUEUE_RX_ERR, 0, 0, &cfg, &qid);
+				DPNI_QUEUE_RX_ERR, 0, 0, &cfg, &qid);
 		if (ret) {
-			DPAA2_PMD_ERR("Error getting rx err flow information: err=%d",
-						ret);
+			DPAA2_PMD_ERR("Error getting rx err flow information: err=%d", ret);
 			goto disable;
 		}
 		dpaa2_q = priv->rx_err_vq;
@@ -1931,8 +1906,7 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 	}
 	err_cfg.set_frame_annotation = true;
 
-	ret = dpni_set_errors_behavior(dpni, CMD_PRI_LOW,
-				       priv->token, &err_cfg);
+	ret = dpni_set_errors_behavior(dpni, CMD_PRI_LOW, priv->token, &err_cfg);
 	if (ret) {
 		DPAA2_PMD_ERR("Error to dpni_set_errors_behavior: code = %d",
 			      ret);
@@ -1948,8 +1922,7 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 	    dev->data->dev_conf.intr_conf.lsc != 0) {
 		/* Registering LSC interrupt handler */
 		rte_intr_callback_register(intr_handle,
-					   dpaa2_interrupt_handler,
-					   (void *)dev);
+			dpaa2_interrupt_handler, dev);
 
 		/* enable vfio intr/eventfd mapping
 		 * Interrupt index 0 is required, so we can not use
@@ -3605,9 +3578,7 @@ dpaa2_napi_quiesce_vdq(struct dpaa2_queue *dpaa2_q)
 
 	if (!qs || !qs->active_dqs)
 		return 0;
-	dq = qs->active_dqs;
-	while (!qbman_check_command_complete(dq))
-		;
+	dq = dpaa2_dev_rx_wait_active_dq(qs, NULL, NULL, false);
 	/* a completed pull holding a frame must not be dropped: leave it. Inspect
 	 * without qbman_check_new_result(), which zeroes the token the next burst
 	 * needs to detect completion.
@@ -3617,10 +3588,11 @@ dpaa2_napi_quiesce_vdq(struct dpaa2_queue *dpaa2_q)
 		return -EAGAIN;
 	}
 	/* empty pull-complete: consume the token, drop the storage for a fresh pull */
+	(void)dpaa2_dev_rx_wait_active_dq(qs, dq, NULL, true);
 	while (!qbman_check_new_result(dq))
 		;
-	clear_swp_active_dqs(qs->active_dpio_id);
 	qs->active_dqs = NULL;
+	qs->active_dpio = NULL;
 	return 0;
 }
 

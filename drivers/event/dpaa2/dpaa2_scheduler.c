@@ -55,30 +55,8 @@ static void
 dpaa2_scheduler_pull(struct dpaa2_sch_dev *sch_dev,
 	struct queue_storage_info_t *storage, uint16_t count)
 {
-	struct dpaa2_dpio_dev *dpio = DPAA2_PER_LCORE_ETHRX_DPIO;
-	struct qbman_swp *swp = DPAA2_PER_LCORE_ETHRX_PORTAL;
-	struct qbman_pull_desc desc;
-	struct qbman_result *active;
-
-	if (check_swp_active_dqs(dpio->index)) {
-		active = get_swp_active_dqs(dpio->index);
-		while (!qbman_check_command_complete(active))
-			rte_pause();
-		clear_swp_active_dqs(dpio->index);
-	}
-	storage->toggle ^= 1;
-	active = storage->dq_storage[storage->toggle];
-	qbman_pull_desc_clear(&desc);
-	qbman_pull_desc_set_numframes(&desc, count);
-	qbman_pull_desc_set_channel(&desc, sch_dev->dpcon_dev->qbman_ch_id,
-		qbman_pull_type_prio);
-	qbman_pull_desc_set_storage(&desc, active,
-		storage->iova_dq_storage[storage->toggle], 1);
-	while (qbman_swp_pull(swp, &desc))
-		rte_pause();
-	storage->active_dqs = active;
-	storage->active_dpio_id = dpio->index;
-	set_swp_active_dqs(dpio->index, active);
+	dpaa2_dev_rx_active_dq_storage(storage, DPAA2_PER_LCORE_ETHRX_DPIO,
+		sch_dev->dpcon_dev->qbman_ch_id, count, true, qbman_pull_type_prio);
 }
 
 static __rte_always_inline uint16_t
@@ -114,8 +92,8 @@ dpaa2_scheduler_consume(struct dpaa2_sch_dev *sch_dev, unsigned int lcore,
 	if (!sch_dev->next_result[lcore]) {
 		while (!qbman_check_command_complete(result))
 			rte_pause();
-		if (get_swp_active_dqs(storage->active_dpio_id) == result)
-			clear_swp_active_dqs(storage->active_dpio_id);
+		if (get_swp_active_dqs(storage->active_dpio) == result)
+			clear_swp_active_dqs(storage->active_dpio);
 	}
 	result += sch_dev->next_result[lcore];
 	do {
@@ -165,20 +143,17 @@ dpaa2_scheduler_drain_pull(struct dpaa2_sch_dev *sch_dev,
 	uint32_t retry;
 	int ret;
 
-	if (check_swp_active_dqs(dpio->index)) {
-		active = get_swp_active_dqs(dpio->index);
+	if (check_swp_active_dqs(dpio)) {
+		active = get_swp_active_dqs(dpio);
 		while (!qbman_check_command_complete(active))
 			rte_pause();
-		clear_swp_active_dqs(dpio->index);
+		clear_swp_active_dqs(dpio);
 	}
 	storage->toggle ^= 1;
 	active = storage->dq_storage[storage->toggle];
-	qbman_pull_desc_clear(&desc);
-	qbman_pull_desc_set_numframes(&desc, dpio->max_pull_size);
-	qbman_pull_desc_set_channel(&desc, sch_dev->dpcon_dev->qbman_ch_id,
-		qbman_pull_type_active);
-	qbman_pull_desc_set_storage(&desc, active,
-		storage->iova_dq_storage[storage->toggle], 1);
+	dpaa2_dev_qbman_pull(&desc, sch_dev->dpcon_dev->qbman_ch_id,
+		dpio->max_pull_size, active, storage->iova_dq_storage[storage->toggle],
+		true, qbman_pull_type_active);
 	for (retry = 0; retry < DPAA2_SCH_DRAIN_PULL_RETRIES; retry++) {
 		ret = qbman_swp_pull(dpio->sw_portal, &desc);
 		if (ret != -EBUSY)
@@ -191,8 +166,8 @@ dpaa2_scheduler_drain_pull(struct dpaa2_sch_dev *sch_dev,
 			ret, dpio->hw_id);
 	}
 	storage->active_dqs = active;
-	storage->active_dpio_id = dpio->index;
-	set_swp_active_dqs(dpio->index, active);
+	storage->active_dpio = dpio;
+	set_swp_active_dqs(dpio, active);
 
 	return 0;
 }

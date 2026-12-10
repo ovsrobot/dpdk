@@ -125,6 +125,7 @@ struct dpaa2_dpio_dev {
 	struct fsl_mc_io *dpio; /** handle to DPIO portal object */
 	uint16_t token;
 	struct qbman_swp *sw_portal; /** SW portal object */
+	struct qbman_result *active_dqs; /**< Active volatile dequeue storage */
 	uint8_t max_pull_size; /**< Maximum frames per volatile dequeue command */
 	uint8_t max_eqcr_size; /**< Maximum enqueue batch size */
 	const struct qbman_result *dqrr[4];
@@ -256,7 +257,7 @@ struct queue_storage_info_t {
 	struct qbman_result *dq_storage[NUM_DQS_PER_QUEUE];
 	uint64_t iova_dq_storage[NUM_DQS_PER_QUEUE];
 	struct qbman_result *active_dqs;
-	uint8_t active_dpio_id;
+	struct dpaa2_dpio_dev *active_dpio;
 	uint8_t toggle;
 	uint8_t last_num_pkts;
 };
@@ -348,11 +349,6 @@ struct __rte_cache_aligned dpaa2_queue {
 	uint8_t napi_armed;			/*!< this queue requests DQRI wakeups */
 };
 
-struct swp_active_dqs {
-	struct qbman_result *global_active_dqs;
-	uint64_t reserved[7];
-};
-
 #define dpaa2_queue_storage_alloc(q, num) \
 ({ \
 	int ret = 0, i; \
@@ -386,10 +382,6 @@ struct swp_active_dqs {
 		} \
 	} \
 })
-
-#define NUM_MAX_SWP 64
-
-extern struct swp_active_dqs rte_global_active_dqs_list[NUM_MAX_SWP];
 
 /**
  * A structure describing a DPAA2 container.
@@ -645,24 +637,25 @@ dpaa2_mem_va_to_iova_check(void *va, uint64_t size)
 #define DPAA2_IOVA_TO_VADDR_AND_CHECK(_iova, size) \
 	rte_fslmc_cold_mem_iova_to_vaddr(_iova, size)
 
-static inline
-int check_swp_active_dqs(uint16_t dpio_index)
+static __rte_always_inline
+bool check_swp_active_dqs(struct dpaa2_dpio_dev *dpio)
 {
-	if (rte_global_active_dqs_list[dpio_index].global_active_dqs != NULL)
-		return 1;
-	return 0;
+	if (dpio && dpio->active_dqs)
+		return true;
+	return false;
 }
 
-static inline
-void clear_swp_active_dqs(uint16_t dpio_index)
+static __rte_always_inline
+void clear_swp_active_dqs(struct dpaa2_dpio_dev *dpio)
 {
-	rte_global_active_dqs_list[dpio_index].global_active_dqs = NULL;
+	if (dpio)
+		dpio->active_dqs = NULL;
 }
 
-static inline
-struct qbman_result *get_swp_active_dqs(uint16_t dpio_index)
+static __rte_always_inline
+struct qbman_result *get_swp_active_dqs(struct dpaa2_dpio_dev *dpio)
 {
-	return rte_global_active_dqs_list[dpio_index].global_active_dqs;
+	return dpio ? dpio->active_dqs : NULL;
 }
 
 /* 00 00 00 - last 6 bit represent data, annotation,
@@ -709,9 +702,10 @@ dpaa2_flc_stashing_clear_all(uint64_t *flc)
 }
 
 static inline
-void set_swp_active_dqs(uint16_t dpio_index, struct qbman_result *dqs)
+void set_swp_active_dqs(struct dpaa2_dpio_dev *dpio, struct qbman_result *dqs)
 {
-	rte_global_active_dqs_list[dpio_index].global_active_dqs = dqs;
+	if (dpio)
+		dpio->active_dqs = dqs;
 }
 
 __rte_internal

@@ -1008,12 +1008,11 @@ dpaa2_qdma_dequeue(void *dev_private,
 		qbman_pull_desc_set_fq(&pulldesc, fqid);
 		qbman_pull_desc_set_storage(&pulldesc, dq_storage,
 			DPAA2_VADDR_TO_IOVA(dq_storage), 1);
-		if (check_swp_active_dqs(DPAA2_PER_LCORE_DPIO->index)) {
+		if (check_swp_active_dqs(DPAA2_PER_LCORE_DPIO)) {
 			while (!qbman_check_command_complete(
-			       get_swp_active_dqs(
-			       DPAA2_PER_LCORE_DPIO->index)))
+			       get_swp_active_dqs(DPAA2_PER_LCORE_DPIO)))
 				;
-			clear_swp_active_dqs(DPAA2_PER_LCORE_DPIO->index);
+			clear_swp_active_dqs(DPAA2_PER_LCORE_DPIO);
 		}
 		while (1) {
 			if (qbman_swp_pull(swp, &pulldesc)) {
@@ -1024,9 +1023,8 @@ dpaa2_qdma_dequeue(void *dev_private,
 			break;
 		}
 		q_storage->active_dqs = dq_storage;
-		q_storage->active_dpio_id = DPAA2_PER_LCORE_DPIO->index;
-		set_swp_active_dqs(DPAA2_PER_LCORE_DPIO->index,
-			dq_storage);
+		q_storage->active_dpio = DPAA2_PER_LCORE_DPIO;
+		set_swp_active_dqs(DPAA2_PER_LCORE_DPIO, dq_storage);
 	}
 
 	dq_storage = q_storage->active_dqs;
@@ -1050,8 +1048,8 @@ dpaa2_qdma_dequeue(void *dev_private,
 	 */
 	while (!qbman_check_command_complete(dq_storage))
 		;
-	if (dq_storage == get_swp_active_dqs(q_storage->active_dpio_id))
-		clear_swp_active_dqs(q_storage->active_dpio_id);
+	if (dq_storage == get_swp_active_dqs(q_storage->active_dpio))
+		clear_swp_active_dqs(q_storage->active_dpio);
 
 	pending = 1;
 
@@ -1080,11 +1078,11 @@ dpaa2_qdma_dequeue(void *dev_private,
 		dq_storage++;
 	} while (pending);
 
-	if (check_swp_active_dqs(DPAA2_PER_LCORE_DPIO->index)) {
+	if (check_swp_active_dqs(DPAA2_PER_LCORE_DPIO)) {
 		while (!qbman_check_command_complete(
-		       get_swp_active_dqs(DPAA2_PER_LCORE_DPIO->index)))
+		       get_swp_active_dqs(DPAA2_PER_LCORE_DPIO)))
 			;
-		clear_swp_active_dqs(DPAA2_PER_LCORE_DPIO->index);
+		clear_swp_active_dqs(DPAA2_PER_LCORE_DPIO);
 	}
 	/* issue a volatile dequeue command for next pull */
 	while (1) {
@@ -1096,8 +1094,8 @@ dpaa2_qdma_dequeue(void *dev_private,
 	}
 
 	q_storage->active_dqs = dq_storage1;
-	q_storage->active_dpio_id = DPAA2_PER_LCORE_DPIO->index;
-	set_swp_active_dqs(DPAA2_PER_LCORE_DPIO->index, dq_storage1);
+	q_storage->active_dpio = DPAA2_PER_LCORE_DPIO;
+	set_swp_active_dqs(DPAA2_PER_LCORE_DPIO, dq_storage1);
 
 	if (fle_elem_nb > 0) {
 		rte_mempool_put_bulk(qdma_vq->fle_pool,
