@@ -90,6 +90,15 @@ Parallel and atomic scheduling are supported. Ordered events retain the
 legacy parallel-queue path; the driver does not advertise ordered scheduling
 and does not provide ordered scheduling guarantees through that path.
 
+Native queue detach
+-------------------
+
+When detaching an Ethernet Rx queue, a failed MC destination reset is logged
+as a warning. Software attachment state is cleared and detach returns success,
+but this does not confirm that the hardware destination was reset.
+For crypto queue pairs, an MC detach error is returned and software attachment
+state is retained.
+
 Event sequence metadata
 ----------------------
 

@@ -2935,17 +2935,18 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 	struct dpaa2_dev_priv *eth_priv = dev->data->dev_private;
 	struct fsl_mc_io *dpni = (struct fsl_mc_io *)dev->process_private;
 	struct dpaa2_queue *dpaa2_ethq = eth_priv->rx_vq[eth_rx_queue_id];
+	struct dpaa2_event_ctx *ctx = &dpaa2_ethq->event_ctx;
 	uint8_t flow_id = dpaa2_ethq->flow_id;
 	struct dpni_queue cfg;
 	uint8_t options, priority;
 	int ret;
 
 	if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_PARALLEL)
-		dpaa2_ethq->cb = dpaa2_dev_process_parallel_event;
+		ctx->cb = dpaa2_dev_process_parallel_event;
 	else if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ATOMIC)
-		dpaa2_ethq->cb = dpaa2_dev_process_atomic_event;
+		ctx->cb = dpaa2_dev_process_atomic_event;
 	else if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ORDERED)
-		dpaa2_ethq->cb = dpaa2_dev_process_ordered_event;
+		ctx->cb = dpaa2_dev_process_ordered_event;
 	else
 		return -EINVAL;
 
@@ -2989,7 +2990,7 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 	}
 
 	options |= DPNI_QUEUE_OPT_USER_CTX;
-	cfg.user_context = (size_t)(dpaa2_ethq);
+	cfg.user_context = (uint64_t)ctx;
 
 	ret = dpni_set_queue(dpni, CMD_PRI_LOW, eth_priv->token, DPNI_QUEUE_RX,
 			     dpaa2_ethq->tc_index, flow_id, options, &cfg);
@@ -2998,7 +2999,8 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		return ret;
 	}
 
-	memcpy(&dpaa2_ethq->ev, &queue_conf->ev, sizeof(struct rte_event));
+	memcpy(&ctx->ev, &queue_conf->ev, sizeof(struct rte_event));
+	ctx->attached = true;
 
 	return 0;
 }
@@ -3016,15 +3018,19 @@ int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
 	int ret;
 
 	memset(&cfg, 0, sizeof(struct dpni_queue));
-	options = DPNI_QUEUE_OPT_DEST;
+	options = DPNI_QUEUE_OPT_DEST | DPNI_QUEUE_OPT_USER_CTX;
 	cfg.destination.type = DPNI_DEST_NONE;
+	cfg.user_context = (uint64_t)dpaa2_ethq;
 
 	ret = dpni_set_queue(dpni, CMD_PRI_LOW, eth_priv->token, DPNI_QUEUE_RX,
-			     dpaa2_ethq->tc_index, flow_id, options, &cfg);
-	if (ret)
-		DPAA2_PMD_ERR("Error in dpni_set_queue: ret: %d", ret);
+			dpaa2_ethq->tc_index, flow_id, options, &cfg);
+	if (ret) {
+		DPAA2_PMD_WARN("Failed(%d) to reset rxq.%d; continue detach",
+			ret, eth_rx_queue_id);
+	}
+	dpaa2_ethq->event_ctx.attached = false;
 
-	return ret;
+	return 0;
 }
 
 static int

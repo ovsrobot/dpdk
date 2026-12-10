@@ -2157,6 +2157,7 @@ dpaa2_sec_queue_pair_setup(struct rte_cryptodev *dev, uint16_t qp_id,
 		return -ENOMEM;
 	}
 
+	memset(&qp->rx_vq.event_ctx, 0, sizeof(qp->rx_vq.event_ctx));
 	qp->rx_vq.crypto_data = dev->data;
 	qp->tx_vq.crypto_data = dev->data;
 	retcode = dpaa2_queue_storage_alloc((&qp->rx_vq), 1);
@@ -4164,20 +4165,16 @@ void dpaa2_sec_stats_reset(struct rte_cryptodev *dev)
 
 static void __rte_hot
 dpaa2_sec_process_parallel_event(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	struct dpaa2_event_ctx *ev_ctx = ctx;
+	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
 	struct dpaa2_sec_qp *qp;
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
 	qp = container_of(rxq, struct dpaa2_sec_qp, rx_vq);
-	ev->flow_id = rxq->ev.flow_id;
-	ev->sub_event_type = rxq->ev.sub_event_type;
-	ev->event_type = RTE_EVENT_TYPE_CRYPTODEV;
-	ev->op = RTE_EVENT_OP_NEW;
-	ev->sched_type = rxq->ev.sched_type;
-	ev->queue_id = rxq->ev.queue_id;
-	ev->priority = rxq->ev.priority;
+	dpaa2_event_header_set_from_ctx(ev_ctx, ev, RTE_EVENT_TYPE_CRYPTODEV);
 	ev->event_ptr = dpaa2_sec_fd_to_mbuf(fd, qp);
 
 	qbman_swp_dqrr_consume(swp, dq);
@@ -4185,20 +4182,16 @@ dpaa2_sec_process_parallel_event(struct dpaa2_dpio_dev *dpio_dev,
 
 static void
 dpaa2_sec_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	struct dpaa2_event_ctx *ev_ctx = ctx;
+	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
 	struct dpaa2_sec_qp *qp;
 	struct rte_crypto_op *crypto_op;
 
 	qp = container_of(rxq, struct dpaa2_sec_qp, rx_vq);
-	ev->flow_id = rxq->ev.flow_id;
-	ev->sub_event_type = rxq->ev.sub_event_type;
-	ev->event_type = RTE_EVENT_TYPE_CRYPTODEV;
-	ev->op = RTE_EVENT_OP_NEW;
-	ev->sched_type = rxq->ev.sched_type;
-	ev->queue_id = rxq->ev.queue_id;
-	ev->priority = rxq->ev.priority;
+	dpaa2_event_header_set_from_ctx(ev_ctx, ev, RTE_EVENT_TYPE_CRYPTODEV);
 
 	crypto_op = dpaa2_sec_fd_to_mbuf(fd, qp);
 	dpaa2_dq_atomic_save(dq, crypto_op->sym->m_src, dpio_dev);
@@ -4207,21 +4200,17 @@ dpaa2_sec_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
 
 static void __rte_hot
 dpaa2_sec_process_ordered_event(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	struct dpaa2_event_ctx *ev_ctx = ctx;
 	struct rte_crypto_op *crypto_op;
+	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
 	struct dpaa2_sec_qp *qp;
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
 	qp = container_of(rxq, struct dpaa2_sec_qp, rx_vq);
-	ev->flow_id = rxq->ev.flow_id;
-	ev->sub_event_type = rxq->ev.sub_event_type;
-	ev->event_type = RTE_EVENT_TYPE_CRYPTODEV;
-	ev->op = RTE_EVENT_OP_NEW;
-	ev->sched_type = rxq->ev.sched_type;
-	ev->queue_id = rxq->ev.queue_id;
-	ev->priority = rxq->ev.priority;
+	dpaa2_event_header_set_from_ctx(ev_ctx, ev, RTE_EVENT_TYPE_CRYPTODEV);
 	crypto_op = dpaa2_sec_fd_to_mbuf(fd, qp);
 
 	*dpaa2_seqn(crypto_op->sym->m_src) = DPAA2_ENQUEUE_FLAG_ORP;
@@ -4249,13 +4238,14 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 	struct dpseci_rx_queue_cfg cfg;
 	uint8_t priority;
 	int ret;
+	struct dpaa2_event_ctx *ctx = &qp->rx_vq.event_ctx;
 
 	if (event->sched_type == RTE_SCHED_TYPE_PARALLEL)
-		qp->rx_vq.cb = dpaa2_sec_process_parallel_event;
+		ctx->cb = dpaa2_sec_process_parallel_event;
 	else if (event->sched_type == RTE_SCHED_TYPE_ATOMIC)
-		qp->rx_vq.cb = dpaa2_sec_process_atomic_event;
+		ctx->cb = dpaa2_sec_process_atomic_event;
 	else if (event->sched_type == RTE_SCHED_TYPE_ORDERED)
-		qp->rx_vq.cb = dpaa2_sec_process_ordered_event;
+		ctx->cb = dpaa2_sec_process_ordered_event;
 	else
 		return -EINVAL;
 
@@ -4268,7 +4258,7 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 	cfg.dest_cfg.priority = priority;
 
 	cfg.options |= DPSECI_QUEUE_OPT_USER_CTX;
-	cfg.user_ctx = (size_t)(&qp->rx_vq);
+	cfg.user_ctx = (size_t)ctx;
 	if (event->sched_type == RTE_SCHED_TYPE_ATOMIC) {
 		cfg.options |= DPSECI_QUEUE_OPT_ORDER_PRESERVATION;
 		cfg.order_preservation_en = 1;
@@ -4310,7 +4300,8 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 		return ret;
 	}
 
-	memcpy(&qp->rx_vq.ev, event, sizeof(struct rte_event));
+	memcpy(&ctx->ev, event, sizeof(struct rte_event));
+	ctx->attached = true;
 
 	return 0;
 }
@@ -4322,19 +4313,24 @@ dpaa2_sec_eventq_detach(const struct rte_cryptodev *dev,
 {
 	struct dpaa2_sec_dev_private *priv = dev->data->dev_private;
 	struct fsl_mc_io *dpseci = (struct fsl_mc_io *)priv->hw;
+	struct dpaa2_sec_qp *qp = dev->data->queue_pairs[qp_id];
 	struct dpseci_rx_queue_cfg cfg;
 	int ret;
 
 	memset(&cfg, 0, sizeof(struct dpseci_rx_queue_cfg));
-	cfg.options = DPSECI_QUEUE_OPT_DEST;
+	cfg.options = DPSECI_QUEUE_OPT_DEST | DPSECI_QUEUE_OPT_USER_CTX;
 	cfg.dest_cfg.dest_type = DPSECI_DEST_NONE;
+	cfg.user_ctx = (uint64_t)&qp->rx_vq;
 
 	ret = dpseci_set_rx_queue(dpseci, CMD_PRI_LOW, priv->token,
 				  qp_id, &cfg);
-	if (ret)
+	if (ret) {
 		DPAA2_SEC_ERR("Error in dpseci_set_queue: ret: %d", ret);
+		return ret;
+	}
+	qp->rx_vq.event_ctx.attached = false;
 
-	return ret;
+	return 0;
 }
 
 static struct rte_cryptodev_ops crypto_ops = {

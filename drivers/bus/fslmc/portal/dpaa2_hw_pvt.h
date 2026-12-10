@@ -256,14 +256,30 @@ struct queue_storage_info_t {
 
 struct dpaa2_queue;
 
-typedef void (dpaa2_queue_cb_dqrr_t)(struct dpaa2_dpio_dev *dpio_dev,
-		const struct qbman_fd *fd,
-		const struct qbman_result *dq,
-		struct dpaa2_queue *rxq,
-		struct rte_event *ev);
-
 typedef void (dpaa2_queue_cb_eqresp_free_t)(uint16_t eqresp_ci,
 					struct dpaa2_queue *dpaa2_q);
+
+typedef void (dpaa2_eventq_cb)(struct dpaa2_dpio_dev *dpio_dev,
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev);
+
+struct dpaa2_event_ctx {
+	dpaa2_eventq_cb *cb;
+	struct rte_event ev;
+	bool attached;
+};
+
+static __rte_always_inline void
+dpaa2_event_header_set_from_ctx(const struct dpaa2_event_ctx *ctx, struct rte_event *ev,
+	uint8_t event_type)
+{
+	ev->flow_id = ctx->ev.flow_id;
+	ev->sub_event_type = ctx->ev.sub_event_type;
+	ev->event_type = event_type;
+	ev->op = RTE_EVENT_OP_NEW;
+	ev->sched_type = ctx->ev.sched_type;
+	ev->queue_id = ctx->ev.queue_id;
+	ev->priority = ctx->ev.priority;
+}
 
 static __rte_always_inline uint8_t
 dpaa2_event_priority(uint8_t priority, uint8_t num_priorities)
@@ -291,8 +307,7 @@ struct __rte_cache_aligned dpaa2_queue {
 		/**Egress*/
 		struct qbman_result *cscn;
 	};
-	struct rte_event ev;
-	dpaa2_queue_cb_dqrr_t *cb;
+	struct dpaa2_event_ctx event_ctx;
 	dpaa2_queue_cb_eqresp_free_t *cb_eqresp_free;
 	struct dpaa2_bp_info *bp_array;
 	/*to store tx_conf_queue corresponding to tx_queue*/
@@ -699,13 +714,13 @@ void rte_dpaa2_free_dpci_dev(struct dpaa2_dpci_dev *dpci);
 __rte_internal
 int rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 	enum dpci_dest dest_type, uint32_t dest_id, uint8_t priority,
-	dpaa2_queue_cb_dqrr_t *rx_cb, struct dpaa2_queue **txq);
+	dpaa2_eventq_cb *rx_cb, struct dpaa2_queue **txq);
 
 /**
  * Detach all attached Rx queues of an exclusively owned DPCI.
  * The caller must quiesce producers and drain pending dequeues first.
  * Successfully detached queues are reusable; on an MC error, the failed
- * queue and remaining queues retain their callbacks for a subsequent retry.
+ * queue and remaining queues remain attached for a subsequent retry.
  * Do not release the DPCI or its destinations until this returns zero.
  *
  * @return 0 on success, or the MC error code on failure.

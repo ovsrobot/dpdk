@@ -257,14 +257,13 @@ static void dpaa2_eventdev_dequeue_wait(uint64_t timeout_ticks)
 
 static void
 dpaa2_eventdev_process_parallel(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
 	struct qbman_swp *swp = dpio_dev->sw_portal;
-	struct rte_event *ev_temp =
-		(struct rte_event *)(size_t)DPAA2_GET_FD_ADDR(fd);
+	struct rte_event *ev_temp = (void *)DPAA2_GET_FD_ADDR(fd);
 
-	RTE_SET_USED(rxq);
+	RTE_SET_USED(ctx);
 
 	*ev = *ev_temp;
 	rte_free(ev_temp);
@@ -274,13 +273,12 @@ dpaa2_eventdev_process_parallel(struct dpaa2_dpio_dev *dpio_dev,
 
 static void
 dpaa2_eventdev_process_atomic(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
-	struct rte_event *ev_temp =
-		(struct rte_event *)(size_t)DPAA2_GET_FD_ADDR(fd);
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	struct rte_event *ev_temp = (void *)DPAA2_GET_FD_ADDR(fd);
 
-	RTE_SET_USED(rxq);
+	RTE_SET_USED(ctx);
 
 	*ev = *ev_temp;
 	rte_free(ev_temp);
@@ -296,8 +294,7 @@ dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 	struct dpaa2_port *dpaa2_portal = port;
 	struct dpaa2_eventq *evq_info;
 	struct qbman_swp *swp;
-	const struct qbman_fd *fd;
-	struct dpaa2_queue *rxq;
+	struct dpaa2_event_ctx *ctx;
 	int num_pkts = 0, ret, i = 0, n;
 	uint8_t channel_index;
 
@@ -358,10 +355,9 @@ skip_linking:
 		}
 		qbman_swp_prefetch_dqrr_next(swp);
 
-		fd = qbman_result_DQ_fd(dq);
-		rxq = (struct dpaa2_queue *)(size_t)qbman_result_DQ_fqd_ctx(dq);
-		if (rxq) {
-			rxq->cb(dpio_dev, fd, dq, rxq, &ev[num_pkts]);
+		ctx = (void *)qbman_result_DQ_fqd_ctx(dq);
+		if (ctx) {
+			ctx->cb(dpio_dev, dq, ctx, &ev[num_pkts]);
 		} else {
 			qbman_swp_dqrr_consume(swp, dq);
 			DPAA2_EVENTDEV_ERR("Null Return VQ received");

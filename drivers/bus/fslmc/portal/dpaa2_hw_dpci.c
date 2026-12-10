@@ -258,7 +258,7 @@ void rte_dpaa2_free_dpci_dev(struct dpaa2_dpci_dev *dpci)
 		if (dpci_dev != dpci)
 			continue;
 		for (i = 0; i < dpci_dev->rx_queue_num; i++) {
-			if (dpci_dev->rx_queue[i].cb) {
+			if (dpci_dev->rx_queue[i].event_ctx.attached) {
 				DPAA2_BUS_ERR("DPCI.%d Rx queue%d is still attached",
 					dpci_dev->dpci_id, i);
 				return;
@@ -310,12 +310,13 @@ RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_dpci_link_attach)
 int
 rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 	enum dpci_dest dest_type, uint32_t dest_id, uint8_t priority,
-	dpaa2_queue_cb_dqrr_t *rx_cb, struct dpaa2_queue **txq)
+	dpaa2_eventq_cb *rx_cb, struct dpaa2_queue **txq)
 {
 	struct dpci_rx_queue_cfg rx_queue_cfg;
 	uint16_t i;
 	int ret;
 	struct dpaa2_dpci_dev *peer_dpci;
+	struct dpaa2_event_ctx *event_ctx;
 
 	if (!rx_cb) {
 		DPAA2_BUS_ERR("DPCI.%d attach requires an Rx callback",
@@ -349,7 +350,7 @@ rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 	rx_queue_cfg.order_preservation_en = 0;
 
 	for (i = 0; i < dpci_dev->rx_queue_num; i++) {
-		if (!dpci_dev->rx_queue[i].cb)
+		if (!dpci_dev->rx_queue[i].event_ctx.attached)
 			break;
 	}
 	if (i >= dpci_dev->rx_queue_num || i >= peer_dpci->tx_queue_num) {
@@ -357,7 +358,8 @@ rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 		return -EBUSY;
 	}
 
-	rx_queue_cfg.user_ctx = (uint64_t)(&dpci_dev->rx_queue[i]);
+	event_ctx = &dpci_dev->rx_queue[i].event_ctx;
+	rx_queue_cfg.user_ctx = (uint64_t)event_ctx;
 	ret = dpci_set_rx_queue(&dpci_dev->dpci, CMD_PRI_LOW,
 		dpci_dev->token, i, &rx_queue_cfg);
 	if (ret) {
@@ -365,7 +367,8 @@ rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
 			dpci_dev->dpci_id, i, ret);
 		return ret;
 	}
-	dpci_dev->rx_queue[i].cb = rx_cb;
+	event_ctx->cb = rx_cb;
+	event_ctx->attached = true;
 
 	/* The peer's Tx queue targets the local Rx queue configured above. */
 	if (txq)
@@ -386,8 +389,9 @@ rte_dpaa2_dpci_link_detach(struct dpaa2_dpci_dev *dpci_dev)
 	int ret;
 
 	for (i = 0; i < dpci_dev->rx_queue_num; i++) {
-		if (!dpci_dev->rx_queue[i].cb)
+		if (!dpci_dev->rx_queue[i].event_ctx.attached)
 			continue;
+		cfg.user_ctx = (uint64_t)&dpci_dev->rx_queue[i];
 		ret = dpci_set_rx_queue(&dpci_dev->dpci, CMD_PRI_LOW,
 			dpci_dev->token, i, &cfg);
 		if (ret) {
@@ -395,7 +399,7 @@ rte_dpaa2_dpci_link_detach(struct dpaa2_dpci_dev *dpci_dev)
 				dpci_dev->dpci_id, i, ret);
 			return ret;
 		}
-		dpci_dev->rx_queue[i].cb = NULL;
+		dpci_dev->rx_queue[i].event_ctx.attached = false;
 	}
 
 	return 0;

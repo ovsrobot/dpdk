@@ -1314,22 +1314,18 @@ dpaa2_dev_prefetch_rx_channel(void *queue, struct rte_mbuf **bufs,
 
 void __rte_hot
 dpaa2_dev_process_parallel_event(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	struct dpaa2_event_ctx *ev_ctx = ctx;
+	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
 	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
 	if (priv->svr_family != SVR_LX2160A)
 		dpaa2_annotation_prefetch(fd);
 
-	ev->flow_id = rxq->ev.flow_id;
-	ev->sub_event_type = rxq->ev.sub_event_type;
-	ev->event_type = RTE_EVENT_TYPE_ETHDEV;
-	ev->op = RTE_EVENT_OP_NEW;
-	ev->sched_type = rxq->ev.sched_type;
-	ev->queue_id = rxq->ev.queue_id;
-	ev->priority = rxq->ev.priority;
+	dpaa2_event_header_set_from_ctx(ev_ctx, ev, RTE_EVENT_TYPE_ETHDEV);
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
 	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
@@ -1340,21 +1336,17 @@ dpaa2_dev_process_parallel_event(struct dpaa2_dpio_dev *dpio_dev,
 
 void __rte_hot
 dpaa2_dev_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	struct dpaa2_event_ctx *ev_ctx = ctx;
+	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
 	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
 
 	if (priv->svr_family != SVR_LX2160A)
 		dpaa2_annotation_prefetch(fd);
 
-	ev->flow_id = rxq->ev.flow_id;
-	ev->sub_event_type = rxq->ev.sub_event_type;
-	ev->event_type = RTE_EVENT_TYPE_ETHDEV;
-	ev->op = RTE_EVENT_OP_NEW;
-	ev->sched_type = rxq->ev.sched_type;
-	ev->queue_id = rxq->ev.queue_id;
-	ev->priority = rxq->ev.priority;
+	dpaa2_event_header_set_from_ctx(ev_ctx, ev, RTE_EVENT_TYPE_ETHDEV);
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
 	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
@@ -1365,22 +1357,18 @@ dpaa2_dev_process_atomic_event(struct dpaa2_dpio_dev *dpio_dev,
 
 void __rte_hot
 dpaa2_dev_process_ordered_event(struct dpaa2_dpio_dev *dpio_dev,
-	const struct qbman_fd *fd, const struct qbman_result *dq,
-	struct dpaa2_queue *rxq, struct rte_event *ev)
+	const struct qbman_result *dq, void *ctx, struct rte_event *ev)
 {
+	const struct qbman_fd *fd = qbman_result_DQ_fd(dq);
+	struct dpaa2_event_ctx *ev_ctx = ctx;
+	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
 	const struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
 	if (priv->svr_family != SVR_LX2160A)
 		dpaa2_annotation_prefetch(fd);
 
-	ev->flow_id = rxq->ev.flow_id;
-	ev->sub_event_type = rxq->ev.sub_event_type;
-	ev->event_type = RTE_EVENT_TYPE_ETHDEV;
-	ev->op = RTE_EVENT_OP_NEW;
-	ev->sched_type = rxq->ev.sched_type;
-	ev->queue_id = rxq->ev.queue_id;
-	ev->priority = rxq->ev.priority;
+	dpaa2_event_header_set_from_ctx(ev_ctx, ev, RTE_EVENT_TYPE_ETHDEV);
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
 	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
