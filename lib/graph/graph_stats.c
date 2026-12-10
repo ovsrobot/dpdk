@@ -340,7 +340,8 @@ static int
 cluster_add(struct cluster *cluster, struct graph *graph)
 {
 	rte_graph_t count;
-	size_t sz;
+	size_t new_size;
+	struct graph **new_graphs;
 
 	/* Skip the if graph is already added to cluster */
 	for (count = 0; count < cluster->nb_graphs; count++)
@@ -349,11 +350,12 @@ cluster_add(struct cluster *cluster, struct graph *graph)
 
 	/* Expand the cluster if required to store graph objects */
 	if (cluster->nb_graphs + 1 > cluster->size) {
-		cluster->size = RTE_MAX(1, cluster->size * 2);
-		sz = sizeof(struct graph *) * cluster->size;
-		cluster->graphs = realloc(cluster->graphs, sz);
-		if (cluster->graphs == NULL)
+		new_size = RTE_MAX(1, cluster->size * 2);
+		new_graphs = realloc(cluster->graphs, sizeof(*new_graphs) * new_size);
+		if (new_graphs == NULL)
 			SET_ERR_JMP(ENOMEM, free, "Failed to realloc");
+		cluster->graphs = new_graphs;
+		cluster->size = new_size;
 	}
 
 	/* Add graph to cluster */
