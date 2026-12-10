@@ -177,9 +177,9 @@ rte_swx_table_selector_footprint_get(uint32_t n_groups_max, uint32_t n_members_p
 {
 	uint64_t group_table_size, members_size;
 
-	group_table_size = n_groups_max * n_members_per_group_max * sizeof(uint32_t);
+	group_table_size = (uint64_t)n_groups_max * n_members_per_group_max * sizeof(uint32_t);
 
-	members_size = n_members_per_group_max * sizeof(struct group_member_info);
+	members_size = (uint64_t)n_members_per_group_max * sizeof(struct group_member_info);
 
 	return sizeof(struct table) + group_table_size + members_size;
 }
@@ -269,7 +269,8 @@ rte_swx_table_selector_create(struct rte_swx_table_selector_params *params,
 			      int numa_node)
 {
 	struct table *t = NULL;
-	uint32_t group_size, i;
+	uint32_t i;
+	uint64_t group_size;
 	int status;
 
 	/* Check input arguments. */
@@ -288,8 +289,8 @@ rte_swx_table_selector_create(struct rte_swx_table_selector_params *params,
 		goto error;
 
 	/* Group. */
-	group_size = params->n_members_per_group_max * sizeof(uint32_t);
-	t->group_table_size = params->n_groups_max * group_size;
+	group_size = (uint64_t)params->n_members_per_group_max * sizeof(uint32_t);
+	t->group_table_size = (uint64_t)params->n_groups_max * group_size;
 
 	t->group_table = env_calloc(t->group_table_size, RTE_CACHE_LINE_SIZE, numa_node);
 	if (!t->group_table)
