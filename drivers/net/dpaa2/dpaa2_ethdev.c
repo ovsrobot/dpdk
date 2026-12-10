@@ -543,47 +543,46 @@ static int
 dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 {
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
-	uint16_t dist_idx;
-	uint32_t vq_id;
-	uint8_t num_rxqueue_per_tc;
-	struct dpaa2_queue *mc_q, *mcq;
+	struct dpaa2_queue *mc_q, *dpaa2_q;
 	uint32_t tot_queues;
 	int i, ret = 0;
-	struct dpaa2_queue *dpaa2_q;
 
 	PMD_INIT_FUNC_TRACE();
 
-	num_rxqueue_per_tc = (priv->nb_rx_queues / priv->num_rx_tc);
 	if (priv->flags & DPAA2_TX_CONF_ENABLE)
 		tot_queues = priv->nb_rx_queues + 2 * priv->nb_tx_queues;
 	else
 		tot_queues = priv->nb_rx_queues + priv->nb_tx_queues;
-	mc_q = rte_malloc(NULL, sizeof(struct dpaa2_queue) * tot_queues,
-			  RTE_CACHE_LINE_SIZE);
+	if (priv->flags & DPAA2_RX_ERROR_QUEUE_FLAG)
+		tot_queues++;
+	mc_q = rte_zmalloc(NULL, sizeof(struct dpaa2_queue) * tot_queues,
+		RTE_CACHE_LINE_SIZE);
 	if (!mc_q) {
 		DPAA2_PMD_ERR("Memory allocation failed for rx/tx queues");
 		return -ENOBUFS;
 	}
+	priv->q_base = mc_q;
 
 	for (i = 0; i < priv->nb_rx_queues; i++) {
 		mc_q->eth_data = dev->data;
+		mc_q->tc_index = i / priv->dist_queues;
+		mc_q->flow_id = i % priv->dist_queues;
+		mc_q->fqid = DPAA2_INVALID_FQ_ID;
 		priv->rx_vq[i] = mc_q++;
 		dpaa2_q = priv->rx_vq[i];
 		ret = dpaa2_queue_storage_alloc(dpaa2_q,
 			RTE_MAX_LCORE);
-		if (ret)
+		if (ret) {
+			dpaa2_queue_storage_free(dpaa2_q, RTE_MAX_LCORE);
+			priv->rx_vq[i] = NULL;
 			goto fail;
+		}
 	}
 
 	if (priv->flags & DPAA2_RX_ERROR_QUEUE_FLAG) {
-		priv->rx_err_vq = rte_zmalloc("dpni_rx_err",
-			sizeof(struct dpaa2_queue), 0);
-		if (!priv->rx_err_vq) {
-			ret = -ENOBUFS;
-			goto fail;
-		}
-
+		priv->rx_err_vq = mc_q++;
 		dpaa2_q = priv->rx_err_vq;
+		dpaa2_q->eth_data = dev->data;
 		ret = dpaa2_queue_storage_alloc(dpaa2_q,
 			RTE_MAX_LCORE);
 		if (ret)
@@ -595,10 +594,11 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 		mc_q->flow_id = DPAA2_INVALID_FLOW_ID;
 		priv->tx_vq[i] = mc_q++;
 		dpaa2_q = (struct dpaa2_queue *)priv->tx_vq[i];
-		dpaa2_q->cscn = rte_malloc(NULL,
-					   sizeof(struct qbman_result), 16);
+		dpaa2_q->cscn = rte_zmalloc(NULL, sizeof(struct qbman_result),
+			RTE_CACHE_LINE_SIZE);
 		if (!dpaa2_q->cscn) {
 			ret = -ENOBUFS;
+			priv->tx_vq[i] = NULL;
 			goto fail_tx;
 		}
 	}
@@ -613,17 +613,12 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 			dpaa2_q = priv->tx_conf_vq[i];
 			ret = dpaa2_queue_storage_alloc(dpaa2_q,
 					RTE_MAX_LCORE);
-			if (ret)
+			if (ret) {
+				dpaa2_queue_storage_free(dpaa2_q, RTE_MAX_LCORE);
+				priv->tx_conf_vq[i] = NULL;
 				goto fail_tx_conf;
+			}
 		}
-	}
-
-	vq_id = 0;
-	for (dist_idx = 0; dist_idx < priv->nb_rx_queues; dist_idx++) {
-		mcq = priv->rx_vq[vq_id];
-		mcq->tc_index = dist_idx / num_rxqueue_per_tc;
-		mcq->flow_id = dist_idx % num_rxqueue_per_tc;
-		vq_id++;
 	}
 
 	return 0;
@@ -645,7 +640,6 @@ fail_tx:
 	i = priv->nb_rx_queues;
 fail:
 	i -= 1;
-	mc_q = priv->rx_vq[0];
 	while (i >= 0) {
 		dpaa2_q = priv->rx_vq[i];
 		dpaa2_queue_storage_free(dpaa2_q, RTE_MAX_LCORE);
@@ -655,11 +649,11 @@ fail:
 	if (priv->rx_err_vq) {
 		dpaa2_q = priv->rx_err_vq;
 		dpaa2_queue_storage_free(dpaa2_q, RTE_MAX_LCORE);
-		rte_free(dpaa2_q);
 		priv->rx_err_vq = NULL;
 	}
 
-	rte_free(mc_q);
+	rte_free(priv->q_base);
+	priv->q_base = NULL;
 	return ret;
 }
 
@@ -696,10 +690,7 @@ dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 	PMD_INIT_FUNC_TRACE();
 
 	/* Queue allocation base */
-	if (priv->rx_vq[0]) {
-		/* Save base pointer before the loop NULLs rx_vq[] entries */
-		void *mc_q = priv->rx_vq[0];
-
+	if (priv->q_base) {
 		/* cleaning up queue storage */
 		for (i = 0; i < priv->nb_rx_queues; i++) {
 			dpaa2_q = priv->rx_vq[i];
@@ -734,12 +725,11 @@ dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 		if (priv->rx_err_vq) {
 			dpaa2_q = priv->rx_err_vq;
 			dpaa2_queue_storage_free(dpaa2_q, RTE_MAX_LCORE);
-			rte_free(dpaa2_q);
 			priv->rx_err_vq = NULL;
 		}
 
-		/*free memory for all queues (RX+TX) */
-		rte_free(mc_q);
+		rte_free(priv->q_base);
+		priv->q_base = NULL;
 	}
 }
 
@@ -1358,6 +1348,7 @@ dpaa2_dev_rx_queue_release(struct rte_eth_dev *dev, uint16_t rx_queue_id)
 		dpaa2_dev_rx_queue_intr_unbind(dpaa2_q);
 
 	dpaa2_q->mb_pool = NULL;
+	dpaa2_q->fqid = DPAA2_INVALID_FQ_ID;
 }
 
 static int
@@ -3592,6 +3583,7 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	struct dpaa2_dev_priv *priv = eth_dev->data->dev_private;
 	struct dpni_buffer_layout layout;
 	int ret, hw_id, i;
+	uint16_t num_rx_queues;
 
 	PMD_INIT_FUNC_TRACE();
 
@@ -3601,10 +3593,10 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 			return priv->mem_ops_index;
 	}
 
-	dpni_dev = rte_malloc(NULL, sizeof(struct fsl_mc_io), 0);
+	dpni_dev = rte_zmalloc(NULL, sizeof(struct fsl_mc_io), 0);
 	if (!dpni_dev) {
 		DPAA2_PMD_ERR("Memory allocation failed for dpni device");
-		return -1;
+		return -ENOMEM;
 	}
 	dpni_dev->regs = dpaa2_get_mcp_ptr(MC_PORTAL_INDEX);
 	eth_dev->process_private = dpni_dev;
@@ -3637,9 +3629,8 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	hw_id = dpaa2_dev->object_id;
 	ret = dpni_open(dpni_dev, CMD_PRI_LOW, hw_id, &priv->token);
 	if (ret) {
-		DPAA2_PMD_ERR(
-			     "Failure in opening dpni@%d with err code %d",
-			     hw_id, ret);
+		DPAA2_PMD_ERR("Failure in opening dpni@%d with err code %d",
+			hw_id, ret);
 		rte_free(dpni_dev);
 		return ret;
 	}
@@ -3651,15 +3642,14 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	ret = dpni_reset(dpni_dev, CMD_PRI_LOW, priv->token);
 	if (ret) {
 		DPAA2_PMD_ERR("Failure cleaning dpni@%d with err code %d",
-			      hw_id, ret);
+			hw_id, ret);
 		goto init_err;
 	}
 
 	ret = dpni_get_attributes(dpni_dev, CMD_PRI_LOW, priv->token, &attr);
 	if (ret) {
-		DPAA2_PMD_ERR(
-			     "Failure in get dpni@%d attribute, err code %d",
-			     hw_id, ret);
+		DPAA2_PMD_ERR("Failure in get dpni@%d attribute, err code %d",
+			hw_id, ret);
 		goto init_err;
 	}
 
@@ -3671,7 +3661,7 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	}
 
 	ret = dpni_get_api_version(dpni_dev, CMD_PRI_LOW, &priv->dpni_ver_major,
-				   &priv->dpni_ver_minor);
+			&priv->dpni_ver_minor);
 	if (ret) {
 		DPAA2_PMD_ERR("Failure in get dpni@%d API version, err code %d",
 			hw_id, ret);
@@ -3696,8 +3686,11 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	for (i = 0; i < priv->max_cgs; i++)
 		priv->cgid_in_use[i] = 0;
 
-	for (i = 0; i < attr.num_rx_tcs; i++)
-		priv->nb_rx_queues += attr.num_queues;
+	num_rx_queues = (uint16_t)attr.num_rx_tcs * attr.num_queues;
+	if (num_rx_queues > MAX_RX_QUEUES)
+		DPAA2_PMD_WARN("Too many RXQs(%u) > %u, expose only the first %u",
+			num_rx_queues, MAX_RX_QUEUES, MAX_RX_QUEUES);
+	priv->nb_rx_queues = RTE_MIN(num_rx_queues, MAX_RX_QUEUES);
 
 	priv->nb_tx_queues = attr.num_tx_tcs * attr.num_channels;
 

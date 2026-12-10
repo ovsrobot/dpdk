@@ -743,6 +743,23 @@ Other Limitations
   Tunnelled flows that share the same inner IP but differ in their outer IP
   may therefore be steered to different Rx queues.
 
+Receive queue mapping
+---------------------
+
+The DPNI ``num_queues`` attribute defines the Rx queue count per traffic
+class (TC). The PMD exposes at most the first 128 Rx queues without changing
+the hardware TC boundaries. For ``Q = num_queues``, Rx queue ``q`` maps to::
+
+   tc   = q / Q
+   flow = q % Q
+
+Configuring fewer Rx queues uses a prefix of this mapping.
+Flow steering uses the same hardware TC boundaries.
+
+For four Rx TCs with 64 queues each, only queues 0 through 127 are exposed:
+queues 0 through 63 belong to TC 0 and queues 64 through 127 belong to TC 1.
+This Rx mapping is independent of the Tx channel/TC mapping.
+
 .. _dpaa2_dptmapi:
 
 Traffic Management API

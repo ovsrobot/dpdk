@@ -420,6 +420,7 @@ struct dpaa2_dev_priv {
 	uint8_t nb_tx_queues;
 	uint8_t nb_rx_queues;
 	uint32_t options;
+	struct dpaa2_queue *q_base;
 	void *rx_vq[MAX_RX_QUEUES];
 	void *tx_vq[MAX_TX_QUEUES];
 	struct rte_mempool *tx_sg_pool;

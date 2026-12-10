@@ -66,6 +66,9 @@ New Features
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
   class must share a mempool; hardware pool configuration is applied at port start.
 
+  Fixed Rx queue exposure to cap at 128 queues while preserving
+  hardware traffic-class boundaries for queue mapping and flow steering.
+
   Removed the advertised ``RTE_ETH_TX_OFFLOAD_VLAN_INSERT`` capability
   and software VLAN insertion from the Tx paths.
   The implementation provided no hardware acceleration and added

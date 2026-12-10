@@ -4915,7 +4915,7 @@ dpaa2_generic_flow_set(struct dpaa2_dev_flow *flow,
 				goto end_flow_set;
 
 			/* Configure FS table first*/
-			dist_size = priv->nb_rx_queues / priv->num_rx_tc;
+			dist_size = priv->dist_queues;
 			if (is_keycfg_configured & DPAA2_FLOW_FS_TYPE) {
 				ret = dpaa2_configure_fs_rss_table(priv,
 								   flow->tc_id,
