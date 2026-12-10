@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
- *   Copyright 2016,2018-2021 NXP
+ *   Copyright 2016,2018-2026 NXP
  *
  */
+
+#include <uapi/linux/vfio.h>
 
 #include <string.h>
 #include <dirent.h>
@@ -29,6 +31,8 @@
 
 struct rte_bus rte_fslmc_bus;
 static int fslmc_bus_device_count[DPAA2_DEVTYPE_MAX];
+static struct rte_dpaa2_object_list fslmc_control_handlers =
+	TAILQ_HEAD_INITIALIZER(fslmc_control_handlers);
 
 /*
  * Control devices (MPORTAL, IO, CON, CI, BPOOL, MUX, DPRC) are bus infrastructure,
@@ -36,7 +40,8 @@ static int fslmc_bus_device_count[DPAA2_DEVTYPE_MAX];
  * in normal probe/unplug. Keep them in a separate list to avoid interference with
  * generic bus operations.
  */
-struct fslmc_control_device_list fslmc_control_devices =
+RTE_TAILQ_HEAD(fslmc_control_device_list, rte_device);
+static struct fslmc_control_device_list fslmc_control_devices =
 	TAILQ_HEAD_INITIALIZER(fslmc_control_devices);
 
 #define DPAA2_SEQN_DYNFIELD_NAME "dpaa2_seqn_dynfield"
@@ -98,7 +103,7 @@ insert_in_device_list(struct rte_dpaa2_device *newdev)
 }
 
 static void
-fslmc_free_device(struct rte_device *rte_dev)
+fslmc_bus_free_device(struct rte_device *rte_dev)
 {
 	struct rte_dpaa2_device *dev = RTE_BUS_DEVICE(rte_dev, *dev);
 
@@ -107,11 +112,11 @@ fslmc_free_device(struct rte_device *rte_dev)
 	free(dev);
 }
 
-void
+static void
 fslmc_bus_remove_device(struct rte_dpaa2_device *dev)
 {
 	rte_bus_remove_device(&rte_fslmc_bus, &dev->device);
-	fslmc_free_device(&dev->device);
+	fslmc_bus_free_device(&dev->device);
 }
 
 static void
@@ -136,14 +141,11 @@ insert_in_control_device_list(struct rte_dpaa2_device *dev)
 		fslmc_bus_device_count[dev->dev_type]++;
 }
 
-void
+static void
 fslmc_remove_control_device(struct rte_dpaa2_device *dev)
 {
-	if (dev->dev_type < DPAA2_DEVTYPE_MAX)
-		fslmc_bus_device_count[dev->dev_type]--;
-
 	TAILQ_REMOVE(&fslmc_control_devices, &dev->device, next);
-	free(dev);
+	fslmc_bus_free_device(&dev->device);
 }
 
 static void
@@ -167,7 +169,7 @@ dump_device_list(void)
 }
 
 static int
-scan_one_fslmc_device(char *dev_name)
+fslmc_scan_one_device(char *dev_name)
 {
 	enum rte_dpaa2_dev_type dev_type = DPAA2_UNKNOWN;
 	struct rte_dpaa2_device *dev = NULL;
@@ -218,7 +220,7 @@ scan_one_fslmc_device(char *dev_name)
 	 *
 	 * Note: Only check for explicit blocklist (RTE_DEV_BLOCKED).
 	 * Control objects (dpbp, dpcon, etc.) are required even in allowlist
-	 * mode as they are initialized by fslmc_vfio_process_group(), not probed.
+	 * mode as they are initialized by fslmc_bus_process_ctrldevs(), not probed.
 	 */
 	if (dev_type != DPAA2_MPORTAL && dev_type != DPAA2_IO) {
 		struct rte_devargs *devargs = rte_bus_find_devargs(&rte_fslmc_bus, dev_name);
@@ -460,7 +462,7 @@ fslmc_filter_control_devices(void)
 }
 
 static int
-rte_fslmc_scan(void)
+fslmc_bus_scan(void)
 {
 	struct rte_dpaa2_device *dev;
 	int ret;
@@ -495,7 +497,7 @@ rte_fslmc_scan(void)
 		goto scan_fail;
 	}
 
-	ret = fslmc_get_container_group(group_name, &groupid);
+	ret = fslmc_vfio_get_container_group(group_name, &groupid);
 	if (ret != 0)
 		goto scan_fail;
 
@@ -508,7 +510,7 @@ rte_fslmc_scan(void)
 	}
 
 	/* Scan the DPRC container object */
-	ret = scan_one_fslmc_device(group_name);
+	ret = fslmc_scan_one_device(group_name);
 	if (ret != 0) {
 		/* Error in parsing directory - exit gracefully */
 		goto scan_fail_cleanup;
@@ -518,7 +520,7 @@ rte_fslmc_scan(void)
 		if (entry->d_name[0] == '.' || entry->d_type != DT_DIR)
 			continue;
 
-		ret = scan_one_fslmc_device(entry->d_name);
+		ret = fslmc_scan_one_device(entry->d_name);
 		if (ret != 0) {
 			/* Error in parsing directory - exit gracefully */
 			goto scan_fail_cleanup;
@@ -553,18 +555,170 @@ scan_fail:
 	return 0;
 }
 
+static const struct rte_dpaa2_object *
+fslmc_bus_find_control_handler(enum rte_dpaa2_dev_type dev_type)
+{
+	struct rte_dpaa2_object *object;
+
+	TAILQ_FOREACH(object, &fslmc_control_handlers, next) {
+		if (object->dev_type == dev_type)
+			return object;
+	}
+
+	return NULL;
+}
+
+static int
+fslmc_bus_process_ctrldev(struct rte_dpaa2_device *dev)
+{
+	struct vfio_device_info device_info = { .argsz = sizeof(device_info) };
+	const struct rte_dpaa2_object *object;
+	int dev_fd, ret, cleanup_ret;
+
+	ret = fslmc_vfio_setup_device(dev->device.name, &dev_fd, &device_info);
+	if (ret)
+		return ret;
+
+	object = fslmc_bus_find_control_handler(dev->dev_type);
+	if (object) {
+		ret = object->create(dev_fd, &device_info, dev);
+		if (ret)
+			goto error;
+	}
+
+	dev->control_initialized = true;
+	DPAA2_BUS_DEBUG("Device (%s) initialized", dev->device.name);
+	return 0;
+
+error:
+	DPAA2_BUS_ERR("Unable to create %s: %d", dev->device.name, ret);
+	cleanup_ret = fslmc_vfio_release_device(dev->device.name);
+	if (cleanup_ret)
+		DPAA2_BUS_WARN("Unable to release %s after create failure: %d",
+			dev->device.name, cleanup_ret);
+	return ret;
+}
+
+static int
+fslmc_bus_close_ctrldev(struct rte_dpaa2_device *dev)
+{
+	const struct rte_dpaa2_object *object;
+	int ret;
+
+	if (!dev->control_initialized)
+		return 0;
+
+	object = fslmc_bus_find_control_handler(dev->dev_type);
+	if (object && object->close)
+		object->close(dev->object_id);
+
+	dev->control_initialized = false;
+	ret = fslmc_vfio_release_device(dev->device.name);
+	if (ret)
+		return ret;
+	DPAA2_BUS_DEBUG("Device (%s) closed", dev->device.name);
+	return 0;
+}
+
+static int
+fslmc_bus_process_ctrldevs(void)
+{
+	struct rte_dpaa2_device *dev;
+	struct rte_device *rte_dev;
+	struct rte_device *tmp_dev;
+	int ret;
+
+	/* Process MPORTAL before devices that use its MC portal. */
+	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+		dev = RTE_BUS_DEVICE(rte_dev, *dev);
+		if (dev->dev_type != DPAA2_MPORTAL)
+			continue;
+		ret = fslmc_vfio_process_mcp(dev);
+		if (ret) {
+			DPAA2_BUS_ERR("Unable to map MC Portal");
+			return ret;
+		}
+		fslmc_remove_control_device(dev);
+		break;
+	}
+
+	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+		dev = RTE_BUS_DEVICE(rte_dev, *dev);
+		if (dev->dev_type == DPAA2_MPORTAL)
+			fslmc_remove_control_device(dev);
+	}
+
+	/* DPRC setup updates endpoints before the other devices are initialized. */
+	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+		dev = RTE_BUS_DEVICE(rte_dev, *dev);
+		if (dev->dev_type != DPAA2_DPRC)
+			continue;
+		ret = fslmc_bus_process_ctrldev(dev);
+		if (ret) {
+			DPAA2_BUS_ERR("Unable to process dprc");
+			return ret;
+		}
+		fslmc_remove_control_device(dev);
+	}
+
+	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
+		dev = RTE_BUS_DEVICE(rte_dev, *dev);
+		switch (dev->dev_type) {
+		case DPAA2_CON:
+		case DPAA2_CI:
+		case DPAA2_BPOOL:
+		case DPAA2_DPRTC:
+		case DPAA2_MUX:
+		case DPAA2_IO:
+			ret = fslmc_bus_process_ctrldev(dev);
+			if (ret) {
+				DPAA2_BUS_DEBUG("Dev (%s) init failed", dev->device.name);
+				return ret;
+			}
+			break;
+		default:
+			DPAA2_BUS_DEBUG("Found unknown device (%s)", dev->device.name);
+			fslmc_remove_control_device(dev);
+			break;
+		}
+	}
+
+	return 0;
+}
+
+static int
+fslmc_bus_close_group(void)
+{
+	struct rte_dpaa2_device *dev;
+	struct rte_device *rte_dev;
+	int ret, first_error = 0;
+
+	TAILQ_FOREACH(rte_dev, &fslmc_control_devices, next) {
+		dev = RTE_BUS_DEVICE(rte_dev, *dev);
+		ret = fslmc_bus_close_ctrldev(dev);
+		if (ret && !first_error)
+			first_error = ret;
+	}
+
+	ret = fslmc_vfio_clear_group();
+	if (ret && !first_error)
+		first_error = ret;
+
+	return first_error;
+}
+
 /* Bus initialization needs the DPDK heap and DMA mapping of the memory
  * segments, which EAL only sets up after the bus scan, so it is done here.
  */
 static int
-rte_fslmc_probe(struct rte_bus *bus)
+fslmc_bus_probe(struct rte_bus *bus)
 {
 	static const struct rte_mbuf_dynfield dpaa2_seqn_dynfield_desc = {
 		.name = DPAA2_SEQN_DYNFIELD_NAME,
 		.size = sizeof(dpaa2_seqn_t),
 		.align = alignof(dpaa2_seqn_t),
 	};
-	int ret;
+	int ret, cleanup_ret;
 
 	if (TAILQ_EMPTY(&rte_fslmc_bus.device_list) && TAILQ_EMPTY(&fslmc_control_devices))
 		return 0;
@@ -600,7 +754,7 @@ rte_fslmc_probe(struct rte_bus *bus)
 		goto vfio_dma_unmap;
 	}
 
-	ret = fslmc_vfio_process_group();
+	ret = fslmc_bus_process_ctrldevs();
 	if (ret) {
 		DPAA2_BUS_ERR("Unable to setup devices %d", ret);
 		goto vfio_dma_unmap;
@@ -611,7 +765,9 @@ rte_fslmc_probe(struct rte_bus *bus)
 vfio_dma_unmap:
 	fslmc_vfio_dmaunmap();
 vfio_close_group:
-	fslmc_vfio_close_group();
+	cleanup_ret = fslmc_bus_close_group();
+	if (cleanup_ret)
+		DPAA2_BUS_WARN("Failed(%d) to cleanup group", cleanup_ret);
 	return ret;
 }
 
@@ -628,7 +784,7 @@ fslmc_bus_match(const struct rte_driver *drv, const struct rte_device *dev)
 }
 
 static int
-fslmc_cleanup(struct rte_bus *bus)
+fslmc_bus_cleanup(struct rte_bus *bus)
 {
 	int ret;
 
@@ -636,7 +792,7 @@ fslmc_cleanup(struct rte_bus *bus)
 	if (ret)
 		DPAA2_BUS_INFO("Unable to cleanup devices %d", ret);
 
-	ret = fslmc_vfio_close_group();
+	ret = fslmc_bus_close_group();
 	if (ret)
 		DPAA2_BUS_INFO("Unable to close devices %d", ret);
 
@@ -648,6 +804,18 @@ fslmc_cleanup(struct rte_bus *bus)
 	}
 
 	return 0;
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_fslmc_object_register)
+void
+rte_fslmc_object_register(struct rte_dpaa2_object *object)
+{
+	RTE_VERIFY(object);
+	RTE_VERIFY((unsigned int)object->dev_type < DPAA2_DEVTYPE_MAX);
+	RTE_VERIFY(object->create);
+	RTE_VERIFY(!fslmc_bus_find_control_handler(object->dev_type));
+
+	TAILQ_INSERT_TAIL(&fslmc_control_handlers, object, next);
 }
 
 /*register a fslmc bus based dpaa2 driver */
@@ -694,7 +862,7 @@ fslmc_all_device_support_iova(void)
  * Get iommu class of DPAA2 devices on the bus.
  */
 static enum rte_iova_mode
-rte_dpaa2_get_iommu_class(void)
+fslmc_bus_get_iommu_class(void)
 {
 	if (rte_eal_iova_mode() == RTE_IOVA_PA)
 		return RTE_IOVA_PA;
@@ -703,8 +871,8 @@ rte_dpaa2_get_iommu_class(void)
 		return RTE_IOVA_DC;
 
 	/* check if all devices on the bus support Virtual addressing or not */
-	if (fslmc_all_device_support_iova() != 0 &&
-			dev_vfio_get_iova_mode() == DEV_VFIO_IOVA_MODE_VA)
+	if (fslmc_all_device_support_iova() &&
+		dev_vfio_get_iova_mode() == DEV_VFIO_IOVA_MODE_VA)
 		return RTE_IOVA_VA;
 
 	return RTE_IOVA_PA;
@@ -718,9 +886,8 @@ fslmc_bus_probe_device(struct rte_driver *driver, struct rte_device *rte_dev)
 	int ret = 0;
 
 	/* Allocate interrupt instance */
-	dev->intr_handle =
-		rte_intr_instance_alloc(RTE_INTR_INSTANCE_F_PRIVATE);
-	if (dev->intr_handle == NULL) {
+	dev->intr_handle = rte_intr_instance_alloc(RTE_INTR_INSTANCE_F_PRIVATE);
+	if (!dev->intr_handle) {
 		DPAA2_BUS_ERR("Failed to allocate intr handle");
 		return -ENOMEM;
 	}
@@ -750,10 +917,11 @@ fslmc_bus_unplug_device(struct rte_device *rte_dev)
 {
 	struct rte_dpaa2_device *dev = RTE_BUS_DEVICE(rte_dev, *dev);
 	const struct rte_dpaa2_driver *drv = RTE_BUS_DRIVER(rte_dev->driver, *drv);
+	int ret;
 
-	if (drv->remove != NULL) {
-		int ret = drv->remove(dev);
-		if (ret != 0)
+	if (drv->remove) {
+		ret = drv->remove(dev);
+		if (ret)
 			return ret;
 	}
 
@@ -766,14 +934,14 @@ fslmc_bus_unplug_device(struct rte_device *rte_dev)
 }
 
 struct rte_bus rte_fslmc_bus = {
-	.scan = rte_fslmc_scan,
-	.probe = rte_fslmc_probe,
-	.free_device = fslmc_free_device,
-	.cleanup = fslmc_cleanup,
+	.scan = fslmc_bus_scan,
+	.probe = fslmc_bus_probe,
+	.free_device = fslmc_bus_free_device,
+	.cleanup = fslmc_bus_cleanup,
 	.parse = rte_fslmc_parse,
 	.dev_compare = fslmc_dev_compare,
 	.find_device = rte_bus_generic_find_device,
-	.get_iommu_class = rte_dpaa2_get_iommu_class,
+	.get_iommu_class = fslmc_bus_get_iommu_class,
 	.match = fslmc_bus_match,
 	.probe_device = fslmc_bus_probe_device,
 	.unplug_device = fslmc_bus_unplug_device,

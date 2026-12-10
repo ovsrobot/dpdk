@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
- *   Copyright 2016,2021-2023 NXP
+ *   Copyright 2016,2021-2026 NXP
  *
  */
 
@@ -100,16 +100,21 @@ struct rte_dpaa2_device {
 	char ep_name[RTE_DEV_NAME_MAX_LEN];
 	struct rte_intr_handle *intr_handle; /**< Interrupt handle */
 	char name[RTE_DEV_NAME_MAX_LEN];
+	bool control_initialized; /**< Control-device setup completed. */
 };
 
+/**
+ * Initialize an object using a borrowed VFIO descriptor.
+ * On failure, release partial object state; the bus releases the descriptor.
+ */
 typedef int (*rte_dpaa2_obj_create_t)(int vdev_fd,
-				      struct vfio_device_info *obj_info,
-				      struct rte_dpaa2_device *dev);
+		struct vfio_device_info *obj_info, struct rte_dpaa2_device *dev);
 
+/** Release object state without closing the bus-owned VFIO descriptor. */
 typedef void (*rte_dpaa2_obj_close_t)(int object_id);
 
 typedef int (*rte_dpaa2_probe_t)(struct rte_dpaa2_driver *dpaa2_drv,
-				 struct rte_dpaa2_device *dpaa2_dev);
+		struct rte_dpaa2_device *dpaa2_dev);
 typedef int (*rte_dpaa2_remove_t)(struct rte_dpaa2_device *dpaa2_dev);
 
 TAILQ_HEAD(rte_dpaa2_object_list, rte_dpaa2_object);
@@ -198,6 +203,9 @@ RTE_PMD_EXPORT_NAME(nm)
 
 /**
  * Register a DPAA2 MC Object driver.
+ *
+ * Each device type accepts one handler with a create callback.
+ * Invalid or duplicate registrations are rejected by verification.
  *
  * @param mc_object
  *   A pointer to a rte_dpaa_object structure describing the mc object

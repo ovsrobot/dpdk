@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  *   Copyright (c) 2015-2016 Freescale Semiconductor, Inc. All rights reserved.
- *   Copyright 2016-2024 NXP
+ *   Copyright 2016-2024,2026 NXP
  *
  */
 
@@ -45,6 +45,29 @@
 #include "portal/dpaa2_hw_dpio.h"
 
 #define FSLMC_VFIO_MP "fslmc_vfio_mp_sync"
+
+struct fslmc_vfio_device {
+	LIST_ENTRY(fslmc_vfio_device) next;
+	int fd; /* fslmc root container device ?? */
+	int index; /*index of child object */
+	char dev_name[64];
+	struct fslmc_vfio_device *child; /* Child object */
+};
+
+struct fslmc_vfio_group {
+	LIST_ENTRY(fslmc_vfio_group) next;
+	int fd; /* /dev/vfio/"groupid" */
+	int groupid;
+	int connected;
+	char group_name[64]; /* dprc.x*/
+	int iommu_type;
+	LIST_HEAD(, fslmc_vfio_device) vfio_devices;
+};
+
+struct fslmc_vfio_container {
+	int fd; /* /dev/vfio/vfio */
+	LIST_HEAD(, fslmc_vfio_group) groups;
+};
 
 /* Container is composed by multiple groups, however,
  * now each process only supports single group with in container.
@@ -109,9 +132,6 @@ dpaa2_get_mcp_ptr(int portal_idx)
 		return NULL;
 }
 
-static struct rte_dpaa2_object_list dpaa2_obj_list =
-	TAILQ_HEAD_INITIALIZER(dpaa2_obj_list);
-
 static uint64_t
 fslmc_io_virt2phy(const void *virtaddr)
 {
@@ -170,16 +190,6 @@ fslmc_io_virt2phy(const void *virtaddr)
 	return RTE_BAD_IOVA;
 }
 
-/*register a fslmc bus based dpaa2 driver */
-RTE_EXPORT_INTERNAL_SYMBOL(rte_fslmc_object_register)
-void
-rte_fslmc_object_register(struct rte_dpaa2_object *object)
-{
-	RTE_VERIFY(object);
-
-	TAILQ_INSERT_TAIL(&dpaa2_obj_list, object, next);
-}
-
 static const char *
 fslmc_vfio_get_group_name(void)
 {
@@ -214,7 +224,7 @@ fslmc_vfio_add_group(int vfio_group_fd,
 }
 
 static int
-fslmc_vfio_clear_group(int vfio_group_fd)
+fslmc_vfio_clear_group_fd(int vfio_group_fd)
 {
 	struct fslmc_vfio_group *group;
 	int clear = 0;
@@ -305,6 +315,39 @@ fslmc_vfio_group_fd_by_name(const char *group_name)
 }
 
 static int
+fslmc_vfio_group_fd(void)
+{
+	const char *group_name = fslmc_vfio_get_group_name();
+	int vfio_group_fd;
+
+	vfio_group_fd = fslmc_vfio_group_fd_by_name(group_name);
+	if (vfio_group_fd <= 0) {
+		DPAA2_BUS_INFO("%s: Get fd by name(%s) failed(%d)",
+			__func__, group_name, vfio_group_fd);
+		if (vfio_group_fd < 0)
+			return vfio_group_fd;
+		return -EIO;
+	}
+
+	return vfio_group_fd;
+}
+
+int
+fslmc_vfio_clear_group(void)
+{
+	int vfio_group_fd, ret;
+
+	vfio_group_fd = fslmc_vfio_group_fd();
+	if (vfio_group_fd < 0)
+		return vfio_group_fd;
+
+	ret = fslmc_vfio_clear_group_fd(vfio_group_fd);
+	if (ret)
+		DPAA2_BUS_ERR("Failed to clear VFIO group: %d", ret);
+	return ret;
+}
+
+static int
 fslmc_vfio_group_fd_by_id(int group_id)
 {
 	struct fslmc_vfio_group *group;
@@ -373,7 +416,7 @@ fslmc_vfio_container_fd(void)
 }
 
 static int
-fslmc_get_group_id(const char *group_name,
+fslmc_vfio_get_group_id(const char *group_name,
 	int *groupid)
 {
 	int ret;
@@ -410,7 +453,7 @@ fslmc_vfio_open_group_fd(const char *group_name)
 	if (vfio_group_fd > 0)
 		return vfio_group_fd;
 
-	ret = fslmc_get_group_id(group_name, &iommu_group_num);
+	ret = fslmc_vfio_get_group_id(group_name, &iommu_group_num);
 	if (ret)
 		return ret;
 	/* if primary, try to open the group */
@@ -585,7 +628,7 @@ err_exit:
 }
 
 int
-fslmc_get_container_group(const char *group_name,
+fslmc_vfio_get_container_group(const char *group_name,
 	int *groupid)
 {
 	int ret;
@@ -595,7 +638,7 @@ fslmc_get_container_group(const char *group_name,
 
 		return -EINVAL;
 	}
-	ret = fslmc_get_group_id(group_name, groupid);
+	ret = fslmc_vfio_get_group_id(group_name, groupid);
 	if (ret)
 		return ret;
 
@@ -1255,7 +1298,7 @@ fslmc_vfio_dmaunmap(void)
 	return ret;
 }
 
-static int
+int
 fslmc_vfio_setup_device(const char *dev_addr,
 	int *vfio_dev_fd, struct vfio_device_info *device_info)
 {
@@ -1265,14 +1308,9 @@ fslmc_vfio_setup_device(const char *dev_addr,
 	int vfio_group_fd, ret;
 	const char *group_name = fslmc_vfio_get_group_name();
 
-	vfio_group_fd = fslmc_vfio_group_fd_by_name(group_name);
-	if (vfio_group_fd <= 0) {
-		DPAA2_BUS_ERR("%s: Get fd by name(%s) failed(%d)",
-			__func__, group_name, vfio_group_fd);
-		if (vfio_group_fd < 0)
-			return vfio_group_fd;
-		return -EIO;
-	}
+	vfio_group_fd = fslmc_vfio_group_fd();
+	if (vfio_group_fd < 0)
+		return vfio_group_fd;
 
 	if (!fslmc_vfio_container_connected(vfio_group_fd)) {
 		DPAA2_BUS_ERR("Container is not connected");
@@ -1311,6 +1349,23 @@ fslmc_vfio_setup_device(const char *dev_addr,
 	}
 
 	return 0;
+}
+
+int
+fslmc_vfio_release_device(const char *dev_addr)
+{
+	int vfio_group_fd, ret;
+
+	vfio_group_fd = fslmc_vfio_group_fd();
+	if (vfio_group_fd < 0) {
+		DPAA2_BUS_ERR("Failed(%d) to get vfio group fd", vfio_group_fd);
+		return vfio_group_fd;
+	}
+
+	ret = fslmc_vfio_group_remove_dev(vfio_group_fd, dev_addr);
+	if (ret)
+		DPAA2_BUS_ERR("Failed to remove %s from vfio: %d", dev_addr, ret);
+	return ret;
 }
 
 static intptr_t vfio_map_mcp_obj(const char *mcp_obj)
@@ -1455,78 +1510,6 @@ rte_dpaa2_vfio_setup_intr(struct rte_intr_handle *intr_handle,
 	return -EIO;
 }
 
-static void
-fslmc_close_iodevices(struct rte_dpaa2_device *dev,
-	int vfio_fd)
-{
-	struct rte_dpaa2_object *object = NULL;
-	int ret;
-
-	switch (dev->dev_type) {
-	case DPAA2_IO:
-	case DPAA2_CON:
-	case DPAA2_CI:
-	case DPAA2_BPOOL:
-	case DPAA2_MUX:
-		TAILQ_FOREACH(object, &dpaa2_obj_list, next) {
-			if (dev->dev_type == object->dev_type)
-				object->close(dev->object_id);
-			else
-				continue;
-		}
-		break;
-	default:
-		break;
-	}
-
-	ret = fslmc_vfio_group_remove_dev(vfio_fd, dev->device.name);
-	if (ret) {
-		DPAA2_BUS_ERR("Failed to remove %s from vfio",
-			dev->device.name);
-	}
-	DPAA2_BUS_LOG(DEBUG, "Device (%s) Closed",
-		      dev->device.name);
-}
-
-/*
- * fslmc_process_iodevices for processing only IO devices.
- */
-static int
-fslmc_process_iodevices(struct rte_dpaa2_device *dev)
-{
-	int dev_fd, ret;
-	struct vfio_device_info device_info = { .argsz = sizeof(device_info) };
-	struct rte_dpaa2_object *object = NULL;
-
-	ret = fslmc_vfio_setup_device(dev->device.name, &dev_fd,
-			&device_info);
-	if (ret)
-		return ret;
-
-	switch (dev->dev_type) {
-	case DPAA2_CON:
-	case DPAA2_IO:
-	case DPAA2_CI:
-	case DPAA2_BPOOL:
-	case DPAA2_DPRTC:
-	case DPAA2_MUX:
-	case DPAA2_DPRC:
-		TAILQ_FOREACH(object, &dpaa2_obj_list, next) {
-			if (dev->dev_type == object->dev_type)
-				object->create(dev_fd, &device_info, dev);
-			else
-				continue;
-		}
-		break;
-	default:
-		break;
-	}
-
-	DPAA2_BUS_LOG(DEBUG, "Device (%s) abstracted from VFIO",
-		      dev->device.name);
-	return 0;
-}
-
 int
 fslmc_vfio_dev_setup(struct rte_dpaa2_device *dev)
 {
@@ -1561,15 +1544,11 @@ fslmc_vfio_dev_close(struct rte_dpaa2_device *dev)
 {
 	int vfio_group_fd;
 	int ret;
-	const char *group_name = fslmc_vfio_get_group_name();
 
-	vfio_group_fd = fslmc_vfio_group_fd_by_name(group_name);
-	if (vfio_group_fd <= 0) {
-		DPAA2_BUS_ERR("Get fd by name(%s) failed(%d)",
-			      group_name, vfio_group_fd);
-		if (vfio_group_fd < 0)
-			return vfio_group_fd;
-		return -EIO;
+	vfio_group_fd = fslmc_vfio_group_fd();
+	if (vfio_group_fd < 0) {
+		DPAA2_BUS_ERR("Failed(%d) to get vfio group fd", vfio_group_fd);
+		return vfio_group_fd;
 	}
 
 	rte_intr_fd_close(dev->intr_handle);
@@ -1585,8 +1564,8 @@ fslmc_vfio_dev_close(struct rte_dpaa2_device *dev)
 	return ret;
 }
 
-static int
-fslmc_process_mcp(struct rte_dpaa2_device *dev)
+int
+fslmc_vfio_process_mcp(struct rte_dpaa2_device *dev)
 {
 	int ret;
 	intptr_t v_addr;
@@ -1648,106 +1627,6 @@ cleanup:
 }
 
 int
-fslmc_vfio_close_group(void)
-{
-	struct rte_dpaa2_device *dev;
-	struct rte_device *rte_dev;
-	int vfio_group_fd;
-	const char *group_name = fslmc_vfio_get_group_name();
-
-	vfio_group_fd = fslmc_vfio_group_fd_by_name(group_name);
-	if (vfio_group_fd <= 0) {
-		DPAA2_BUS_INFO("%s: Get fd by name(%s) failed(%d)",
-			__func__, group_name, vfio_group_fd);
-		if (vfio_group_fd < 0)
-			return vfio_group_fd;
-		return -EIO;
-	}
-
-	TAILQ_FOREACH(rte_dev, &fslmc_control_devices, next) {
-		dev = RTE_BUS_DEVICE(rte_dev, *dev);
-		fslmc_close_iodevices(dev, vfio_group_fd);
-	}
-
-	fslmc_vfio_clear_group(vfio_group_fd);
-
-	return 0;
-}
-
-int
-fslmc_vfio_process_group(void)
-{
-	struct rte_dpaa2_device *dev;
-	struct rte_device *rte_dev;
-	struct rte_device *tmp_dev;
-	int ret;
-
-	/* Process MPORTAL - should be initialized first */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
-		dev = RTE_BUS_DEVICE(rte_dev, *dev);
-		if (dev->dev_type != DPAA2_MPORTAL)
-			continue;
-		ret = fslmc_process_mcp(dev);
-		if (ret) {
-			DPAA2_BUS_ERR("Unable to map MC Portal");
-			return ret;
-		}
-		fslmc_remove_control_device(dev);
-		break;
-	}
-
-	/* Remove any remaining MPORTAL devices */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
-		dev = RTE_BUS_DEVICE(rte_dev, *dev);
-		if (dev->dev_type == DPAA2_MPORTAL)
-			fslmc_remove_control_device(dev);
-	}
-
-	/* Process DPRC device next as it updates endpoint of
-	 * other devices.
-	 */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
-		dev = RTE_BUS_DEVICE(rte_dev, *dev);
-		if (dev->dev_type != DPAA2_DPRC)
-			continue;
-		ret = fslmc_process_iodevices(dev);
-		if (ret) {
-			DPAA2_BUS_ERR("Unable to process dprc");
-			return ret;
-		}
-		fslmc_remove_control_device(dev);
-	}
-
-	/* Process remaining control devices */
-	RTE_TAILQ_FOREACH_SAFE(rte_dev, &fslmc_control_devices, next, tmp_dev) {
-		dev = RTE_BUS_DEVICE(rte_dev, *dev);
-		switch (dev->dev_type) {
-		case DPAA2_CON:
-		case DPAA2_CI:
-		case DPAA2_BPOOL:
-		case DPAA2_DPRTC:
-		case DPAA2_MUX:
-		case DPAA2_IO:
-			ret = fslmc_process_iodevices(dev);
-			if (ret) {
-				DPAA2_BUS_DEBUG("Dev (%s) init failed",
-						dev->device.name);
-				return ret;
-			}
-			break;
-		default:
-			/* Unknown - ignore */
-			DPAA2_BUS_DEBUG("Found unknown device (%s)",
-					dev->device.name);
-			fslmc_remove_control_device(dev);
-			break;
-		}
-	}
-
-	return 0;
-}
-
-int
 fslmc_vfio_setup_group(void)
 {
 	int vfio_group_fd, vfio_container_fd, ret;
@@ -1784,13 +1663,13 @@ fslmc_vfio_setup_group(void)
 	if (ret) {
 		DPAA2_BUS_ERR("VFIO(%s:fd=%d) error getting group status(%d)",
 			group_name, vfio_group_fd, ret);
-		fslmc_vfio_clear_group(vfio_group_fd);
+		fslmc_vfio_clear_group_fd(vfio_group_fd);
 		return ret;
 	}
 
 	if (!(status.flags & VFIO_GROUP_FLAGS_VIABLE)) {
 		DPAA2_BUS_ERR("VFIO group not viable");
-		fslmc_vfio_clear_group(vfio_group_fd);
+		fslmc_vfio_clear_group_fd(vfio_group_fd);
 		return -EPERM;
 	}
 
@@ -1809,7 +1688,7 @@ fslmc_vfio_setup_group(void)
 	}
 	if (ret) {
 		DPAA2_BUS_ERR("vfio group connect failed(%d)", ret);
-		fslmc_vfio_clear_group(vfio_group_fd);
+		fslmc_vfio_clear_group_fd(vfio_group_fd);
 		return ret;
 	}
 
@@ -1817,14 +1696,14 @@ fslmc_vfio_setup_group(void)
 	ret = ioctl(vfio_group_fd, VFIO_GROUP_GET_DEVICE_FD, group_name);
 	if (ret < 0) {
 		DPAA2_BUS_ERR("Error getting device %s fd", group_name);
-		fslmc_vfio_clear_group(vfio_group_fd);
+		fslmc_vfio_clear_group_fd(vfio_group_fd);
 		return ret;
 	}
 
 	ret = fslmc_vfio_mp_sync_setup();
 	if (ret) {
 		DPAA2_BUS_ERR("VFIO MP sync setup failed!");
-		fslmc_vfio_clear_group(vfio_group_fd);
+		fslmc_vfio_clear_group_fd(vfio_group_fd);
 		return ret;
 	}
 
