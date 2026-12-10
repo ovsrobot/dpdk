@@ -4809,7 +4809,11 @@ eth_igb_set_mc_addr_list(struct rte_eth_dev *dev,
 		return -E_RTE_SECONDARY;
 
 	hw = E1000_DEV_PRIVATE_TO_HW(dev->data->dev_private);
-	e1000_update_mc_addr_list(hw, (u8 *)mc_addr_set, nb_mc_addr);
+	/* with VFs the MTA also holds their hashes, which the base code would drop */
+	if (RTE_ETH_DEV_SRIOV(dev).active)
+		igb_pf_set_mc_addr_list(dev, mc_addr_set, nb_mc_addr);
+	else
+		e1000_update_mc_addr_list(hw, (u8 *)mc_addr_set, nb_mc_addr);
 	return 0;
 }
 
