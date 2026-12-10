@@ -251,6 +251,7 @@ struct dpaa2_dpbp_dev {
 
 struct queue_storage_info_t {
 	struct qbman_result *dq_storage[NUM_DQS_PER_QUEUE];
+	uint64_t iova_dq_storage[NUM_DQS_PER_QUEUE];
 	struct qbman_result *active_dqs;
 	uint8_t active_dpio_id;
 	uint8_t toggle;
@@ -287,10 +288,21 @@ dpaa2_event_header_set_from_ctx(const struct dpaa2_event_ctx *ctx, struct rte_ev
 }
 
 static __rte_always_inline uint8_t
-dpaa2_event_priority(uint8_t priority, uint8_t num_priorities)
+dpaa2_event_priority(uint8_t priority, uint8_t num_priorities,
+	bool dpcon_to_ev)
 {
-	return (uint32_t)priority * num_priorities /
-		(RTE_EVENT_DEV_PRIORITY_LOWEST + 1U);
+	const uint32_t event_priorities = RTE_EVENT_DEV_PRIORITY_LOWEST + 1U;
+	uint32_t scaled_priority, result;
+
+	if (!dpcon_to_ev)
+		return (uint32_t)priority * num_priorities / event_priorities;
+
+	scaled_priority = (uint32_t)priority * event_priorities;
+	result = scaled_priority / num_priorities;
+	if (scaled_priority % num_priorities)
+		result++;
+
+	return result;
 }
 
 struct __rte_cache_aligned dpaa2_queue {
@@ -426,6 +438,10 @@ __rte_internal
 struct dpaa2_dpcon_dev *rte_dpaa2_alloc_dpcon_dev(void);
 __rte_internal
 void rte_dpaa2_free_dpcon_dev(struct dpaa2_dpcon_dev *dpcon);
+__rte_internal
+int32_t rte_dpaa2_dpcon_start(struct dpaa2_dpcon_dev *dpcon_dev);
+__rte_internal
+int32_t rte_dpaa2_dpcon_stop(struct dpaa2_dpcon_dev *dpcon_dev);
 
 /* Refer to Table 7-3 in SEC BG */
 #define QBMAN_FLE_WORD4_FMT_SBF 0x0    /* Single buffer frame */

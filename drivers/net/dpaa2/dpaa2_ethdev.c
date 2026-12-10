@@ -3039,15 +3039,14 @@ dpaa2_dev_rss_reta_query(struct rte_eth_dev *dev,
 	return 0;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_eventq_attach)
-int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
-		int eth_rx_queue_id,
-		struct dpaa2_dpcon_dev *dpcon,
-		const struct rte_event_eth_rx_adapter_queue_conf *queue_conf,
-		const void *event_owner)
+static int
+dpaa2_eth_eventq_attach_common(const struct rte_eth_dev *dev,
+	int rxq_id, struct dpaa2_dpcon_dev *dpcon,
+	const struct rte_event_eth_rx_adapter_queue_conf *queue_conf,
+	const void *event_owner, bool standalone)
 {
 	struct dpaa2_dev_priv *eth_priv = dev->data->dev_private;
-	struct fsl_mc_io *dpni = (struct fsl_mc_io *)dev->process_private;
+	struct fsl_mc_io *dpni = dev->process_private;
 	struct dpaa2_queue *dpaa2_ethq;
 	struct dpaa2_event_ctx saved_ctx, *ctx;
 	dpaa2_eventq_cb *cb;
@@ -3058,34 +3057,32 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 	bool hold_active;
 	int ret, opr_ret;
 
-	if (!event_owner || !eth_priv || eth_rx_queue_id < 0 ||
-		eth_rx_queue_id >= eth_priv->nb_rx_queues ||
-		!eth_priv->rx_vq[eth_rx_queue_id] || !dev->data->rx_queues ||
-		!dev->data->rx_queues[eth_rx_queue_id]) {
-		DPAA2_PMD_ERR("Invalid Rx event queue %d or owner", eth_rx_queue_id);
+	if ((!event_owner && !standalone) || !eth_priv || rxq_id < 0 ||
+		rxq_id >= eth_priv->nb_rx_queues ||
+		!eth_priv->rx_vq[rxq_id] || !dev->data->rx_queues ||
+		!dev->data->rx_queues[rxq_id]) {
+		DPAA2_PMD_ERR("Invalid Rx event queue %d or owner", rxq_id);
 		return -EINVAL;
 	}
-	dpaa2_ethq = eth_priv->rx_vq[eth_rx_queue_id];
+	dpaa2_ethq = eth_priv->rx_vq[rxq_id];
 	ctx = &dpaa2_ethq->event_ctx;
 	flow_id = dpaa2_ethq->flow_id;
 	if (ctx->attached || dpaa2_ethq->napi_dpcon ||
-		eth_priv->rx_release_pending[eth_rx_queue_id]) {
-		DPAA2_PMD_ERR("Rx queue %d already has a destination or pending release",
-			eth_rx_queue_id);
+		eth_priv->rx_release_pending[rxq_id]) {
+		DPAA2_PMD_ERR("Rx queue %d already has a destination or pending release", rxq_id);
 		return -EBUSY;
 	}
 	if (!dpni || !dpcon || !queue_conf) {
 		DPAA2_PMD_ERR("Rx event attach has no local MC portal or destination");
 		return -ESTALE;
 	}
-	if (!eth_priv->rx_queue_cfg_valid[eth_rx_queue_id]) {
-		DPAA2_PMD_ERR("%s: rxq %d has no cached configuration",
-			dev->data->name, eth_rx_queue_id);
+	if (!eth_priv->rx_queue_cfg_valid[rxq_id]) {
+		DPAA2_PMD_ERR("%s: rxq %d not configured", dev->data->name, rxq_id);
 		return -EINVAL;
 	}
-	cfg = eth_priv->rx_queue_cfg[eth_rx_queue_id];
+	cfg = eth_priv->rx_queue_cfg[rxq_id];
 	if (cfg.destination.type != DPNI_DEST_NONE) {
-		DPAA2_PMD_ERR("Rx queue %d already has a destination", eth_rx_queue_id);
+		DPAA2_PMD_ERR("Rx queue %d already has a destination", rxq_id);
 		return -EBUSY;
 	}
 	if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_PARALLEL)
@@ -3097,7 +3094,7 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 	else
 		return -EINVAL;
 
-	priority = dpaa2_event_priority(queue_conf->ev.priority, dpcon->num_priorities);
+	priority = dpaa2_event_priority(queue_conf->ev.priority, dpcon->num_priorities, false);
 
 	options = DPNI_QUEUE_OPT_DEST;
 	cfg.destination.type = DPNI_DEST_DPCON;
@@ -3156,7 +3153,7 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		return ret;
 	}
 
-	eth_priv->rx_queue_cfg[eth_rx_queue_id] = cfg;
+	eth_priv->rx_queue_cfg[rxq_id] = cfg;
 	ctx->event_owner = event_owner;
 	ctx->attached = true;
 	eth_priv->evq_attach_num++;
@@ -3164,13 +3161,33 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 	return 0;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_eventq_detach)
-int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
-		int eth_rx_queue_id, const void *event_owner,
-		struct dpaa2_event_ctx **event_ctx)
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_eventq_attach)
+int
+dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev, int rxq_id,
+	struct dpaa2_dpcon_dev *dpcon,
+	const struct rte_event_eth_rx_adapter_queue_conf *queue_conf,
+	const void *event_owner)
+{
+	return dpaa2_eth_eventq_attach_common(dev, rxq_id, dpcon, queue_conf,
+		event_owner, false);
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_scheduler_attach)
+int
+dpaa2_eth_scheduler_attach(const struct rte_eth_dev *dev, int rx_queue_id,
+	struct dpaa2_dpcon_dev *dpcon,
+	const struct rte_event_eth_rx_adapter_queue_conf *queue_conf)
+{
+	return dpaa2_eth_eventq_attach_common(dev, rx_queue_id, dpcon, queue_conf, NULL, true);
+}
+
+static int
+dpaa2_eth_eventq_detach_common(const struct rte_eth_dev *dev,
+	int rxq_id, const void *event_owner,
+	struct dpaa2_event_ctx **event_ctx, bool standalone)
 {
 	struct dpaa2_dev_priv *eth_priv = dev->data->dev_private;
-	struct fsl_mc_io *dpni = (struct fsl_mc_io *)dev->process_private;
+	struct fsl_mc_io *dpni = dev->process_private;
 	struct dpaa2_queue *dpaa2_ethq;
 	struct dpaa2_event_ctx *ctx;
 	uint8_t flow_id;
@@ -3181,30 +3198,30 @@ int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
 
 	if (event_ctx)
 		*event_ctx = NULL;
-	if (!event_owner || !eth_priv || eth_rx_queue_id < 0 ||
-		eth_rx_queue_id >= eth_priv->nb_rx_queues ||
-		!eth_priv->rx_vq[eth_rx_queue_id]) {
-		DPAA2_PMD_ERR("Invalid Rx event queue %d or owner", eth_rx_queue_id);
+	if ((!event_owner && !standalone) || !eth_priv || rxq_id < 0 ||
+		rxq_id >= eth_priv->nb_rx_queues ||
+		!eth_priv->rx_vq[rxq_id]) {
+		DPAA2_PMD_ERR("Invalid Rx event queue %d or owner", rxq_id);
 		return -EINVAL;
 	}
-	dpaa2_ethq = eth_priv->rx_vq[eth_rx_queue_id];
+	dpaa2_ethq = eth_priv->rx_vq[rxq_id];
 	ctx = &dpaa2_ethq->event_ctx;
 	if (!ctx->attached || ctx->event_owner != event_owner)
 		return 0;
 	if (dev->data->dev_started) {
-		DPAA2_PMD_ERR("Stop Ethernet port before detaching Rx queue %d", eth_rx_queue_id);
+		DPAA2_PMD_ERR("Stop Ethernet port before detaching Rx queue %d", rxq_id);
 		return -EBUSY;
 	}
 	if (!dpni || !eth_priv->evq_attach_num) {
 		DPAA2_PMD_ERR("Rx event detach has stale MC state or binding accounting");
 		return -ESTALE;
 	}
-	if (!eth_priv->rx_queue_cfg_valid[eth_rx_queue_id]) {
+	if (!eth_priv->rx_queue_cfg_valid[rxq_id]) {
 		DPAA2_PMD_ERR("Attached Rx queue has no cached configuration");
 		return -EINVAL;
 	}
 	flow_id = dpaa2_ethq->flow_id;
-	cfg = eth_priv->rx_queue_cfg[eth_rx_queue_id];
+	cfg = eth_priv->rx_queue_cfg[rxq_id];
 	if (ctx->ev.sched_type == RTE_SCHED_TYPE_ORDERED) {
 		memset(&ocfg, 0, sizeof(ocfg));
 		ret = dpni_set_opr(dpni, CMD_PRI_LOW, eth_priv->token,
@@ -3227,10 +3244,15 @@ int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
 	ret = dpni_set_queue(dpni, CMD_PRI_LOW, eth_priv->token, DPNI_QUEUE_RX,
 			dpaa2_ethq->tc_index, flow_id, options, &cfg);
 	if (ret) {
+		if (standalone) {
+			DPAA2_PMD_ERR("Failed(%d) to reset scheduler rxq.%d; retaining binding",
+				ret, rxq_id);
+			return ret;
+		}
 		DPAA2_PMD_WARN("Failed(%d) to reset rxq.%d; software detach only",
-			ret, eth_rx_queue_id);
+			ret, rxq_id);
 	} else {
-		eth_priv->rx_queue_cfg[eth_rx_queue_id] = cfg;
+		eth_priv->rx_queue_cfg[rxq_id] = cfg;
 		ctx->cb = NULL;
 	}
 	ctx->attached = false;
@@ -3240,6 +3262,43 @@ int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
 		*event_ctx = ctx;
 
 	return 0;
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_eventq_detach)
+int
+dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev, int rxq_id,
+	const void *event_owner, struct dpaa2_event_ctx **event_ctx)
+{
+	return dpaa2_eth_eventq_detach_common(dev, rxq_id, event_owner, event_ctx, false);
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_scheduler_detach)
+int
+dpaa2_eth_scheduler_detach(struct dpaa2_queue *rxq)
+{
+	struct rte_eth_dev *dev;
+	struct dpaa2_dev_priv *priv;
+	uint16_t qid;
+
+	if (!rxq || !rxq->eth_data || rxq->event_ctx.event_owner) {
+		DPAA2_PMD_ERR("Invalid standalone Rx queue or eventdev-owned binding");
+		return -EINVAL;
+	}
+	dev = rte_eth_dev_allocated(rxq->eth_data->name);
+	if (!dev || dev->data != rxq->eth_data || !dev->data->dev_private) {
+		DPAA2_PMD_ERR("Standalone Rx queue has no matching local Ethernet device");
+		return -ESTALE;
+	}
+	priv = dev->data->dev_private;
+	if (priv->nb_rx_queues > MAX_RX_QUEUES) {
+		DPAA2_PMD_ERR("Standalone Rx queue has stale queue accounting");
+		return -ESTALE;
+	}
+	for (qid = 0; qid < priv->nb_rx_queues; qid++)
+		if (priv->rx_vq[qid] == rxq)
+			return dpaa2_eth_eventq_detach_common(dev, qid, NULL, NULL, true);
+	DPAA2_PMD_ERR("Standalone Rx queue is no longer registered");
+	return -ESTALE;
 }
 
 static int

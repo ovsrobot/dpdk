@@ -804,6 +804,37 @@ release or device enable (start or link up). Enable fails if recovery cannot
 complete. Event-bound queues must be detached before pending release can
 finish, and cannot be reattached until release succeeds.
 
+.. _dpaa2_standalone_rx_scheduler:
+
+Standalone Rx scheduler
+-----------------------
+
+The experimental ``rte_dpaa2_scheduler_*`` APIs in ``rte_pmd_dpaa2.h``
+aggregate up to 64 configured DPAA2 Rx queues onto a dedicated DPCON without
+configuring an event device. The DPAA2 event driver must be built and linked
+or loaded because it implements these APIs.
+
+Initialize a handle with ``rte_dpaa2_scheduler_init(mode)`` using
+``RTE_DPAA2_SCH_PULL`` for plain receive or ``RTE_DPAA2_SCH_PREFETCH_PULL``
+for prefetch. Add queues with priorities from zero (highest) through
+``rte_dpaa2_scheduler_max_prio(handle)`` inclusive,
+before or after start. Starting an empty scheduler is allowed; an add failure
+leaves existing queues attached. Start before receiving, and retry start or
+destroy the handle if start fails.
+
+Serialize all calls on a handle. Control operations run in the primary process;
+receive runs on a registered EAL lcore in that process. Attached queues must not
+be polled directly, released, reconfigured or closed until destruction succeeds.
+Queues assigned to eventdev, another scheduler or Rx interrupts cannot be added.
+
+Stop receive callers and attached ethdev ports before destroying the handle.
+Destroy frees buffered packets, drains hardware queues without prefetch, and
+restores destinations before releasing resources. On failure, retain the handle
+and retry destroy only; a drain burst-limit failure returns ``-EAGAIN``.
+
+Both receive modes return at most the requested packet count. Excess prefetched
+results are retained for later calls; a zero-sized request issues no pull.
+
 Transmit queue mapping
 ----------------------
 

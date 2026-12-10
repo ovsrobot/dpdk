@@ -722,6 +722,27 @@ dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 	return mbuf;
 }
 
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dev_rx_fd_to_mbuf)
+struct rte_mbuf *
+dpaa2_dev_rx_fd_to_mbuf(struct dpaa2_queue *rxq, const struct qbman_fd *fd)
+{
+	struct dpaa2_dev_priv *priv = rxq->eth_data->dev_private;
+	struct rte_mbuf *m;
+
+	dpaa2_dev_rx_print_parser_result(priv, fd);
+	if (DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg)
+		m = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
+	else
+		m = dpaa2_dev_fd_to_mbuf(priv, fd);
+#if defined(RTE_LIBRTE_IEEE1588)
+	if (m->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST)
+		priv->rx_timestamp = *dpaa2_timestamp_dynfield(m);
+#endif
+	dpaa2_dev_rx_print_mbuf_result(priv, m, rxq);
+	rxq->rx_pkts++;
+	return m;
+}
+
 static int __rte_noinline __rte_hot
 eth_mbuf_to_sg_fd(struct rte_mbuf *mbuf,
 		  struct rte_mempool *sg_pool,

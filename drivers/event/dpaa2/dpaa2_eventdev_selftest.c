@@ -133,7 +133,7 @@ test_event_priority_mapping(void)
 	for (levels = 1; levels <= 8; levels++) {
 		previous = 0;
 		for (priority = 0; priority <= RTE_EVENT_DEV_PRIORITY_LOWEST; priority++) {
-			mapped = dpaa2_event_priority((uint8_t)priority, levels);
+			mapped = dpaa2_event_priority((uint8_t)priority, levels, false);
 			RTE_TEST_ASSERT(mapped < levels,
 				"Priority %u exceeds %u levels", priority, levels);
 			RTE_TEST_ASSERT(mapped >= previous,
@@ -141,15 +141,20 @@ test_event_priority_mapping(void)
 			previous = mapped;
 		}
 		RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(RTE_EVENT_DEV_PRIORITY_HIGHEST,
-			levels), 0, "Highest priority mapped incorrectly");
+			levels, false), 0, "Highest priority mapped incorrectly");
 		RTE_TEST_ASSERT_EQUAL(previous, levels - 1,
 			"Lowest priority mapped incorrectly");
+		for (priority = 0; priority < levels; priority++) {
+			mapped = dpaa2_event_priority((uint8_t)priority, levels, true);
+			RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(mapped, levels, false),
+				priority, "Scheduler priority round trip failed");
+		}
 	}
-	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(31, 8), 0,
+	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(31, 8, false), 0,
 		"First priority bucket ended early");
-	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(32, 8), 1,
+	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(32, 8, false), 1,
 		"Second priority bucket started late");
-	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(RTE_EVENT_DEV_PRIORITY_NORMAL, 8), 4,
+	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(RTE_EVENT_DEV_PRIORITY_NORMAL, 8, false), 4,
 		"Normal priority mapped incorrectly");
 	return 0;
 }
@@ -271,6 +276,11 @@ test_native_binding_owners(void)
 	RTE_TEST_ASSERT_EQUAL(eth_remaining, 1, "Stale Rx deletion lost its port accounting");
 	RTE_TEST_ASSERT_EQUAL(dpaa2_eth_eventq_attach(&eth_dev, 0, priv->evq_info[0].dpcon,
 		&rx_conf, dev->data), -EBUSY, "Duplicate Rx destination was accepted");
+	RTE_TEST_ASSERT_EQUAL(dpaa2_eth_scheduler_attach(&eth_dev, 0,
+		priv->evq_info[0].dpcon, &rx_conf), -EBUSY,
+		"Scheduler accepted an eventdev-owned Rx queue");
+	RTE_TEST_ASSERT_EQUAL(dpaa2_eth_scheduler_detach(&rxq), -EINVAL,
+		"Scheduler detached an eventdev-owned Rx queue");
 	RTE_TEST_ASSERT_EQUAL(dpaa2_sec_eventq_attach(&crypto_dev, 0,
 		priv->evq_info[0].dpcon, &rx_conf.ev, dev->data), -EBUSY,
 		"Duplicate crypto destination was accepted");

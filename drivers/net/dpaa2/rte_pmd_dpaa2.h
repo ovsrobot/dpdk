@@ -11,9 +11,104 @@
  * NXP dpaa2 PMD specific functions.
  */
 
+#include <stdbool.h>
+
 #include <rte_compat.h>
 #include <rte_bitops.h>
 #include <rte_flow.h>
+#include <rte_mbuf.h>
+
+/** Standalone DPCON Rx scheduling mode. */
+enum rte_dpaa2_sch_mode {
+	RTE_DPAA2_SCH_PULL = 0, /**< Pull without prefetch into per-lcore storage. */
+	RTE_DPAA2_SCH_PREFETCH_PULL = 1 /**< Pull with prefetch into per-lcore storage. */
+};
+
+/**
+ * Allocate a standalone DPCON Rx scheduler (requires the DPAA2 event driver).
+ *
+ * Serialize all operations on a handle, including receive on different lcores.
+ * Control operations run in the primary process; Rx runs on a registered EAL
+ * lcore in the same process. Do not poll, reconfigure, release or close attached
+ * ethdev queues until destruction succeeds. Stop their ports before destruction.
+ *
+ * @param sch_mode RTE_DPAA2_SCH_PULL or RTE_DPAA2_SCH_PREFETCH_PULL.
+ * @return A handle, or NULL with rte_errno set on failure.
+ */
+__rte_experimental
+void *
+rte_dpaa2_scheduler_init(enum rte_dpaa2_sch_mode sch_mode);
+
+/**
+ * Start a scheduler before or after adding its queues.
+ *
+ * Starting an empty or already started scheduler is allowed.
+ * On failure, retry start or destroy the handle.
+ *
+ * @param sch_handle Handle returned by rte_dpaa2_scheduler_init().
+ * @return Zero on success, negative error code on failure.
+ */
+__rte_experimental
+int
+rte_dpaa2_scheduler_start(void *sch_handle);
+
+/**
+ * Destroy a scheduler after stopping callers and attached ethdev ports.
+ *
+ * Drain hardware Rx queues without prefetch, restore queue destinations, and
+ * free buffered packets and storage. On failure, retain the handle and retry
+ * destroy only. Reaching the drain burst limit returns -EAGAIN; resources remain
+ * owned until drain and detach succeed. On success, the handle is invalid.
+ *
+ * @param sch_handle Handle returned by rte_dpaa2_scheduler_init().
+ * @return Zero on success, negative error code on failure.
+ */
+__rte_experimental
+int
+rte_dpaa2_scheduler_destroy(void *sch_handle);
+
+/**
+ * Get the greatest accepted priority (zero is highest).
+ * @param sch_handle Handle returned by rte_dpaa2_scheduler_init().
+ * @return Inclusive maximum priority, or UINT16_MAX with rte_errno on error.
+ */
+__rte_experimental
+uint16_t
+rte_dpaa2_scheduler_max_prio(void *sch_handle);
+
+/**
+ * Attach a configured, otherwise unused DPAA2 Rx queue.
+ *
+ * Queues may be added before or after start. Serialize with all other handle
+ * operations, including Rx. Failure leaves existing queues attached and does not
+ * add the failed queue. Queues assigned to eventdev, another scheduler or Rx
+ * interrupts are rejected. A scheduler can hold up to 64 queues.
+ *
+ * @param sch_handle Handle returned by rte_dpaa2_scheduler_init().
+ * @param port_id DPAA2 ethdev port.
+ * @param rxq_id Configured Rx queue index.
+ * @param priority In [0, rte_dpaa2_scheduler_max_prio(handle)].
+ * @return Zero on success, negative error code on failure.
+ */
+__rte_experimental
+int
+rte_dpaa2_scheduler_add(void *sch_handle,
+	uint16_t port_id, uint16_t rxq_id, uint8_t priority);
+
+/**
+ * Receive packets from a started scheduler.
+ * @param sch_handle Handle returned by rte_dpaa2_scheduler_init().
+ * @param mbufs Output array with space for nb_pkts pointers.
+ * @param nb_pkts Maximum packets to return; zero performs no dequeue.
+ * @return Number of packets, now owned by the caller. Zero also indicates an
+ *   error, reported through rte_errno and the driver log. A burst may be shorter
+ *   than requested even when more packets are available. Both modes honor
+ *   nb_pkts; excess prefetched results are retained for later calls.
+ */
+__rte_experimental
+uint16_t
+rte_dpaa2_scheduler_rx(void *sch_handle,
+	struct rte_mbuf **mbufs, uint16_t nb_pkts);
 
 /**
  * Serialize DPAA2 event-port enqueue, dequeue and Tx adapter calls.

@@ -577,6 +577,21 @@ int dpaa2_remove_flow_dist(struct rte_eth_dev *eth_dev,
 int dpaa2_dev_set_rx_pools(struct rte_eth_dev *dev);
 
 __rte_internal
+struct rte_mbuf *
+dpaa2_dev_rx_fd_to_mbuf(struct dpaa2_queue *rxq, const struct qbman_fd *fd);
+
+/* Standalone queues have no eventdev owner and require strict detach. */
+__rte_internal
+int
+dpaa2_eth_scheduler_attach(const struct rte_eth_dev *dev, int rx_queue_id,
+	struct dpaa2_dpcon_dev *dpcon,
+	const struct rte_event_eth_rx_adapter_queue_conf *queue_conf);
+
+__rte_internal
+int
+dpaa2_eth_scheduler_detach(struct dpaa2_queue *rxq);
+
+__rte_internal
 int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		int eth_rx_queue_id,
 		struct dpaa2_dpcon_dev *dpcon,

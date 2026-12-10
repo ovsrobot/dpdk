@@ -63,6 +63,11 @@ New Features
 
 * **Updated NXP DPAA2 event driver.**
 
+  Added experimental standalone DPCON Rx scheduling for up to 64 configured
+  ethdev Rx queues without an event device, with plain or prefetch receive modes.
+  Failed destruction retains the handle and resources for retry.
+  See :ref:`dpaa2_standalone_rx_scheduler`.
+
   Added optional serialized event-port access through
   ``RTE_DPAA2_EVENT_PORT_CFG_ATOMIC`` for enqueue, dequeue and Tx adapter calls.
   Disabled by default; applications must otherwise serialize port access.
