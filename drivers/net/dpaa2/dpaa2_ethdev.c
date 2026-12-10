@@ -10,6 +10,7 @@
 
 #include <eal_export.h>
 #include <rte_mbuf.h>
+#include <rte_errno.h>
 #include <ethdev_driver.h>
 #include <rte_malloc.h>
 #include <rte_memcpy.h>
@@ -108,9 +109,6 @@ dpaa2_dist_size_is_supported(uint16_t n)
 	}
 	return false;
 }
-
-int dpaa2_valid_dev;
-struct rte_mempool *dpaa2_tx_sg_pool;
 
 struct rte_dpaa2_xstats_name_off {
 	char name[RTE_ETH_XSTATS_NAME_SIZE];
@@ -1494,6 +1492,49 @@ dpaa2_dev_disable(struct rte_eth_dev *dev)
 }
 
 static int
+dpaa2_tx_sg_pool_init(struct rte_eth_dev *dev)
+{
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	const uint16_t data_room_size = RTE_PKTMBUF_HEADROOM +
+		DPAA2_MAX_SGS * sizeof(struct qbman_sge);
+	struct dpaa2_queue *rxq;
+	struct rte_mempool *mp;
+	char name[RTE_MEMPOOL_NAMESIZE];
+	uint16_t queue_id;
+	int ret;
+
+	if (priv->tx_sg_pool_owned)
+		return 0;
+
+	priv->tx_sg_pool = NULL;
+	if (!dev->data->nb_tx_queues)
+		return 0;
+
+	for (queue_id = 0; queue_id < dev->data->nb_rx_queues; queue_id++) {
+		rxq = dev->data->rx_queues[queue_id];
+		mp = rxq->mb_pool;
+		if (mp && mp->ops_index == priv->mem_ops_index &&
+			rte_pktmbuf_data_room_size(mp) >= data_room_size) {
+			priv->tx_sg_pool = mp;
+			return 0;
+		}
+	}
+
+	snprintf(name, sizeof(name), "dpaa2_tx_sg_%d", priv->hw_id);
+	mp = rte_pktmbuf_pool_create_by_ops(name, DPAA2_POOL_SIZE,
+		DPAA2_POOL_CACHE_SIZE, 0, data_room_size, rte_socket_id(),
+		DPAA2_MEMPOOL_OPS_NAME);
+	if (!mp) {
+		ret = -rte_errno;
+		DPAA2_PMD_ERR("dpni.%d: SG pool creation failed: %d", priv->hw_id, ret);
+		return ret;
+	}
+	priv->tx_sg_pool = mp;
+	priv->tx_sg_pool_owned = true;
+	return 0;
+}
+
+static int
 dpaa2_dev_start(struct rte_eth_dev *dev)
 {
 	struct rte_dpaa2_device *dpaa2_dev;
@@ -1504,13 +1545,18 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 	struct dpni_error_cfg	err_cfg;
 	struct dpni_queue_id qid;
 	struct dpaa2_queue *dpaa2_q;
-	int ret, i;
+	int ret, i, disable_ret;
 	struct rte_intr_handle *intr_handle;
 
 	dpaa2_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *dpaa2_dev);
 	intr_handle = dpaa2_dev->intr_handle;
 
 	PMD_INIT_FUNC_TRACE();
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
+		DPAA2_PMD_ERR("Device start must be performed by the primary process");
+		return -EPERM;
+	}
 
 	/* napi: FQs are scheduled to their DPCON at rx_queue_setup, not here; just
 	 * select the channel burst (the worker subscribes its portal later)
@@ -1556,7 +1602,7 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 		if (ret) {
 			DPAA2_PMD_ERR("Error in getting flow information: "
 				      "err=%d", ret);
-			return ret;
+			goto disable;
 		}
 		dpaa2_q->fqid = qid.fqid;
 	}
@@ -1567,7 +1613,7 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 		if (ret) {
 			DPAA2_PMD_ERR("Error getting rx err flow information: err=%d",
 						ret);
-			return ret;
+			goto disable;
 		}
 		dpaa2_q = priv->rx_err_vq;
 		dpaa2_q->fqid = qid.fqid;
@@ -1594,8 +1640,12 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 	if (ret) {
 		DPAA2_PMD_ERR("Error to dpni_set_errors_behavior: code = %d",
 			      ret);
-		return ret;
+		goto disable;
 	}
+
+	ret = dpaa2_tx_sg_pool_init(dev);
+	if (ret)
+		goto disable;
 
 	/* if the interrupts were configured on this devices*/
 	if (intr_handle && rte_intr_fd_get(intr_handle) &&
@@ -1631,6 +1681,13 @@ dpaa2_dev_start(struct rte_eth_dev *dev)
 		dev->data->tx_queue_state[i] = RTE_ETH_QUEUE_STATE_STARTED;
 
 	return 0;
+
+disable:
+	disable_ret = dpni_disable(dpni, CMD_PRI_LOW, priv->token);
+	if (disable_ret)
+		DPAA2_PMD_ERR("dpni.%d: disable after start failure failed: %d",
+			priv->hw_id, disable_ret);
+	return ret;
 }
 
 /**
@@ -1715,6 +1772,11 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 		DPAA2_PMD_ERR("Failure cleaning dpni device: err=%d", ret);
 		return ret;
 	}
+
+	if (priv->tx_sg_pool_owned)
+		rte_mempool_free(priv->tx_sg_pool);
+	priv->tx_sg_pool = NULL;
+	priv->tx_sg_pool_owned = false;
 
 	memset(&link, 0, sizeof(link));
 	rte_eth_linkstatus_set(dev, &link);
@@ -3877,35 +3939,6 @@ rte_pmd_dpaa2_set_one_step_ts(uint16_t port_id, uint16_t offset, uint8_t ch_upda
 }
 #endif
 
-static int dpaa2_tx_sg_pool_init(void)
-{
-	char name[RTE_MEMZONE_NAMESIZE];
-
-	if (dpaa2_tx_sg_pool)
-		return 0;
-
-	sprintf(name, "dpaa2_mbuf_tx_sg_pool");
-	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
-		dpaa2_tx_sg_pool = rte_pktmbuf_pool_create(name,
-			DPAA2_POOL_SIZE,
-			DPAA2_POOL_CACHE_SIZE, 0,
-			DPAA2_MAX_SGS * sizeof(struct qbman_sge),
-			rte_socket_id());
-		if (!dpaa2_tx_sg_pool) {
-			DPAA2_PMD_ERR("SG pool creation failed");
-			return -ENOMEM;
-		}
-	} else {
-		dpaa2_tx_sg_pool = rte_mempool_lookup(name);
-		if (!dpaa2_tx_sg_pool) {
-			DPAA2_PMD_ERR("SG pool lookup failed");
-			return -ENOMEM;
-		}
-	}
-
-	return 0;
-}
-
 static int
 rte_dpaa2_probe(struct rte_dpaa2_driver *dpaa2_drv,
 		struct rte_dpaa2_device *dpaa2_dev)
@@ -3959,11 +3992,7 @@ rte_dpaa2_probe(struct rte_dpaa2_driver *dpaa2_drv,
 	/* Invoke PMD device initialization function */
 	diag = dpaa2_dev_init(eth_dev);
 	if (!diag) {
-		diag = dpaa2_tx_sg_pool_init();
-		if (diag)
-			return diag;
 		rte_eth_dev_probing_finish(eth_dev);
-		dpaa2_valid_dev++;
 		return 0;
 	}
 
@@ -3980,16 +4009,12 @@ rte_dpaa2_remove(struct rte_dpaa2_device *dpaa2_dev)
 	eth_dev = rte_eth_dev_allocated(dpaa2_dev->device.name);
 	if (eth_dev) {
 		ret = dpaa2_dev_close(eth_dev);
-		if (ret)
+		if (ret) {
 			DPAA2_PMD_ERR("dpaa2_dev_close ret= %d", ret);
+			return ret;
+		}
 
 		ret = rte_eth_dev_release_port(eth_dev);
-	}
-
-	dpaa2_valid_dev--;
-	if (!dpaa2_valid_dev) {
-		rte_mempool_free(dpaa2_tx_sg_pool);
-		dpaa2_tx_sg_pool = NULL;
 	}
 
 	return ret;

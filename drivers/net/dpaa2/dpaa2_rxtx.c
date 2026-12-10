@@ -457,6 +457,7 @@ eth_fd_to_mbuf(const struct qbman_fd *fd,
 
 static int __rte_noinline __rte_hot
 eth_mbuf_to_sg_fd(struct rte_mbuf *mbuf,
+		  struct rte_mempool *sg_pool,
 		  struct qbman_fd *fd,
 		  struct sw_buf_free *free_buf,
 		  uint32_t *free_count,
@@ -465,15 +466,20 @@ eth_mbuf_to_sg_fd(struct rte_mbuf *mbuf,
 {
 	struct rte_mbuf *cur_seg = mbuf, *mi, *temp;
 	struct qbman_sge *sgt, *sge = NULL;
+	uint16_t sg_size = mbuf->nb_segs * sizeof(struct qbman_sge);
 	int i, offset = 0;
+
+	if (unlikely(!mbuf->nb_segs || mbuf->nb_segs > DPAA2_MAX_SGS)) {
+		DPAA2_PMD_DP_DEBUG("Invalid S/G segment count: %u", mbuf->nb_segs);
+		return -EINVAL;
+	}
 
 #ifdef RTE_LIBRTE_IEEE1588
 	/* annotation area for timestamp in first buffer */
 	offset = 0x64;
 #endif
 	if (RTE_MBUF_DIRECT(mbuf) &&
-		(mbuf->data_off > (mbuf->nb_segs * sizeof(struct qbman_sge)
-		+ offset))) {
+		(mbuf->data_off > sg_size + offset)) {
 		temp = mbuf;
 		if (rte_mbuf_refcnt_read(temp) > 1) {
 			/* If refcnt > 1, invalid bpid is set to ensure
@@ -491,12 +497,21 @@ eth_mbuf_to_sg_fd(struct rte_mbuf *mbuf,
 		}
 		DPAA2_SET_FD_OFFSET(fd, offset);
 	} else {
-		temp = rte_pktmbuf_alloc(dpaa2_tx_sg_pool);
-		if (temp == NULL) {
+		if (unlikely(!sg_pool)) {
+			DPAA2_PMD_DP_DEBUG("No S/G pool configured");
+			return -ENODEV;
+		}
+		temp = rte_pktmbuf_alloc(sg_pool);
+		if (!temp) {
 			DPAA2_PMD_DP_DEBUG("No memory to allocate S/G table");
 			return -ENOMEM;
 		}
-		DPAA2_SET_ONLY_FD_BPID(fd, mempool_to_bpid(dpaa2_tx_sg_pool));
+		if (unlikely(rte_pktmbuf_tailroom(temp) < sg_size)) {
+			DPAA2_PMD_DP_DEBUG("Insufficient space for S/G table: %u", sg_size);
+			rte_pktmbuf_free(temp);
+			return -ENOSPC;
+		}
+		DPAA2_SET_ONLY_FD_BPID(fd, mempool_to_bpid(sg_pool));
 		DPAA2_SET_FD_OFFSET(fd, temp->data_off);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 		rte_mempool_check_cookies(rte_mempool_from_obj((void *)temp),
@@ -1504,6 +1519,7 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				if (unlikely((*bufs)->nb_segs > 1)) {
 					mp = (*bufs)->pool;
 					if (eth_mbuf_to_sg_fd(*bufs,
+							      priv->tx_sg_pool,
 							      &fd_arr[loop],
 							      buf_to_free,
 							      &free_count,
@@ -1552,6 +1568,7 @@ dpaa2_dev_tx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				bpid = mempool_to_bpid(mp);
 				if (unlikely((*bufs)->nb_segs > 1)) {
 					if (eth_mbuf_to_sg_fd(*bufs,
+							priv->tx_sg_pool,
 							&fd_arr[loop],
 							buf_to_free,
 							&free_count,
@@ -1835,6 +1852,7 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 			bpid = mempool_to_bpid(mp);
 			if (unlikely((*bufs)->nb_segs > 1)) {
 				if (eth_mbuf_to_sg_fd(*bufs,
+						      priv->tx_sg_pool,
 						      &fd_arr[loop],
 						      buf_to_free,
 						      &free_count,
@@ -2007,6 +2025,7 @@ dpaa2_dev_tx_ordered(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 				bpid = mempool_to_bpid(mp);
 				if (unlikely((*bufs)->nb_segs > 1)) {
 					if (eth_mbuf_to_sg_fd(*bufs,
+							      priv->tx_sg_pool,
 							      &fd_arr[loop],
 							      buf_to_free,
 							      &free_count,

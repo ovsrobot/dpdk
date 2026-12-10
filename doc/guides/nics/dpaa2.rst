@@ -1,5 +1,5 @@
 ..  SPDX-License-Identifier: BSD-3-Clause
-    Copyright 2016,2020-2021 NXP
+    Copyright 2016,2020-2021, 2026 NXP
 
 
 DPAA2 Poll Mode Driver
@@ -422,6 +422,26 @@ Pool configuration errors are reported by port start.
 Stop the port before changing pools, and keep each pool alive while any
 configured Rx queue uses it. Tx copies from non-DPAA2 pools use the first
 configured Rx queue's pool and reject packets that do not fit its buffers.
+
+Tx scatter-gather pool
+^^^^^^^^^^^^^^^^^^^^^
+
+At primary device start, the PMD checks Rx pools in queue-ID order and
+borrows the first DPAA2 pool with room for 128 scatter-gather entries after
+``RTE_PKTMBUF_HEADROOM``. Tx tables compete with Rx packets for buffers,
+so size the pool accordingly. Borrowed pools remain application-owned and
+must stay alive until device close, including after Rx queue reconfiguration.
+
+If no suitable Rx pool exists, including for Tx-only devices, the PMD
+creates a per-DPNI DPAA2 pool with 2048 objects and a cache size of 256.
+Its data room includes headroom plus space for 128 entries, and it requires
+an available DPBP. Dedicated pools are reused across stop/start and freed
+only after a successful DPNI reset during close.
+Secondary processes use the shared pool reference without creating or
+destroying it; device start must be performed by the primary process.
+
+The Tx fast path neither creates pools nor selects a fallback pool on
+allocation failure; packets not accepted remain application-owned.
 
 
 Supported DPAA2 SoCs
