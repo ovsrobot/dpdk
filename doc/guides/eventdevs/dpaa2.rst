@@ -1,5 +1,5 @@
 ..  SPDX-License-Identifier: BSD-3-Clause
-    Copyright 2017 NXP
+    Copyright 2017, 2026 NXP
 
 
 NXP DPAA2 Eventdev Driver
@@ -61,6 +61,34 @@ Example:
 .. code-block:: console
 
    ./your_eventdev_application --vdev="event_dpaa2"
+
+DPCI resources and peer connections
+-----------------------------------
+
+Each event queue reserves one DPCON and one DPCI with at least two available
+Rx priorities: one for parallel events and one for atomic events.
+Additional priorities on that DPCI do not create additional event queues.
+If resources are exhausted after complete event queues have been created,
+the device exposes that reduced capacity. No available event queue, or a
+failure to attach either Rx priority, causes device creation to fail.
+
+An unconnected DPCI uses its own Rx FQIDs for local event injection.
+For a connected DPCI, both endpoints must be visible to the process and
+successfully initialized by the fslmc bus before the event device is created.
+The driver binds the local Rx queues to the event queue's DPCON and uses
+the peer's corresponding Tx queues to inject events into those local queues.
+The endpoints may have different Rx priority counts; each endpoint used
+for an event queue must still provide the two required Rx priorities.
+
+Configure DPCI connections before EAL initialization and keep them unchanged
+while the driver is using the devices. Runtime reconnection and peer removal
+are not supported by this queue mapping. Stop producers and drain pending
+events before destroying the event device so its Rx bindings can be detached
+before the DPCI and DPCON resources are reused.
+
+Parallel and atomic scheduling are supported. Ordered events retain the
+legacy parallel-queue path; the driver does not advertise ordered scheduling
+and does not provide ordered scheduling guarantees through that path.
 
 Enabling logs
 -------------

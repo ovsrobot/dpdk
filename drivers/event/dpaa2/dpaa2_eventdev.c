@@ -51,23 +51,27 @@
 
 #define DPAA2_EV_TX_RETRY_COUNT 10000
 
+/* Retain failed-probe resources independently of the vdev lifetime. */
+static struct dpaa2_eventdev *dpaa2_pending_cleanup;
+
 static uint16_t
 dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 			     uint16_t nb_events)
 {
-
 	struct dpaa2_port *dpaa2_portal = port;
 	struct dpaa2_dpio_dev *dpio_dev;
-	uint32_t queue_id = ev[0].queue_id;
+	struct dpaa2_eventdev *priv = dpaa2_portal->priv;
 	struct dpaa2_eventq *evq_info;
-	uint32_t fqid, retry_count;
+	uint32_t queue_id, retry_count, loop, frames_to_send;
 	struct qbman_swp *swp;
 	struct qbman_fd fd_arr[MAX_TX_RING_SLOTS];
-	uint32_t loop, frames_to_send;
 	struct qbman_eq_desc eqdesc[MAX_TX_RING_SLOTS];
 	uint16_t num_tx = 0;
 	int i, n, ret;
 	uint8_t channel_index;
+	const struct rte_event *event;
+	struct dpaa2_queue *dpci_txq;
+	bool invalid_event = false;
 
 	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
 		/* Affine current thread context to a qman portal */
@@ -88,8 +92,8 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 
 	/* Create mapping between portal and channel to receive packets */
 	for (i = 0; i < DPAA2_EVENT_MAX_QUEUES; i++) {
-		evq_info = &dpaa2_portal->evq_info[i];
-		if (!evq_info->event_port)
+		evq_info = dpaa2_portal->evq_info[i];
+		if (!evq_info)
 			continue;
 
 		ret = dpio_add_static_dequeue_channel(dpio_dev->dpio,
@@ -109,24 +113,33 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 	dpaa2_portal->is_port_linked = true;
 
 skip_linking:
-	evq_info = &dpaa2_portal->evq_info[queue_id];
-
 	while (nb_events) {
 		frames_to_send = RTE_MIN(nb_events, dpio_dev->max_eqcr_size);
 
 		for (loop = 0; loop < frames_to_send; loop++) {
-			const struct rte_event *event = &ev[num_tx + loop];
-
-			if (event->sched_type != RTE_SCHED_TYPE_ATOMIC)
-				fqid = evq_info->dpci->rx_queue[
-					DPAA2_EVENT_DPCI_PARALLEL_QUEUE].fqid;
-			else
-				fqid = evq_info->dpci->rx_queue[
-					DPAA2_EVENT_DPCI_ATOMIC_QUEUE].fqid;
+			event = &ev[num_tx + loop];
+			queue_id = event->queue_id;
+			if (unlikely(queue_id >= DPAA2_EVENT_MAX_QUEUES ||
+				queue_id >= priv->nb_event_queues ||
+				!priv->evq_info[queue_id].valid)) {
+				DPAA2_EVENTDEV_ERR("Event queue%d is not available",
+					queue_id);
+				invalid_event = true;
+				goto send_partial;
+			}
+			evq_info = &priv->evq_info[queue_id];
+			if (unlikely(event->sched_type >= DPAA2_EVENTQ_LINK_CONF_MAX ||
+				!evq_info->dpci_txqs[event->sched_type])) {
+				DPAA2_EVENTDEV_ERR("Event sched_type(%d) is not supported",
+					event->sched_type);
+				invalid_event = true;
+				goto send_partial;
+			}
+			dpci_txq = evq_info->dpci_txqs[event->sched_type];
 
 			/* Prepare enqueue descriptor */
 			qbman_eq_desc_clear(&eqdesc[loop]);
-			qbman_eq_desc_set_fq(&eqdesc[loop], fqid);
+			qbman_eq_desc_set_fq(&eqdesc[loop], dpci_txq->fqid);
 			qbman_eq_desc_set_no_orp(&eqdesc[loop], 0);
 			qbman_eq_desc_set_response(&eqdesc[loop], 0, 0);
 
@@ -164,6 +177,7 @@ skip_linking:
 					 sizeof(struct rte_event));
 		}
 send_partial:
+		frames_to_send = loop;
 		loop = 0;
 		retry_count = 0;
 		while (loop < frames_to_send) {
@@ -183,14 +197,16 @@ send_partial:
 			}
 		}
 		num_tx += loop;
+		if (invalid_event)
+			return num_tx;
 		nb_events -= loop;
 	}
 
 	return num_tx;
 err:
 	for (n = 0; n < i; n++) {
-		evq_info = &dpaa2_portal->evq_info[n];
-		if (!evq_info->event_port)
+		evq_info = dpaa2_portal->evq_info[n];
+		if (!evq_info)
 			continue;
 		qbman_swp_push_set(swp, evq_info->dpcon->channel_index, 0);
 		dpio_remove_static_dequeue_channel(dpio_dev->dpio, 0,
@@ -283,8 +299,8 @@ dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 
 	/* Create mapping between portal and channel to receive packets */
 	for (i = 0; i < DPAA2_EVENT_MAX_QUEUES; i++) {
-		evq_info = &dpaa2_portal->evq_info[i];
-		if (!evq_info->event_port)
+		evq_info = dpaa2_portal->evq_info[i];
+		if (!evq_info)
 			continue;
 
 		ret = dpio_add_static_dequeue_channel(dpio_dev->dpio,
@@ -348,8 +364,8 @@ skip_linking:
 	return num_pkts;
 err:
 	for (n = 0; n < i; n++) {
-		evq_info = &dpaa2_portal->evq_info[n];
-		if (!evq_info->event_port)
+		evq_info = dpaa2_portal->evq_info[n];
+		if (!evq_info)
 			continue;
 
 		qbman_swp_push_set(swp, evq_info->dpcon->channel_index, 0);
@@ -464,13 +480,40 @@ dpaa2_eventdev_stop(struct rte_eventdev *dev)
 }
 
 static int
+dpaa2_eventdev_release_resources(struct dpaa2_eventdev *priv)
+{
+	struct dpaa2_eventq *evq;
+	int ret;
+	uint16_t i;
+
+	/* Keep all destinations owned until every DPCI has been detached. */
+	for (i = 0; i < DPAA2_EVENT_MAX_QUEUES; i++) {
+		evq = &priv->evq_info[i];
+		if (!evq->dpci)
+			continue;
+		ret = rte_dpaa2_dpci_link_detach(evq->dpci);
+		if (ret)
+			return ret;
+	}
+
+	for (i = 0; i < DPAA2_EVENT_MAX_QUEUES; i++) {
+		evq = &priv->evq_info[i];
+		if (evq->dpci)
+			rte_dpaa2_free_dpci_dev(evq->dpci);
+		if (evq->dpcon)
+			rte_dpaa2_free_dpcon_dev(evq->dpcon);
+		memset(evq, 0, sizeof(*evq));
+	}
+	priv->max_event_queues = 0;
+	return 0;
+}
+
+static int
 dpaa2_eventdev_close(struct rte_eventdev *dev)
 {
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	RTE_SET_USED(dev);
-
-	return 0;
+	return dpaa2_eventdev_release_resources(dev->data->dev_private);
 }
 
 static void
@@ -556,13 +599,14 @@ dpaa2_eventdev_port_setup(struct rte_eventdev *dev, uint8_t port_id,
 	RTE_SET_USED(port_conf);
 
 	sprintf(event_port_name, "event-port-%d", port_id);
-	portal = rte_malloc(event_port_name, sizeof(struct dpaa2_port), 0);
+	portal = rte_zmalloc(event_port_name, sizeof(struct dpaa2_port), 0);
 	if (!portal) {
 		DPAA2_EVENTDEV_ERR("Memory allocation failure");
 		return -ENOMEM;
 	}
+	portal->priv = dev->data->dev_private;
 
-	memset(portal, 0, sizeof(struct dpaa2_port));
+	portal->port_id = port_id;
 	dev->data->ports[port_id] = portal;
 	return 0;
 }
@@ -599,9 +643,10 @@ dpaa2_eventdev_port_link(struct rte_eventdev *dev, void *port,
 	RTE_SET_USED(priorities);
 
 	for (i = 0; i < nb_links; i++) {
+		if (dpaa2_portal->evq_info[queues[i]])
+			continue;
 		evq_info = &priv->evq_info[queues[i]];
-		dpaa2_portal->evq_info[queues[i]] = *evq_info;
-		dpaa2_portal->evq_info[queues[i]].event_port = port;
+		dpaa2_portal->evq_info[queues[i]] = evq_info;
 		dpaa2_portal->num_linked_evq++;
 	}
 
@@ -624,7 +669,9 @@ dpaa2_eventdev_port_unlink(struct rte_eventdev *dev, void *port,
 	RTE_SET_USED(queues);
 
 	for (i = 0; i < nb_unlinks; i++) {
-		evq_info = &dpaa2_portal->evq_info[queues[i]];
+		evq_info = dpaa2_portal->evq_info[queues[i]];
+		if (!evq_info)
+			continue;
 
 		if (DPAA2_PER_LCORE_DPIO && evq_info->dpcon) {
 			/* todo dpaa2_portal shall have dpio_dev-no per lcore*/
@@ -637,7 +684,7 @@ dpaa2_eventdev_port_unlink(struct rte_eventdev *dev, void *port,
 						dpio_dev->token,
 						evq_info->dpcon->dpcon_id);
 		}
-		memset(evq_info, 0, sizeof(struct dpaa2_eventq));
+		dpaa2_portal->evq_info[queues[i]] = NULL;
 		if (dpaa2_portal->num_linked_evq)
 			dpaa2_portal->num_linked_evq--;
 	}
@@ -1073,53 +1120,28 @@ static struct eventdev_ops dpaa2_eventdev_ops = {
 };
 
 static int
-dpaa2_eventdev_setup_dpci(struct dpaa2_dpci_dev *dpci_dev,
-			  struct dpaa2_dpcon_dev *dpcon_dev)
-{
-	struct dpci_rx_queue_cfg rx_queue_cfg;
-	int ret, i;
-
-	/*Do settings to get the frame on a DPCON object*/
-	rx_queue_cfg.options = DPCI_QUEUE_OPT_DEST |
-		  DPCI_QUEUE_OPT_USER_CTX;
-	rx_queue_cfg.dest_cfg.dest_type = DPCI_DEST_DPCON;
-	rx_queue_cfg.dest_cfg.dest_id = dpcon_dev->dpcon_id;
-	rx_queue_cfg.dest_cfg.priority = DPAA2_EVENT_DEFAULT_DPCI_PRIO;
-
-	dpci_dev->rx_queue[DPAA2_EVENT_DPCI_PARALLEL_QUEUE].cb =
-		dpaa2_eventdev_process_parallel;
-	dpci_dev->rx_queue[DPAA2_EVENT_DPCI_ATOMIC_QUEUE].cb =
-		dpaa2_eventdev_process_atomic;
-
-	for (i = 0 ; i < DPAA2_EVENT_DPCI_MAX_QUEUES; i++) {
-		rx_queue_cfg.user_ctx = (size_t)(&dpci_dev->rx_queue[i]);
-		ret = dpci_set_rx_queue(&dpci_dev->dpci,
-					CMD_PRI_LOW,
-					dpci_dev->token, i,
-					&rx_queue_cfg);
-		if (ret) {
-			DPAA2_EVENTDEV_ERR(
-				"DPCI Rx queue setup failed: err(%d)",
-				ret);
-			return ret;
-		}
-	}
-	return 0;
-}
-
-static int
 dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 {
 	struct rte_eventdev *eventdev;
 	struct dpaa2_eventdev *priv;
 	struct dpaa2_dpcon_dev *dpcon_dev = NULL;
 	struct dpaa2_dpci_dev *dpci_dev = NULL;
-	int ret;
+	struct dpaa2_eventq *evq_info;
+	int ret, cleanup_ret;
+
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY && dpaa2_pending_cleanup) {
+		ret = dpaa2_eventdev_release_resources(dpaa2_pending_cleanup);
+		if (ret) {
+			DPAA2_EVENTDEV_ERR("Pending DPCI/DPCON cleanup failed: %d", ret);
+			return ret;
+		}
+		rte_free(dpaa2_pending_cleanup);
+		dpaa2_pending_cleanup = NULL;
+	}
 
 	eventdev = rte_event_pmd_vdev_init(name,
-					   sizeof(struct dpaa2_eventdev),
-					   rte_socket_id(), vdev);
-	if (eventdev == NULL) {
+		sizeof(struct dpaa2_eventdev), rte_socket_id(), vdev);
+	if (!eventdev) {
 		DPAA2_EVENTDEV_ERR("Failed to create Event device %s", name);
 		goto fail;
 	}
@@ -1137,35 +1159,79 @@ dpaa2_eventdev_create(const char *name, struct rte_vdev_device *vdev)
 		goto done;
 
 	priv = eventdev->data->dev_private;
-	priv->max_event_queues = 0;
+	memset(priv, 0, sizeof(struct dpaa2_eventdev));
 
 	do {
+		evq_info = &priv->evq_info[priv->max_event_queues];
 		dpcon_dev = rte_dpaa2_alloc_dpcon_dev();
 		if (!dpcon_dev)
 			break;
-		priv->evq_info[priv->max_event_queues].dpcon = dpcon_dev;
+		evq_info->dpcon = dpcon_dev;
 
 		dpci_dev = rte_dpaa2_alloc_dpci_dev();
 		if (!dpci_dev) {
 			rte_dpaa2_free_dpcon_dev(dpcon_dev);
+			evq_info->dpcon = NULL;
 			break;
 		}
-		priv->evq_info[priv->max_event_queues].dpci = dpci_dev;
+		evq_info->dpci = dpci_dev;
 
-		ret = dpaa2_eventdev_setup_dpci(dpci_dev, dpcon_dev);
+		ret = rte_dpaa2_dpci_link_attach(dpci_dev, DPCI_DEST_DPCON,
+			dpcon_dev->dpcon_id, 0,
+			dpaa2_eventdev_process_parallel,
+			&evq_info->dpci_txqs[RTE_SCHED_TYPE_PARALLEL]);
 		if (ret) {
-			DPAA2_EVENTDEV_ERR(
-				    "DPCI setup failed: err(%d)", ret);
-			return ret;
+			DPAA2_EVENTDEV_ERR("DPCI attach parallel RX failed: err(%d)", ret);
+			goto cleanup;
 		}
+
+		ret = rte_dpaa2_dpci_link_attach(dpci_dev, DPCI_DEST_DPCON,
+			dpcon_dev->dpcon_id, 0,
+			dpaa2_eventdev_process_atomic,
+			&evq_info->dpci_txqs[RTE_SCHED_TYPE_ATOMIC]);
+		if (ret) {
+			DPAA2_EVENTDEV_ERR("DPCI attach atomic RX failed: err(%d)", ret);
+			goto cleanup;
+		}
+
+		/* Preserve the existing ordered-event path through the parallel queue. */
+		evq_info->dpci_txqs[RTE_SCHED_TYPE_ORDERED] =
+			evq_info->dpci_txqs[RTE_SCHED_TYPE_PARALLEL];
+
+		evq_info->valid = true;
+
 		priv->max_event_queues++;
-	} while (dpcon_dev && dpci_dev);
+	} while (priv->max_event_queues < DPAA2_EVENT_MAX_QUEUES);
+
+	if (!priv->max_event_queues) {
+		DPAA2_EVENTDEV_ERR("No DPCI/DPCON resources for event device %s", name);
+		ret = -ENODEV;
+		goto cleanup;
+	}
 
 	DPAA2_EVENTDEV_INFO("%s eventdev created", name);
 
 done:
 	event_dev_probing_finish(eventdev);
 	return 0;
+cleanup:
+	cleanup_ret = dpaa2_eventdev_release_resources(priv);
+	if (cleanup_ret) {
+		DPAA2_EVENTDEV_ERR("Rollback failed (%d); retaining %s resources",
+			cleanup_ret, name);
+		dpaa2_pending_cleanup = priv;
+		eventdev->data->dev_private = NULL;
+		ret = cleanup_ret;
+	}
+	/* Probe has not exposed ports; only the eventdev registration remains. */
+	eventdev->device = NULL;
+	cleanup_ret = rte_event_pmd_release(eventdev);
+	if (cleanup_ret) {
+		DPAA2_EVENTDEV_ERR("Failed to release event device %s: %d",
+			name, cleanup_ret);
+		return cleanup_ret;
+	}
+	return ret;
 fail:
 	return -EFAULT;
 }
@@ -1174,8 +1240,7 @@ static int
 dpaa2_eventdev_destroy(const char *name)
 {
 	struct rte_eventdev *eventdev;
-	struct dpaa2_eventdev *priv;
-	int i;
+	int ret;
 
 	eventdev = rte_event_pmd_get_named_dev(name);
 	if (eventdev == NULL) {
@@ -1187,16 +1252,14 @@ dpaa2_eventdev_destroy(const char *name)
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
 
-	priv = eventdev->data->dev_private;
-	for (i = 0; i < priv->max_event_queues; i++) {
-		if (priv->evq_info[i].dpcon)
-			rte_dpaa2_free_dpcon_dev(priv->evq_info[i].dpcon);
-
-		if (priv->evq_info[i].dpci)
-			rte_dpaa2_free_dpci_dev(priv->evq_info[i].dpci);
-
+	if (eventdev->data->dev_started) {
+		DPAA2_EVENTDEV_ERR("Stop event device %s before releasing resources", name);
+		return -EBUSY;
 	}
-	priv->max_event_queues = 0;
+
+	ret = dpaa2_eventdev_close(eventdev);
+	if (ret)
+		return ret;
 
 	DPAA2_EVENTDEV_INFO("%s eventdev cleaned", name);
 	return 0;
@@ -1217,11 +1280,14 @@ static int
 dpaa2_eventdev_remove(struct rte_vdev_device *vdev)
 {
 	const char *name;
+	int ret;
 
 	name = rte_vdev_device_name(vdev);
 	DPAA2_EVENTDEV_INFO("Closing %s", name);
 
-	dpaa2_eventdev_destroy(name);
+	ret = dpaa2_eventdev_destroy(name);
+	if (ret)
+		return ret;
 
 	return rte_event_pmd_vdev_uninit(name);
 }
