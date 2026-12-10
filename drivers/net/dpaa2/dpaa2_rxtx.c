@@ -584,113 +584,84 @@ dpaa2_dev_rx_parse(const struct dpaa2_dev_priv *priv,
 	return dpaa2_dev_rx_parse_slow(mbuf, annotation, priv->sp_protocol);
 }
 
-static inline struct rte_mbuf *__rte_hot
-dpaa2_dev_sg_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
-	const struct qbman_fd *fd)
+static __rte_noinline struct rte_mbuf *
+dpaa2_dev_rx_build_sg_chain(const struct qbman_fd *fd, uint8_t *v_addr, bool is_vlan)
 {
 	struct qbman_sge *sgt, *sge;
-	size_t sg_addr, fd_addr;
-	int i = 0;
-	bool is_vlan = false;
-	void *hw_annot_addr;
-	struct rte_mbuf *first_seg, *next_seg, *cur_seg, *temp;
+	struct rte_mbuf *mbuf, *cur_seg, *next_seg;
+	uint16_t i = 1;
+	uint8_t *sg_addr;
 
-	if (unlikely(priv->svr_family == SVR_LX2160A &&
-		(DPAA2_GET_FD_FRC_PARSE_SUM(fd) & DPAA2_PKT_TYPE_VLAN)))
-		is_vlan = true;
+	sgt = (void *)(v_addr + DPAA2_GET_FD_OFFSET(fd));
+	sge = sgt;
 
-	fd_addr = (size_t)DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
-	hw_annot_addr = (void *)(fd_addr + DPAA2_FD_PTA_SIZE);
-
-	/* Get Scatter gather table address */
-	sgt = (struct qbman_sge *)(fd_addr + DPAA2_GET_FD_OFFSET(fd));
-
-	sge = &sgt[i++];
-	sg_addr = (size_t)DPAA2_IOVA_TO_VADDR(DPAA2_GET_FLE_ADDR(sge));
-
-	/* First Scatter gather entry */
-	first_seg = DPAA2_INLINE_MBUF_FROM_BUF(sg_addr,
+	rte_prefetch0(sgt);
+	sg_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FLE_ADDR(sge));
+	if (unlikely(is_vlan))
+		rte_prefetch0(sg_addr + DPAA2_GET_FLE_OFFSET(sge));
+	mbuf = DPAA2_INLINE_MBUF_FROM_BUF(sg_addr,
 		rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
-	/* Prepare all the metadata for first segment */
-	first_seg->buf_addr = (uint8_t *)sg_addr;
-	first_seg->ol_flags = 0;
-	first_seg->data_off = DPAA2_GET_FLE_OFFSET(sge);
-	first_seg->data_len = sge->length  & 0x1FFFF;
-	first_seg->pkt_len = DPAA2_GET_FD_LEN(fd);
-	first_seg->nb_segs = 1;
-	first_seg->next = NULL;
-	first_seg->port = priv->port_id;
-	rte_mbuf_refcnt_set(first_seg, 1);
-#ifdef RTE_LIBRTE_MEMPOOL_DEBUG
-	rte_mempool_check_cookies(rte_mempool_from_obj((void *)first_seg),
-			(void **)&first_seg, 1, 1);
-#endif
-	cur_seg = first_seg;
+	mbuf->buf_addr = sg_addr;
+	mbuf->data_off = DPAA2_GET_FLE_OFFSET(sge);
+	mbuf->data_len = sge->length & 0x1FFFF;
+	mbuf->nb_segs = 1;
+	mbuf->next = NULL;
+	cur_seg = mbuf;
 	while (!DPAA2_SG_IS_FINAL(sge) && i < DPAA2_MAX_SGS) {
 		sge = &sgt[i++];
-		sg_addr = (size_t)DPAA2_IOVA_TO_VADDR(
-				DPAA2_GET_FLE_ADDR(sge));
+		sg_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FLE_ADDR(sge));
 		next_seg = DPAA2_INLINE_MBUF_FROM_BUF(sg_addr,
 			rte_dpaa2_bpid_info[DPAA2_GET_FLE_BPID(sge)].meta_data_size);
-		next_seg->buf_addr  = (uint8_t *)sg_addr;
-		next_seg->data_off  = DPAA2_GET_FLE_OFFSET(sge);
-		next_seg->data_len  = sge->length  & 0x1FFFF;
-		first_seg->nb_segs += 1;
+		next_seg->buf_addr = sg_addr;
+		next_seg->data_off = DPAA2_GET_FLE_OFFSET(sge);
+		next_seg->data_len = sge->length & 0x1FFFF;
+		mbuf->nb_segs++;
 		rte_mbuf_refcnt_set(next_seg, 1);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 		rte_mempool_check_cookies(rte_mempool_from_obj((void *)next_seg),
-				(void **)&next_seg, 1, 1);
+			(void **)&next_seg, 1, 1);
 #endif
 		cur_seg->next = next_seg;
 		next_seg->next = NULL;
 		cur_seg = next_seg;
 	}
-	if (priv->svr_family == SVR_LX2160A)
-		dpaa2_dev_rx_parse_new(priv, first_seg, fd, hw_annot_addr, is_vlan);
-	else
-		first_seg->packet_type = dpaa2_dev_rx_parse(priv, first_seg, hw_annot_addr);
-	dpaa2_dev_rx_mbuf_flc_offload(first_seg, fd,
-		!!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
 
-	temp = DPAA2_INLINE_MBUF_FROM_BUF(fd_addr,
-		rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
-	rte_mbuf_refcnt_set(temp, 1);
-#ifdef RTE_LIBRTE_MEMPOOL_DEBUG
-		rte_mempool_check_cookies(rte_mempool_from_obj((void *)temp),
-				(void **)&temp, 1, 1);
-#endif
-	rte_pktmbuf_free_seg(temp);
-
-	return (void *)first_seg;
+	return mbuf;
 }
 
-static inline struct rte_mbuf *__rte_hot
+static __rte_always_inline struct rte_mbuf *__rte_hot
 dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 	const struct qbman_fd *fd)
 {
-	void *v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
-	void *hw_annot_addr = (void *)((size_t)v_addr + DPAA2_FD_PTA_SIZE);
+	uint8_t *v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
+	void *hw_annot_addr = v_addr + DPAA2_FD_PTA_SIZE;
 	struct rte_mbuf *mbuf = DPAA2_INLINE_MBUF_FROM_BUF(v_addr,
-		     rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
+		rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
+	struct rte_mbuf *sg_table = NULL;
 	bool is_vlan = false;
 
 	if (unlikely(priv->svr_family == SVR_LX2160A &&
 		(DPAA2_GET_FD_FRC_PARSE_SUM(fd) & DPAA2_PKT_TYPE_VLAN))) {
-		rte_prefetch0((char *)v_addr + DPAA2_GET_FD_OFFSET(fd));
 		rte_prefetch0(hw_annot_addr);
 		is_vlan = true;
+		if (DPAA2_FD_GET_FORMAT(fd) != qbman_fd_sg)
+			rte_prefetch0(v_addr + DPAA2_GET_FD_OFFSET(fd));
 	}
 
-	/* need to repopulated some of the fields,
-	 * as they may have changed in last transmission
-	 */
-	mbuf->nb_segs = 1;
+	if (unlikely(DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg)) {
+		sg_table = mbuf;
+		mbuf = dpaa2_dev_rx_build_sg_chain(fd, v_addr, is_vlan);
+	} else {
+		mbuf->buf_addr = v_addr;
+		mbuf->data_off = DPAA2_GET_FD_OFFSET(fd);
+		mbuf->data_len = DPAA2_GET_FD_LEN(fd);
+		mbuf->nb_segs = 1;
+		mbuf->next = NULL;
+	}
+
 	mbuf->ol_flags = 0;
-	mbuf->data_off = DPAA2_GET_FD_OFFSET(fd);
-	mbuf->data_len = DPAA2_GET_FD_LEN(fd);
-	mbuf->pkt_len = mbuf->data_len;
+	mbuf->pkt_len = DPAA2_GET_FD_LEN(fd);
 	mbuf->port = priv->port_id;
-	mbuf->next = NULL;
 	mbuf->hash.sched.color = DPAA2_GET_FD_DROPP(fd);
 	rte_mbuf_refcnt_set(mbuf, 1);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
@@ -709,8 +680,17 @@ dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 	else
 		mbuf->packet_type = dpaa2_dev_rx_parse(priv, mbuf, hw_annot_addr);
 
-	dpaa2_dev_rx_mbuf_flc_offload(mbuf, fd,
-		!!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
+	dpaa2_dev_rx_mbuf_flc_offload(mbuf, fd, !!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
+
+	/* The SG table buffer holds the annotation used above. */
+	if (unlikely(sg_table)) {
+		rte_mbuf_refcnt_set(sg_table, 1);
+#ifdef RTE_LIBRTE_MEMPOOL_DEBUG
+		rte_mempool_check_cookies(rte_mempool_from_obj((void *)sg_table),
+			(void **)&sg_table, 1, 1);
+#endif
+		rte_pktmbuf_free_seg(sg_table);
+	}
 
 	DPAA2_PMD_DP_DEBUG("to mbuf - mbuf =%p, mbuf->buf_addr =%p, off = %d,"
 		"fd_off=%d fd =%" PRIx64 ", meta = %d  bpid =%d, len=%d",
@@ -730,10 +710,7 @@ dpaa2_dev_rx_fd_to_mbuf(struct dpaa2_queue *rxq, const struct qbman_fd *fd)
 	struct rte_mbuf *m;
 
 	dpaa2_dev_rx_print_parser_result(priv, fd);
-	if (DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg)
-		m = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
-	else
-		m = dpaa2_dev_fd_to_mbuf(priv, fd);
+	m = dpaa2_dev_fd_to_mbuf(priv, fd);
 #if defined(RTE_LIBRTE_IEEE1588)
 	if (m->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST)
 		priv->rx_timestamp = *dpaa2_timestamp_dynfield(m);
@@ -1099,10 +1076,7 @@ dpaa2_dev_rx_err_pkts_dump(struct dpaa2_queue *dpaa2_q)
 		else
 			dpaa2_print_parse_result(hw_annot_addr, priv->sp_protocol);
 
-		if (DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg)
-			mbuf = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
-		else
-			mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
+		mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
 
 		dpaa2_dev_rx_print_mbuf_result(priv, mbuf, dpaa2_q);
 
@@ -1271,10 +1245,7 @@ dpaa2_dev_prefetch_rx_common(void *queue, struct rte_mbuf **bufs,
 		fd = qbman_result_DQ_fd(dq_storage);
 		dpaa2_dev_rx_print_parser_result(priv, fd);
 
-		if (unlikely(DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg))
-			bufs[num_rx] = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
-		else
-			bufs[num_rx] = dpaa2_dev_fd_to_mbuf(priv, fd);
+		bufs[num_rx] = dpaa2_dev_fd_to_mbuf(priv, fd);
 #if defined(RTE_LIBRTE_IEEE1588)
 		if (bufs[num_rx]->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST) {
 			priv->rx_timestamp =
@@ -1512,10 +1483,7 @@ dpaa2_dev_rx_common(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts,
 			fd = qbman_result_DQ_fd(dq_storage);
 			dpaa2_dev_rx_print_parser_result(priv, fd);
 
-			if (unlikely(DPAA2_FD_GET_FORMAT(fd) == qbman_fd_sg))
-				bufs[num_rx] = dpaa2_dev_sg_fd_to_mbuf(priv, fd);
-			else
-				bufs[num_rx] = dpaa2_dev_fd_to_mbuf(priv, fd);
+			bufs[num_rx] = dpaa2_dev_fd_to_mbuf(priv, fd);
 
 #if defined(RTE_LIBRTE_IEEE1588)
 		if (bufs[num_rx]->ol_flags & RTE_MBUF_F_RX_IEEE1588_TMST) {
@@ -1699,17 +1667,25 @@ static void enable_tx_tstamp(struct qbman_fd *fd)
 
 void
 dpaa2_dev_free_eqresp_buf(uint16_t eqresp_ci,
-	struct dpaa2_queue *dpaa2_q)
+	struct dpaa2_queue *dpaa2_q __rte_unused)
 {
-	const struct dpaa2_dev_priv *priv = dpaa2_q->eth_data->dev_private;
 	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
 	struct qbman_fd *fd;
 	struct rte_mbuf *m;
+	void *v_addr;
 
 	fd = qbman_result_eqresp_fd(&dpio_dev->eqresp[eqresp_ci]);
 
-	m = dpaa2_dev_fd_to_mbuf(priv, fd);
-	rte_pktmbuf_free(m);
+	v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
+	m = DPAA2_INLINE_MBUF_FROM_BUF(v_addr,
+		rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
+	m->ol_flags = 0;
+	rte_mbuf_refcnt_set(m, 1);
+#ifdef RTE_LIBRTE_MEMPOOL_DEBUG
+	rte_mempool_check_cookies(rte_mempool_from_obj((void *)m),
+		(void **)&m, 1, 1);
+#endif
+	rte_pktmbuf_free_seg(m);
 }
 
 static __rte_always_inline struct dpaa2_queue *
