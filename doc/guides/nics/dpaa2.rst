@@ -738,6 +738,7 @@ Rx queue interrupts
 
 Rx queue interrupts (``rte_eth_dev_rx_intr_*``) let a worker sleep on a queue
 instead of busy-polling.
+Enable them by setting ``intr_conf.rxq = 1`` before configuring the port.
 Note:
 
 - Each Rx queue needs its own DPCON (notification channel),
@@ -748,16 +749,27 @@ Note:
 - ``rte_eth_dev_rx_intr_enable()`` / ``rte_eth_dev_rx_intr_disable()``
   drive the per-lcore QBMan software portal
   and must be called from the lcore that polls the queue.
+  Before transferring a queue to another lcore, disable its interrupts,
+  remove its epoll registration and stop queue accesses on the old worker.
+  Enable on the new worker and register its actual fd.
+  Stop receive callers and interrupt waiters before queue release or teardown.
   The application must call ``rte_eth_dev_rx_intr_disable()`` on that lcore
   before stopping or closing the port.
-- The queue's interrupt fd is bound when the queue is armed
-  (it follows the polling lcore's portal), not at queue setup.
-  The application must therefore arm a queue with ``rte_eth_dev_rx_intr_enable()``
-  before adding it to an epoll set with ``rte_eth_dev_rx_intr_ctl_q()``;
-  registering before arming would watch an unbound fd.
-  Several queues pinned to the same lcore share one portal fd,
-  so ``rte_eth_dev_rx_intr_ctl_q()`` returns ``-EEXIST`` after the first;
-  treat it as success.
+- Queue setup creates a registration eventfd, allowing the worker to call
+  ``rte_eth_dev_rx_intr_ctl_q()`` before its first
+  ``rte_eth_dev_rx_intr_enable()``. First enable replaces that registration
+  with a queue-owned duplicate of the DPIO eventfd, preserving the epoll instance
+  and application data, then closes the initial registration fd.
+  Queue fd numbers are distinct, including across ports sharing the same DPIO;
+  their underlying eventfd and interrupt source remain shared. A wakeup may
+  therefore require polling any of that worker's queues.
+  The duplicate is retained until rebinding or device close; the driver never
+  closes the DPIO's original fd or the application's epoll instance.
+  Failed binding restores the previous registration where possible and
+  returns an error; if rollback also fails, re-register before retrying.
+  Check enable errors and keep polling rather than sleeping on failure.
+  Applications registering raw fds outside ``rte_eth_dev_rx_intr_ctl_q()``
+  must still enable first, then obtain the actual DPIO fd.
 - The Rx error queue (``drv_err_queue`` devarg) is not drained
   while a queue runs in interrupt mode.
 - The DPIO MSI is pinned to the polling core as a best-effort latency optimisation

@@ -340,6 +340,7 @@ struct __rte_cache_aligned dpaa2_queue {
 	 * its ethrx portal, arms the DQRI, and drains by channel volatile pull.
 	 */
 	struct dpaa2_dpcon_dev *napi_dpcon;	/*!< notif channel, NULL = napi off */
+	int32_t napi_registration_fd;		/*!< owned registration eventfd/alias, or -1 */
 	RTE_ATOMIC(struct dpaa2_dpio_dev *) napi_sub_dpio;	/*!< subscribed portal or NULL */
 	uint8_t napi_armed;			/*!< this queue requests DQRI wakeups */
 };

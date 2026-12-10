@@ -5,6 +5,8 @@
 
 #include <time.h>
 #include <net/if.h>
+#include <fcntl.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 #include <errno.h>
 
@@ -16,6 +18,7 @@
 #include <rte_memcpy.h>
 #include <rte_string_fns.h>
 #include <rte_cycles.h>
+#include <rte_epoll.h>
 #include <rte_kvargs.h>
 #include <dev_driver.h>
 #include <bus_fslmc_driver.h>
@@ -574,6 +577,7 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 		mc_q->tc_index = i / priv->dist_queues;
 		mc_q->flow_id = i % priv->dist_queues;
 		mc_q->fqid = DPAA2_INVALID_FQ_ID;
+		mc_q->napi_registration_fd = -1;
 		priv->rx_vq[i] = mc_q++;
 		dpaa2_q = priv->rx_vq[i];
 		ret = dpaa2_queue_storage_alloc(dpaa2_q,
@@ -689,6 +693,42 @@ dpaa2_clear_queue_active_dps(struct dpaa2_queue *q, int num_lcores)
 
 static void dpaa2_dev_rx_queue_intr_unbind(struct dpaa2_queue *dpaa2_q);
 
+static int
+dpaa2_unregister_rx_intr(struct rte_eth_dev *dev)
+{
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	struct rte_epoll_event *event;
+	int i, ret, first_error = 0;
+
+	if (!dev->intr_handle || !priv->q_base)
+		return 0;
+	for (i = 0; i < priv->nb_rx_queues; i++) {
+		event = rte_intr_elist_index_get(dev->intr_handle, i);
+		if (!event) {
+			ret = -rte_errno;
+			DPAA2_PMD_ERR("rxq %d: cannot get epoll registration: %d", i, ret);
+			if (!first_error)
+				first_error = ret;
+		} else if (rte_atomic_load_explicit(&event->status,
+				rte_memory_order_acquire) != RTE_EPOLL_INVALID) {
+			ret = rte_intr_rx_ctl(dev->intr_handle, event->epfd,
+				RTE_INTR_EVENT_DEL, i + RTE_INTR_VEC_RXTX_OFFSET, NULL);
+			if (ret) {
+				DPAA2_PMD_ERR("rxq %d: interrupt epoll cleanup failed: %d", i, ret);
+				if (!first_error)
+					first_error = ret;
+			}
+		}
+		ret = rte_intr_efds_index_set(dev->intr_handle, i, -1);
+		if (ret) {
+			DPAA2_PMD_ERR("rxq %d: interrupt fd cleanup failed: %d", i, ret);
+			if (!first_error)
+				first_error = ret;
+		}
+	}
+	return first_error;
+}
+
 static void
 dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 {
@@ -703,6 +743,13 @@ dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 		/* cleaning up queue storage */
 		for (i = 0; i < priv->nb_rx_queues; i++) {
 			dpaa2_q = priv->rx_vq[i];
+			if (dpaa2_q->napi_registration_fd >= 0) {
+				if (close(dpaa2_q->napi_registration_fd)) {
+					DPAA2_PMD_ERR("rxq %d: registration fd close failed: %s",
+						i, strerror(errno));
+				}
+				dpaa2_q->napi_registration_fd = -1;
+			}
 			if (dpaa2_q->napi_dpcon) {	/* release the rx-intr channel */
 				dpaa2_dev_rx_queue_intr_unbind(dpaa2_q);
 				rte_dpaa2_free_dpcon_dev(dpaa2_q->napi_dpcon);
@@ -1066,6 +1113,123 @@ dpaa2_dev_rx_cg_taildrop_sync(struct rte_eth_dev *dev)
 	return 0;
 }
 
+static int
+dpaa2_napi_intr_fd_set(struct rte_eth_dev *dev, uint16_t queue_id, int fd)
+{
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	struct dpaa2_queue *rxq = priv->rx_vq[queue_id];
+	struct rte_intr_handle *intr = dev->intr_handle;
+	struct rte_epoll_event *event;
+	uint32_t status;
+	int old_fd, old_vec, vec = queue_id + RTE_INTR_VEC_RXTX_OFFSET;
+	int epfd, ret, rollback_ret;
+	void *data;
+	bool registered;
+
+	if (fd < 0) {
+		ret = -EBADF;
+		goto error;
+	}
+	event = rte_intr_elist_index_get(intr, queue_id);
+	if (!event) {
+		ret = -rte_errno;
+		goto error;
+	}
+	old_vec = rte_intr_vec_list_index_get(intr, queue_id);
+	if (old_vec < 0) {
+		ret = old_vec;
+		goto error;
+	}
+	old_fd = rte_intr_efds_index_get(intr, queue_id);
+	if (old_fd == fd && old_vec == vec)
+		return 0;
+	status = rte_atomic_load_explicit(&event->status, rte_memory_order_acquire);
+	if (status != RTE_EPOLL_INVALID && status != RTE_EPOLL_VALID) {
+		ret = -EBUSY;
+		goto error;
+	}
+	registered = status == RTE_EPOLL_VALID;
+	epfd = registered ? event->epfd : -1;
+	data = registered ? event->epdata.data : NULL;
+	if (registered) {
+		/* Only replace this queue's independently owned descriptor. */
+		if (old_fd != rxq->napi_registration_fd || old_vec != vec) {
+			DPAA2_PMD_ERR("rxq %u: unregister the borrowed fd before changing DPIO",
+				queue_id);
+			return -EBUSY;
+		}
+		ret = rte_intr_rx_ctl(intr, epfd, RTE_INTR_EVENT_DEL, old_vec, NULL);
+		if (ret)
+			goto error;
+	}
+	ret = rte_intr_vec_list_index_set(intr, queue_id, vec);
+	if (!ret)
+		ret = rte_intr_efds_index_set(intr, queue_id, fd);
+	if (!ret && registered) {
+		ret = rte_intr_rx_ctl(intr, epfd, RTE_INTR_EVENT_ADD, vec, data);
+		if (ret == -EEXIST)
+			ret = 0;
+	}
+	if (!ret)
+		return 0;
+
+	rollback_ret = rte_intr_vec_list_index_set(intr, queue_id, old_vec);
+	if (!rollback_ret)
+		rollback_ret = rte_intr_efds_index_set(intr, queue_id, old_fd);
+	if (!rollback_ret && registered) {
+		rollback_ret = rte_intr_rx_ctl(intr, epfd, RTE_INTR_EVENT_ADD, old_vec, data);
+		if (rollback_ret == -EEXIST)
+			rollback_ret = 0;
+	}
+	if (rollback_ret) {
+		DPAA2_PMD_ERR("rxq %u: eventfd registration rollback failed: %d",
+			queue_id, rollback_ret);
+	}
+error:
+	DPAA2_PMD_ERR("rxq %u: eventfd binding failed: %d", queue_id, ret);
+	return ret;
+}
+
+static int
+dpaa2_napi_intr_fd_prepare(struct rte_eth_dev *dev, uint16_t queue_id)
+{
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	struct dpaa2_queue *rxq = priv->rx_vq[queue_id];
+	struct rte_epoll_event *event;
+	bool allocated = rxq->napi_registration_fd < 0;
+	int fd, ret;
+
+	event = rte_intr_elist_index_get(dev->intr_handle, queue_id);
+	if (!event) {
+		ret = -rte_errno;
+		DPAA2_PMD_ERR("rxq %u: cannot get epoll registration: %d", queue_id, ret);
+		return ret;
+	}
+	if (rte_atomic_load_explicit(&event->status, rte_memory_order_acquire) ==
+		RTE_EPOLL_VALID)
+		return 0;
+	fd = rxq->napi_registration_fd;
+	if (allocated) {
+		fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		if (fd < 0) {
+			ret = -errno;
+			DPAA2_PMD_ERR("rxq %u: cannot create registration eventfd: %d",
+				queue_id, ret);
+			return ret;
+		}
+	}
+	ret = dpaa2_napi_intr_fd_set(dev, queue_id, fd);
+	if (ret) {
+		if (allocated && close(fd)) {
+			DPAA2_PMD_ERR("rxq %u: registration fd rollback close failed: %s",
+				queue_id, strerror(errno));
+		}
+		return ret;
+	}
+	rxq->napi_registration_fd = fd;
+	return 0;
+}
+
 /* Function to setup RX flow information. It contains traffic class ID,
  * flow ID, destination configuration etc.
  */
@@ -1262,6 +1426,11 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 			       nb_rx_desc);
 	}
 
+	if (dev->data->dev_conf.intr_conf.rxq) {
+		ret = dpaa2_napi_intr_fd_prepare(dev, rx_queue_id);
+		if (ret)
+			goto err_free_dpcon;
+	}
 	dpaa2_q->mb_pool = mb_pool;
 	dpaa2_q->bp_array = rte_dpaa2_bpid_info;
 	dev->data->rx_queues[rx_queue_id] = dpaa2_q;
@@ -1874,7 +2043,7 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 {
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct fsl_mc_io *dpni = dev->process_private;
-	int i, ret;
+	int i, ret, cleanup_ret;
 	struct rte_eth_link link;
 	dpaa2_eth_eventq_cleanup_t cleanup;
 
@@ -1905,6 +2074,10 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 		DPAA2_PMD_WARN("Already closed or not started");
 		return -EINVAL;
 	}
+
+	cleanup_ret = dpaa2_unregister_rx_intr(dev);
+	if (dev->intr_handle && priv->q_base)
+		rte_intr_free_epoll_fd(dev->intr_handle);
 
 	dpaa2_tm_deinit(dev);
 	dpaa2_flow_clean(dev);
@@ -1955,7 +2128,7 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 	priv->cnt_values_dma_mem = NULL;
 
 	DPAA2_PMD_INFO("%s: netdev deleted", dev->data->name);
-	return 0;
+	return cleanup_ret;
 }
 
 static int
@@ -3479,7 +3652,7 @@ dpaa2_napi_subscribe(struct rte_eth_dev *dev, uint16_t queue_id,
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct dpaa2_queue *dpaa2_q = priv->rx_vq[queue_id];
 	uint16_t chid = dpaa2_q->napi_dpcon->qbman_ch_id;
-	int ret;
+	int fd, old_fd, ret;
 
 	if (old) {
 		/* re-home: CDAN already off old (-EBUSY ensures it was disabled
@@ -3507,13 +3680,26 @@ dpaa2_napi_subscribe(struct rte_eth_dev *dev, uint16_t queue_id,
 	}
 	DPAA2_PMD_DEBUG("napi-cdan rxq=%u dpio=%u chid=%u",
 		queue_id, dpio->index, chid);
-	/* point the queue's eventfd at the portal DQRI fd for the generic epoll */
-	if (rte_intr_vec_list_index_set(dev->intr_handle, queue_id,
-			queue_id + RTE_INTR_VEC_RXTX_OFFSET) ||
-	    rte_intr_efds_index_set(dev->intr_handle, queue_id,
-			rte_intr_fd_get(dpio->intr_handle))) {
-		DPAA2_PMD_ERR("napi: efd wiring rxq %d", queue_id);
-		return -EIO;
+	/* Distinct descriptors isolate epoll registrations across ports/queues. */
+	fd = fcntl(rte_intr_fd_get(dpio->intr_handle), F_DUPFD_CLOEXEC, 0);
+	if (fd < 0) {
+		ret = -errno;
+		DPAA2_PMD_ERR("rxq %u: cannot duplicate DPIO interrupt fd: %d", queue_id, ret);
+		return ret;
+	}
+	ret = dpaa2_napi_intr_fd_set(dev, queue_id, fd);
+	if (ret) {
+		if (close(fd)) {
+			DPAA2_PMD_ERR("rxq %u: interrupt alias rollback close failed: %s",
+				queue_id, strerror(errno));
+		}
+		return ret;
+	}
+	old_fd = dpaa2_q->napi_registration_fd;
+	dpaa2_q->napi_registration_fd = fd;
+	if (old_fd >= 0 && close(old_fd)) {
+		ret = -errno;
+		DPAA2_PMD_ERR("rxq %u: previous registration fd close failed: %d", queue_id, ret);
 	}
 	rte_atomic_store_explicit(&dpaa2_q->napi_sub_dpio, dpio,
 			rte_memory_order_release);
@@ -3521,7 +3707,7 @@ dpaa2_napi_subscribe(struct rte_eth_dev *dev, uint16_t queue_id,
 	 * the same core the worker sleeps on, instead of the default spread.
 	 */
 	dpaa2_dpio_affine_intr_to_core(dpio->hw_id);
-	return 0;
+	return ret;
 }
 
 static int
