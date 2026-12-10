@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
- *   Copyright 2017, 2020, 2023 NXP
+ *   Copyright 2017, 2020, 2023, 2026 NXP
  *
  */
 
@@ -45,19 +45,25 @@ static struct dpaa2_dpci_dev *get_dpci_from_id(uint32_t dpci_id)
 }
 
 static int
-rte_dpaa2_create_dpci_device(int vdev_fd __rte_unused,
+dpaa2_create_dpci_device(int vdev_fd __rte_unused,
 	struct vfio_device_info *obj_info __rte_unused,
 	struct rte_dpaa2_device *obj)
 {
 	struct dpaa2_dpci_dev *dpci_node;
 	struct dpci_attr attr;
+	struct dpci_peer_attr peer_attr;
 	struct dpci_rx_queue_cfg rx_queue_cfg;
 	struct dpci_rx_queue_attr rx_attr;
 	struct dpci_tx_queue_attr tx_attr;
-	int ret, i, dpci_id = obj->object_id;
+	uint32_t tx_fqids[DPCI_PRIO_NUM];
+	int ret, i, dpci_id = obj->object_id, err;
+	struct dpaa2_queue *rxq;
+
+	memset(&attr, 0, sizeof(struct dpci_attr));
+	memset(&peer_attr, 0, sizeof(struct dpci_peer_attr));
 
 	/* Allocate DPAA2 dpci handle */
-	dpci_node = rte_malloc(NULL, sizeof(struct dpaa2_dpci_dev), 0);
+	dpci_node = rte_zmalloc(NULL, sizeof(struct dpaa2_dpci_dev), 0);
 	if (!dpci_node) {
 		DPAA2_BUS_ERR("Memory allocation failed for DPCI Device");
 		return -ENOMEM;
@@ -65,88 +71,159 @@ rte_dpaa2_create_dpci_device(int vdev_fd __rte_unused,
 
 	/* Open the dpci object */
 	dpci_node->dpci.regs = dpaa2_get_mcp_ptr(MC_PORTAL_INDEX);
-	ret = dpci_open(&dpci_node->dpci,
-			CMD_PRI_LOW, dpci_id, &dpci_node->token);
+	ret = dpci_open(&dpci_node->dpci, CMD_PRI_LOW, dpci_id, &dpci_node->token);
 	if (ret) {
 		DPAA2_BUS_ERR("Resource alloc failure with err code: %d", ret);
-		goto err;
+		goto open_err;
 	}
 
 	/* Get the device attributes */
 	ret = dpci_get_attributes(&dpci_node->dpci,
-				  CMD_PRI_LOW, dpci_node->token, &attr);
-	if (ret != 0) {
+		CMD_PRI_LOW, dpci_node->token, &attr);
+	if (ret) {
 		DPAA2_BUS_ERR("Reading device failed with err code: %d", ret);
-		goto err;
+		goto open_err;
+	} else {
+		if (dpci_id != attr.id) {
+			DPAA2_BUS_ERR("DPCI.%d returned unexpected ID %d", dpci_id, attr.id);
+			ret = -EINVAL;
+			goto open_err;
+		}
+		if (!attr.num_of_priorities || attr.num_of_priorities > DPCI_PRIO_NUM) {
+			DPAA2_BUS_ERR("DPCI.%d invalid Rx priority count %u",
+				dpci_id, attr.num_of_priorities);
+			ret = -EINVAL;
+			goto open_err;
+		}
+		dpci_node->dpci_id = attr.id;
+		dpci_node->rx_queue_num = attr.num_of_priorities;
 	}
 
-	for (i = 0; i < DPAA2_DPCI_MAX_QUEUES; i++) {
-		struct dpaa2_queue *rxq;
-
-		memset(&rx_queue_cfg, 0, sizeof(struct dpci_rx_queue_cfg));
-		ret = dpci_set_rx_queue(&dpci_node->dpci,
-					CMD_PRI_LOW,
-					dpci_node->token,
-					i, &rx_queue_cfg);
-		if (ret) {
-			DPAA2_BUS_ERR("Setting Rx queue failed with err code: %d",
-				      ret);
-			goto err;
+	if (dpci_node->rx_queue_num) {
+		dpci_node->rx_queue = rte_zmalloc(NULL,
+			sizeof(struct dpaa2_queue) * dpci_node->rx_queue_num, 0);
+		if (!dpci_node->rx_queue) {
+			DPAA2_BUS_ERR("DPCI.%d alloc rxq failed!", dpci_id);
+			ret = -ENOMEM;
+			goto open_err;
 		}
+	}
 
-		/* Allocate DQ storage for the DPCI Rx queues */
+	for (i = 0; i < dpci_node->rx_queue_num; i++) {
 		rxq = &dpci_node->rx_queue[i];
 		ret = dpaa2_queue_storage_alloc(rxq, 1);
-		if (ret)
-			goto err;
+		if (ret) {
+			DPAA2_BUS_ERR("DPCI.%d Rx queue%d storage allocation failed: %d",
+				dpci_id, i, ret);
+			goto queue_err;
+		}
+
+		memset(&rx_queue_cfg, 0, sizeof(struct dpci_rx_queue_cfg));
+		rx_queue_cfg.options = DPCI_QUEUE_OPT_DEST | DPCI_QUEUE_OPT_USER_CTX;
+		rx_queue_cfg.user_ctx = (uint64_t)&dpci_node->rx_queue[i];
+		rx_queue_cfg.dest_cfg.dest_type = DPCI_DEST_NONE;
+		ret = dpci_set_rx_queue(&dpci_node->dpci, CMD_PRI_LOW,
+			dpci_node->token, i, &rx_queue_cfg);
+		if (ret) {
+			DPAA2_BUS_ERR("Setting Rx queue failed with err code: %d", ret);
+			goto queue_err;
+		}
+
+		ret = dpci_get_rx_queue(&dpci_node->dpci, CMD_PRI_LOW,
+			dpci_node->token, i, &rx_attr);
+		if (ret) {
+			DPAA2_BUS_ERR("Rx queue fetch failed with err code: %d", ret);
+			goto queue_err;
+		}
+		dpci_node->rx_queue[i].fqid = rx_attr.fqid;
 	}
 
 	/* Enable the device */
-	ret = dpci_enable(&dpci_node->dpci,
-			  CMD_PRI_LOW, dpci_node->token);
-	if (ret != 0) {
+	ret = dpci_enable(&dpci_node->dpci, CMD_PRI_LOW, dpci_node->token);
+	if (ret) {
 		DPAA2_BUS_ERR("Enabling device failed with err code: %d", ret);
-		goto err;
+		goto enable_err;
 	}
 
-	for (i = 0; i < DPAA2_DPCI_MAX_QUEUES; i++) {
-		/* Get the Rx FQID's */
-		ret = dpci_get_rx_queue(&dpci_node->dpci,
-					CMD_PRI_LOW,
-					dpci_node->token, i,
-					&rx_attr);
-		if (ret != 0) {
-			DPAA2_BUS_ERR("Rx queue fetch failed with err code: %d",
-				      ret);
-			goto err;
+	ret = dpci_get_peer_attributes(&dpci_node->dpci,
+		CMD_PRI_LOW, dpci_node->token, &peer_attr);
+	if (ret) {
+		DPAA2_BUS_ERR("Getting peer failed with err code: %d", ret);
+		goto enable_err;
+	} else if (peer_attr.peer_id < 0) {
+		DPAA2_BUS_INFO("DPCI.%d has no peer, self connected.", dpci_node->dpci_id);
+		/** Connect to self.*/
+		dpci_node->peer_id = dpci_node->dpci_id;
+		dpci_node->tx_queue_num = dpci_node->rx_queue_num;
+	} else {
+		dpci_node->peer_id = peer_attr.peer_id;
+		/* Some MC versions report the local priority count as the peer's. */
+		for (i = 0; i < DPCI_PRIO_NUM; i++) {
+			ret = dpci_get_tx_queue(&dpci_node->dpci, CMD_PRI_LOW,
+				dpci_node->token, i, &tx_attr);
+			if (ret) {
+				DPAA2_BUS_ERR("DPCI.%d Tx queue%d fetch failed: %d",
+					dpci_id, i, ret);
+				goto enable_err;
+			}
+			if (tx_attr.fqid == DPCI_FQID_NOT_VALID)
+				break;
+			tx_fqids[i] = tx_attr.fqid;
+			dpci_node->tx_queue_num++;
 		}
-		dpci_node->rx_queue[i].fqid = rx_attr.fqid;
-
-		ret = dpci_get_tx_queue(&dpci_node->dpci,
-					CMD_PRI_LOW,
-					dpci_node->token, i,
-					&tx_attr);
-		if (ret != 0) {
-			DPAA2_BUS_ERR("Reading device failed with err code: %d",
-				      ret);
-			goto err;
+		if (!dpci_node->tx_queue_num) {
+			DPAA2_BUS_ERR("DPCI.%d peer %u has no usable Tx queues",
+				dpci_id, dpci_node->peer_id);
+			ret = -ENODEV;
+			goto enable_err;
 		}
-		dpci_node->tx_queue[i].fqid = tx_attr.fqid;
 	}
 
-	dpci_node->dpci_id = dpci_id;
+	if (dpci_node->tx_queue_num) {
+		dpci_node->tx_queue = rte_zmalloc(NULL,
+			sizeof(struct dpaa2_queue) * dpci_node->tx_queue_num, 0);
+		if (!dpci_node->tx_queue) {
+			DPAA2_BUS_ERR("DPCI.%d alloc txq failed!", dpci_id);
+			ret = -ENOMEM;
+			goto enable_err;
+		}
+	}
+
+	for (i = 0; i < dpci_node->tx_queue_num; i++) {
+		if (dpci_node->peer_id != dpci_node->dpci_id)
+			dpci_node->tx_queue[i].fqid = tx_fqids[i];
+		else
+			dpci_node->tx_queue[i].fqid = dpci_node->rx_queue[i].fqid;
+	}
+
 	rte_atomic_store_explicit(&dpci_node->in_use, 0, rte_memory_order_relaxed);
 
 	TAILQ_INSERT_TAIL(&dpci_dev_list, dpci_node, next);
 
 	return 0;
 
-err:
-	for (i = 0; i < DPAA2_DPCI_MAX_QUEUES; i++) {
-		struct dpaa2_queue *rxq = &dpci_node->rx_queue[i];
-
+enable_err:
+	if (dpci_node->tx_queue)
+		rte_free(dpci_node->tx_queue);
+	err = dpci_disable(&dpci_node->dpci, CMD_PRI_LOW, dpci_node->token);
+	if (err) {
+		DPAA2_BUS_ERR("Failed(%d) to disable dpci.%d in error rollback",
+			err, dpci_node->dpci_id);
+	}
+queue_err:
+	for (i = 0; i < dpci_node->rx_queue_num; i++) {
+		rxq = &dpci_node->rx_queue[i];
 		dpaa2_queue_storage_free(rxq, 1);
 	}
+	if (dpci_node->rx_queue)
+		rte_free(dpci_node->rx_queue);
+open_err:
+	err = dpci_close(&dpci_node->dpci, CMD_PRI_LOW, dpci_node->token);
+	if (err) {
+		DPAA2_BUS_ERR("Failed(%d) to close dpci.%d in error rollback",
+			err, dpci_node->dpci_id);
+	}
+
 	rte_free(dpci_node);
 
 	return ret;
@@ -156,14 +233,14 @@ RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_alloc_dpci_dev)
 struct dpaa2_dpci_dev *rte_dpaa2_alloc_dpci_dev(void)
 {
 	struct dpaa2_dpci_dev *dpci_dev = NULL;
+	uint16_t expected;
 
 	/* Get DPCI dev handle from list using index */
 	TAILQ_FOREACH(dpci_dev, &dpci_dev_list, next) {
-		uint16_t expected = 0;
-
+		expected = 0;
 		if (rte_atomic_compare_exchange_strong_explicit(&dpci_dev->in_use,
-				&expected, 1, rte_memory_order_acquire,
-				rte_memory_order_relaxed))
+			&expected, 1, rte_memory_order_acquire,
+			rte_memory_order_relaxed))
 			break;
 	}
 
@@ -174,37 +251,160 @@ RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_free_dpci_dev)
 void rte_dpaa2_free_dpci_dev(struct dpaa2_dpci_dev *dpci)
 {
 	struct dpaa2_dpci_dev *dpci_dev = NULL;
+	uint16_t i;
 
 	/* Match DPCI handle and mark it free */
 	TAILQ_FOREACH(dpci_dev, &dpci_dev_list, next) {
-		if (dpci_dev == dpci) {
-			rte_atomic_store_explicit(&dpci_dev->in_use, 0,
-						  rte_memory_order_release);
-			return;
+		if (dpci_dev != dpci)
+			continue;
+		for (i = 0; i < dpci_dev->rx_queue_num; i++) {
+			if (dpci_dev->rx_queue[i].cb) {
+				DPAA2_BUS_ERR("DPCI.%d Rx queue%d is still attached",
+					dpci_dev->dpci_id, i);
+				return;
+			}
 		}
+		rte_atomic_fetch_sub_explicit(&dpci_dev->in_use, 1,
+			rte_memory_order_acq_rel);
+		return;
 	}
 }
 
-
 static void
-rte_dpaa2_close_dpci_device(int object_id)
+dpaa2_close_dpci_device(int object_id)
 {
 	struct dpaa2_dpci_dev *dpci_dev = NULL;
+	struct dpaa2_queue *rxq;
+	uint16_t i;
+	int ret;
 
 	dpci_dev = get_dpci_from_id((uint32_t)object_id);
-
-	if (dpci_dev) {
-		rte_dpaa2_free_dpci_dev(dpci_dev);
-		dpci_close(&dpci_dev->dpci, CMD_PRI_LOW, dpci_dev->token);
-		TAILQ_REMOVE(&dpci_dev_list, dpci_dev, next);
-		rte_free(dpci_dev);
+	if (!dpci_dev) {
+		DPAA2_BUS_ERR("dpci.%d was not created?", object_id);
+		return;
 	}
+
+	if (rte_atomic_load_explicit(&dpci_dev->in_use, rte_memory_order_relaxed)) {
+		DPAA2_BUS_ERR("DPCI.%u is still owned", dpci_dev->dpci_id);
+		return;
+	}
+	ret = dpci_disable(&dpci_dev->dpci, CMD_PRI_LOW, dpci_dev->token);
+	if (ret) {
+		DPAA2_BUS_ERR("Failed(%d) to disable dpci.%d", ret, dpci_dev->dpci_id);
+		return;
+	}
+	for (i = 0; i < dpci_dev->rx_queue_num; i++) {
+		rxq = &dpci_dev->rx_queue[i];
+		dpaa2_queue_storage_free(rxq, 1);
+	}
+	rte_free(dpci_dev->rx_queue);
+	rte_free(dpci_dev->tx_queue);
+	ret = dpci_close(&dpci_dev->dpci, CMD_PRI_LOW, dpci_dev->token);
+	if (ret)
+		DPAA2_BUS_ERR("Failed(%d) to close dpci.%d", ret, dpci_dev->dpci_id);
+	TAILQ_REMOVE(&dpci_dev_list, dpci_dev, next);
+	rte_free(dpci_dev);
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_dpci_link_attach)
+int
+rte_dpaa2_dpci_link_attach(struct dpaa2_dpci_dev *dpci_dev,
+	enum dpci_dest dest_type, uint32_t dest_id, uint8_t priority,
+	dpaa2_queue_cb_dqrr_t *rx_cb, struct dpaa2_queue **txq)
+{
+	struct dpci_rx_queue_cfg rx_queue_cfg;
+	uint16_t i;
+	int ret;
+	struct dpaa2_dpci_dev *peer_dpci;
+
+	if (!rx_cb) {
+		DPAA2_BUS_ERR("DPCI.%d attach requires an Rx callback",
+			dpci_dev->dpci_id);
+		return -EINVAL;
+	}
+
+	memset(&rx_queue_cfg, 0, sizeof(struct dpci_rx_queue_cfg));
+	if (dpci_dev->dpci_id == dpci_dev->peer_id) {
+		peer_dpci = dpci_dev;
+	} else {
+		peer_dpci = get_dpci_from_id(dpci_dev->peer_id);
+		if (!peer_dpci) {
+			DPAA2_BUS_ERR("Get peer of DPCI.%d failed", dpci_dev->dpci_id);
+			return -ENODEV;
+		}
+		if (peer_dpci->peer_id != dpci_dev->dpci_id ||
+			peer_dpci->tx_queue_num != dpci_dev->rx_queue_num) {
+			DPAA2_BUS_ERR("DPCI.%d peer %u has inconsistent queue mapping",
+				dpci_dev->dpci_id, peer_dpci->dpci_id);
+			return -EINVAL;
+		}
+	}
+
+	/*Do settings to get the frame on a DPCON object*/
+	rx_queue_cfg.options = DPCI_QUEUE_OPT_DEST |
+		  DPCI_QUEUE_OPT_USER_CTX;
+	rx_queue_cfg.dest_cfg.dest_type = dest_type;
+	rx_queue_cfg.dest_cfg.dest_id = dest_id;
+	rx_queue_cfg.dest_cfg.priority = priority;
+	rx_queue_cfg.order_preservation_en = 0;
+
+	for (i = 0; i < dpci_dev->rx_queue_num; i++) {
+		if (!dpci_dev->rx_queue[i].cb)
+			break;
+	}
+	if (i >= dpci_dev->rx_queue_num || i >= peer_dpci->tx_queue_num) {
+		DPAA2_BUS_ERR("DPCI.%d No queue pair available!", dpci_dev->dpci_id);
+		return -EBUSY;
+	}
+
+	rx_queue_cfg.user_ctx = (uint64_t)(&dpci_dev->rx_queue[i]);
+	ret = dpci_set_rx_queue(&dpci_dev->dpci, CMD_PRI_LOW,
+		dpci_dev->token, i, &rx_queue_cfg);
+	if (ret) {
+		DPAA2_BUS_ERR("DPCI.%d Rx queue%d setup failed: err(%d)",
+			dpci_dev->dpci_id, i, ret);
+		return ret;
+	}
+	dpci_dev->rx_queue[i].cb = rx_cb;
+
+	/* The peer's Tx queue targets the local Rx queue configured above. */
+	if (txq)
+		*txq = &peer_dpci->tx_queue[i];
+
+	return 0;
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_dpci_link_detach)
+int
+rte_dpaa2_dpci_link_detach(struct dpaa2_dpci_dev *dpci_dev)
+{
+	struct dpci_rx_queue_cfg cfg = {
+		.options = DPCI_QUEUE_OPT_DEST | DPCI_QUEUE_OPT_USER_CTX,
+		.dest_cfg = { .dest_type = DPCI_DEST_NONE },
+	};
+	uint16_t i;
+	int ret;
+
+	for (i = 0; i < dpci_dev->rx_queue_num; i++) {
+		if (!dpci_dev->rx_queue[i].cb)
+			continue;
+		ret = dpci_set_rx_queue(&dpci_dev->dpci, CMD_PRI_LOW,
+			dpci_dev->token, i, &cfg);
+		if (ret) {
+			DPAA2_BUS_ERR("DPCI.%d Rx queue%d detach failed: %d",
+				dpci_dev->dpci_id, i, ret);
+			return ret;
+		}
+		dpci_dev->rx_queue[i].cb = NULL;
+	}
+
+	return 0;
 }
 
 static struct rte_dpaa2_object rte_dpaa2_dpci_obj = {
 	.dev_type = DPAA2_CI,
-	.create = rte_dpaa2_create_dpci_device,
-	.close = rte_dpaa2_close_dpci_device,
+	.create = dpaa2_create_dpci_device,
+	.close = dpaa2_close_dpci_device,
 };
 
 RTE_PMD_REGISTER_DPAA2_OBJECT(dpci, rte_dpaa2_dpci_obj);

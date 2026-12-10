@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2018-2019, 2024 NXP
+ * Copyright 2018-2019, 2024-2026 NXP
  */
 
 #include <stdio.h>
@@ -76,6 +76,11 @@ dpaa2_cmdif_enqueue_bufs(struct rte_rawdev *dev,
 	swp = DPAA2_PER_LCORE_PORTAL;
 
 	cmdif_send_cnxt = (struct rte_dpaa2_cmdif_context *)(context);
+	if (cmdif_send_cnxt->priority >= cidev->tx_queue_num) {
+		DPAA2_CMDIF_ERR("Tx priority %u exceeds DPCI queue count %u",
+			cmdif_send_cnxt->priority, cidev->tx_queue_num);
+		return -EINVAL;
+	}
 	txq = &(cidev->tx_queue[cmdif_send_cnxt->priority]);
 
 	/* Prepare enqueue descriptor */
@@ -141,6 +146,11 @@ dpaa2_cmdif_dequeue_bufs(struct rte_rawdev *dev,
 	swp = DPAA2_PER_LCORE_PORTAL;
 
 	cmdif_rcv_cnxt = (struct rte_dpaa2_cmdif_context *)(context);
+	if (cmdif_rcv_cnxt->priority >= cidev->rx_queue_num) {
+		DPAA2_CMDIF_ERR("Rx priority %u exceeds DPCI queue count %u",
+			cmdif_rcv_cnxt->priority, cidev->rx_queue_num);
+		return -EINVAL;
+	}
 	rxq = &(cidev->rx_queue[cmdif_rcv_cnxt->priority]);
 	dq_storage = rxq->q_storage[0]->dq_storage[0];
 
