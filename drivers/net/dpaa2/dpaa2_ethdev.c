@@ -3912,35 +3912,26 @@ rte_pmd_dpaa2_set_one_step_ts(uint16_t port_id, uint16_t offset, uint8_t ch_upda
 }
 #endif
 
+static_assert(DPAA2_RX_MIN_FD_OFFSET <= RTE_PKTMBUF_HEADROOM);
+
 static int
 rte_dpaa2_probe(struct rte_dpaa2_driver *dpaa2_drv,
-		struct rte_dpaa2_device *dpaa2_dev)
+	struct rte_dpaa2_device *dpaa2_dev)
 {
 	struct rte_eth_dev *eth_dev;
 	struct dpaa2_dev_priv *dev_priv;
 	int diag;
-
-	if ((DPAA2_MBUF_HW_ANNOTATION + DPAA2_FD_PTA_SIZE) >
-		RTE_PKTMBUF_HEADROOM) {
-		DPAA2_PMD_ERR("RTE_PKTMBUF_HEADROOM(%d) < DPAA2 Annotation(%d)",
-			RTE_PKTMBUF_HEADROOM,
-			DPAA2_MBUF_HW_ANNOTATION + DPAA2_FD_PTA_SIZE);
-
-		return -EINVAL;
-	}
 
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
 		eth_dev = rte_eth_dev_allocate(dpaa2_dev->device.name);
 		if (!eth_dev)
 			return -ENODEV;
 		dev_priv = rte_zmalloc("ethdev private structure",
-				       sizeof(struct dpaa2_dev_priv),
-				       RTE_CACHE_LINE_SIZE);
-		if (dev_priv == NULL) {
-			DPAA2_PMD_CRIT(
-				"Unable to allocate memory for private data");
-			rte_eth_dev_release_port(eth_dev);
-			return -ENOMEM;
+			sizeof(struct dpaa2_dev_priv), RTE_CACHE_LINE_SIZE);
+		if (!dev_priv) {
+			DPAA2_PMD_CRIT("Unable to allocate memory for private data");
+			diag = -ENOMEM;
+			goto probe_fail;
 		}
 		eth_dev->data->dev_private = (void *)dev_priv;
 		/* Store a pointer to eth_dev in dev_private */
@@ -3969,6 +3960,7 @@ rte_dpaa2_probe(struct rte_dpaa2_driver *dpaa2_drv,
 		return 0;
 	}
 
+probe_fail:
 	rte_eth_dev_release_port(eth_dev);
 	return diag;
 }

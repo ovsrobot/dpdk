@@ -76,7 +76,6 @@
 #define DPAA2_MEMPOOL_OPS_NAME		"dpaa2"
 
 #define MAX_BPID 256
-#define DPAA2_MBUF_HW_ANNOTATION	64
 #define DPAA2_FD_PTA_SIZE		0
 
 /* we will re-use the HEADROOM for annotation in RX */
@@ -408,8 +407,6 @@ enum qbman_fd_format {
 
 #define DPAA2_INLINE_MBUF_FROM_BUF(buf, meta_data_size) \
 	((struct rte_mbuf *)((size_t)(buf) - (meta_data_size)))
-
-#define DPAA2_ASAL_VAL (DPAA2_MBUF_HW_ANNOTATION / 64)
 
 #define DPAA2_FD_SET_FORMAT(fd, format)	do {				\
 		(fd)->simple.bpid_offset &= 0xCFFFFFFF;			\

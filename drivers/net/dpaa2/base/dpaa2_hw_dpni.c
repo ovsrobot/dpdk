@@ -558,8 +558,7 @@ dpaa2_dev_set_rx_pools(struct rte_eth_dev *dev)
 	layout.private_data_size = DPAA2_FD_PTA_SIZE;
 	layout.pass_parser_result = 1;
 	layout.data_align = DPAA2_PACKET_LAYOUT_ALIGN;
-	layout.data_head_room = tot_size - DPAA2_FD_PTA_SIZE -
-				DPAA2_MBUF_HW_ANNOTATION;
+	layout.data_head_room = tot_size - DPAA2_RX_MIN_FD_OFFSET;
 	retcode = dpni_set_buffer_layout(dpni, CMD_PRI_LOW, priv->token,
 				DPNI_QUEUE_RX, &layout);
 	if (retcode) {
