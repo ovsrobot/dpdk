@@ -2108,6 +2108,10 @@ dpaa2_sec_queue_pair_release(struct rte_cryptodev *dev, uint16_t queue_pair_id)
 
 	PMD_INIT_FUNC_TRACE();
 
+	if (qp->rx_vq.event_ctx.attached) {
+		DPAA2_SEC_ERR("Detach queue pair %u before release", queue_pair_id);
+		return -EBUSY;
+	}
 	dpaa2_queue_storage_free(&qp->rx_vq, 1);
 	rte_mempool_free(qp->fle_pool);
 	rte_free(qp);
@@ -2134,6 +2138,11 @@ dpaa2_sec_queue_pair_setup(struct rte_cryptodev *dev, uint16_t qp_id,
 
 	/* If qp is already in use free ring memory and qp metadata. */
 	if (dev->data->queue_pairs[qp_id] != NULL) {
+		qp = dev->data->queue_pairs[qp_id];
+		if (qp->rx_vq.event_ctx.attached) {
+			DPAA2_SEC_ERR("Detach queue pair %u before reconfiguration", qp_id);
+			return -EBUSY;
+		}
 		DPAA2_SEC_INFO("QP already setup");
 		return 0;
 	}
@@ -3979,12 +3988,31 @@ dpaa2_sec_sym_session_clear(struct rte_cryptodev *dev __rte_unused,
 }
 
 static int
-dpaa2_sec_dev_configure(struct rte_cryptodev *dev __rte_unused,
-			struct rte_cryptodev_config *config __rte_unused)
+dpaa2_sec_all_qp_unattached(const struct rte_cryptodev *dev)
+{
+	const struct dpaa2_sec_qp *qp;
+	uint16_t i;
+
+	if (!dev->data->queue_pairs)
+		return true;
+	for (i = 0; i < dev->data->nb_queue_pairs; i++) {
+		qp = dev->data->queue_pairs[i];
+		if (qp && qp->rx_vq.event_ctx.attached)
+			return false;
+	}
+	return true;
+}
+
+static int
+dpaa2_sec_dev_configure(struct rte_cryptodev *dev,
+	struct rte_cryptodev_config *config __rte_unused)
 {
 	PMD_INIT_FUNC_TRACE();
 
-	return 0;
+	if (dpaa2_sec_all_qp_unattached(dev))
+		return 0;
+
+	return -EBUSY;
 }
 
 static int
@@ -4060,11 +4088,14 @@ dpaa2_sec_dev_stop(struct rte_cryptodev *dev)
 }
 
 static int
-dpaa2_sec_dev_close(struct rte_cryptodev *dev __rte_unused)
+dpaa2_sec_dev_close(struct rte_cryptodev *dev)
 {
 	PMD_INIT_FUNC_TRACE();
 
-	return 0;
+	if (dpaa2_sec_all_qp_unattached(dev))
+		return 0;
+
+	return -EBUSY;
 }
 
 static void
@@ -4231,16 +4262,33 @@ int
 dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 		int qp_id,
 		struct dpaa2_dpcon_dev *dpcon,
-		const struct rte_event *event)
+		const struct rte_event *event,
+		const void *event_owner)
 {
 	struct dpaa2_sec_dev_private *priv = dev->data->dev_private;
-	struct fsl_mc_io *dpseci = (struct fsl_mc_io *)priv->hw;
-	struct dpaa2_sec_qp *qp = dev->data->queue_pairs[qp_id];
+	struct fsl_mc_io *dpseci;
+	struct dpaa2_sec_qp *qp;
 	struct dpseci_rx_queue_cfg cfg;
 	uint8_t priority;
 	int ret;
-	struct dpaa2_event_ctx *ctx = &qp->rx_vq.event_ctx;
+	struct dpaa2_event_ctx *ctx;
 
+	if (!event_owner || !priv || qp_id < 0 || qp_id >= dev->data->nb_queue_pairs ||
+		!dev->data->queue_pairs || !dev->data->queue_pairs[qp_id]) {
+		DPAA2_SEC_ERR("Invalid event queue pair %d or owner", qp_id);
+		return -EINVAL;
+	}
+	qp = dev->data->queue_pairs[qp_id];
+	ctx = &qp->rx_vq.event_ctx;
+	if (ctx->attached) {
+		DPAA2_SEC_ERR("Queue pair %d already has an event destination", qp_id);
+		return -EBUSY;
+	}
+	dpseci = priv->hw;
+	if (!dpseci || !dpcon || !event) {
+		DPAA2_SEC_ERR("Crypto event attach has no local MC portal or destination");
+		return -ESTALE;
+	}
 	if (event->sched_type == RTE_SCHED_TYPE_PARALLEL)
 		ctx->cb = dpaa2_sec_process_parallel_event;
 	else if (event->sched_type == RTE_SCHED_TYPE_ATOMIC)
@@ -4252,6 +4300,7 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 
 	priority = dpaa2_event_priority(event->priority, dpcon->num_priorities);
 
+	memcpy(&ctx->ev, event, sizeof(ctx->ev));
 	memset(&cfg, 0, sizeof(struct dpseci_rx_queue_cfg));
 	cfg.options = DPSECI_QUEUE_OPT_DEST;
 	cfg.dest_cfg.dest_type = DPSECI_DEST_DPCON;
@@ -4301,7 +4350,7 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 		return ret;
 	}
 
-	memcpy(&ctx->ev, event, sizeof(struct rte_event));
+	ctx->event_owner = event_owner;
 	ctx->attached = true;
 
 	return 0;
@@ -4310,14 +4359,34 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_sec_eventq_detach)
 int
 dpaa2_sec_eventq_detach(const struct rte_cryptodev *dev,
-			int qp_id)
+			int qp_id, const void *event_owner,
+			struct dpaa2_event_ctx **event_ctx)
 {
 	struct dpaa2_sec_dev_private *priv = dev->data->dev_private;
-	struct fsl_mc_io *dpseci = (struct fsl_mc_io *)priv->hw;
-	struct dpaa2_sec_qp *qp = dev->data->queue_pairs[qp_id];
+	struct fsl_mc_io *dpseci;
+	struct dpaa2_sec_qp *qp;
+	struct dpaa2_event_ctx *ctx;
 	struct dpseci_rx_queue_cfg cfg;
 	int ret;
 
+	if (event_ctx)
+		*event_ctx = NULL;
+	if (!event_owner || !priv || qp_id < 0 || qp_id >= dev->data->nb_queue_pairs ||
+		!dev->data->queue_pairs) {
+		DPAA2_SEC_ERR("Invalid event queue pair %d or owner", qp_id);
+		return -EINVAL;
+	}
+	qp = dev->data->queue_pairs[qp_id];
+	if (!qp)
+		return 0;
+	ctx = &qp->rx_vq.event_ctx;
+	if (!ctx->attached || ctx->event_owner != event_owner)
+		return 0;
+	dpseci = priv->hw;
+	if (!dpseci) {
+		DPAA2_SEC_ERR("Crypto event detach has no local MC portal");
+		return -ESTALE;
+	}
 	memset(&cfg, 0, sizeof(struct dpseci_rx_queue_cfg));
 	cfg.options = DPSECI_QUEUE_OPT_DEST | DPSECI_QUEUE_OPT_USER_CTX;
 	cfg.dest_cfg.dest_type = DPSECI_DEST_NONE;
@@ -4329,7 +4398,10 @@ dpaa2_sec_eventq_detach(const struct rte_cryptodev *dev,
 		DPAA2_SEC_ERR("Error in dpseci_set_queue: ret: %d", ret);
 		return ret;
 	}
-	qp->rx_vq.event_ctx.attached = false;
+	ctx->attached = false;
+	ctx->event_owner = NULL;
+	if (event_ctx)
+		*event_ctx = ctx;
 
 	return 0;
 }
@@ -4376,6 +4448,9 @@ dpaa2_sec_uninit(const struct rte_cryptodev *dev)
 	int ret;
 
 	PMD_INIT_FUNC_TRACE();
+
+	if (!dpaa2_sec_all_qp_unattached(dev))
+		return -EBUSY;
 
 	/* Function is reverse of dpaa2_sec_dev_init.
 	 * It does the following:

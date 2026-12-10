@@ -67,6 +67,10 @@ New Features
   ``RTE_DPAA2_EVENT_PORT_CFG_ATOMIC`` for enqueue, dequeue and Tx adapter calls.
   Disabled by default; applications must otherwise serialize port access.
 
+  Failed bulk native Rx or crypto adapter additions now retain the successful
+  prefix instead of rolling it back. Applications must remove those bindings
+  before releasing the affected queues.
+
 * **Updated NXP DPAA2 Ethernet driver.**
 
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic

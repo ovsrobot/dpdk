@@ -439,6 +439,7 @@ struct dpaa2_dev_priv {
 	uint8_t en_loose_ordered;
 	uint8_t max_cgs;
 	uint8_t cgid_in_use[MAX_RX_QUEUES];
+	uint16_t evq_attach_num;
 
 	/* Current hash distribution size per RX TC, written by
 	 * dpaa2_setup_flow_dist_size() and read by reta_query / reta_update.
@@ -570,11 +571,14 @@ __rte_internal
 int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		int eth_rx_queue_id,
 		struct dpaa2_dpcon_dev *dpcon,
-		const struct rte_event_eth_rx_adapter_queue_conf *queue_conf);
+		const struct rte_event_eth_rx_adapter_queue_conf *queue_conf,
+		const void *event_owner);
 
+/* event_ctx is NULL unless a matching owned binding was successfully removed. */
 __rte_internal
 int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
-		int eth_rx_queue_id);
+		int eth_rx_queue_id, const void *event_owner,
+		struct dpaa2_event_ctx **event_ctx);
 
 uint16_t dpaa2_dev_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts);
 

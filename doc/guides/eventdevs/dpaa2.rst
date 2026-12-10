@@ -172,6 +172,39 @@ If a test fails before its events are reclaimed, remaining cases and
 automatic resource destruction are skipped to keep queued payloads valid.
 Quiesce workers and drain the instance before manual cleanup.
 
+Native queue bindings
+---------------------
+
+Ethernet Rx queues and crypto queue pairs record the owning event device
+using its shared data identity. A queue accepts one native event destination;
+duplicate attachment returns ``EBUSY``. Rx interrupt destinations and native
+event destinations are mutually exclusive.
+The event device tracks successful native bindings for each event queue.
+
+Bulk adapter-add failure retains the successfully configured prefix and
+returns the original error, logging the retained queue IDs.
+Quiesce producers and workers, complete application-managed draining,
+and remove that prefix through the adapter before releasing its queues.
+An add error does not imply that no bindings remain.
+
+Stop the event device and drain queued events before deleting bindings.
+Rx deletion also requires a stopped Ethernet port; crypto deletion requires
+completed outstanding crypto operations.
+Bulk deletion affects only the requested device's bindings owned by the
+requesting event device. Repeated deletion of an absent owned binding succeeds.
+For crypto queue pairs, MC detach failure preserves the binding, owner and
+counters for retry. Ethernet MC destination-reset failures remain warning-only,
+as described in the Native queue detach section.
+
+Detach native bindings before queue or device reconfiguration and release.
+Bound event queues and devices reject reconfiguration with ``EBUSY``.
+Event, Ethernet and crypto devices also reject close while bindings remain;
+crypto queue-pair release returns ``EBUSY`` until detached.
+An attached Rx queue retains its private state on release, but the ethdev core
+can still clear the public queue pointer or retire port state after a PMD error.
+Follow the binding-removal order; do not use these errors as a recovery mechanism.
+Serialize adapter configuration with native queue/device control operations.
+
 Portal lifetime
 ---------------
 

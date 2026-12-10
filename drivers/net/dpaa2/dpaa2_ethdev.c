@@ -753,6 +753,10 @@ dpaa2_eth_dev_configure(struct rte_eth_dev *dev)
 
 	PMD_INIT_FUNC_TRACE();
 
+	if (priv->evq_attach_num) {
+		DPAA2_PMD_ERR("Detach Rx event queues before reconfiguring %s", dev->data->name);
+		return -EBUSY;
+	}
 	/* interrupt mode is fixed once set; the queue count may still change */
 	if (priv->intr_mode_set &&
 	    priv->intr_mode != eth_conf->intr_conf.rxq) {
@@ -965,11 +969,15 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 	DPAA2_PMD_DEBUG("dev =%p, queue =%d, pool = %p, conf =%p",
 			dev, rx_queue_id, mb_pool, rx_conf);
 
+	dpaa2_q = priv->rx_vq[rx_queue_id];
+	if (dpaa2_q->event_ctx.attached) {
+		DPAA2_PMD_ERR("Detach Rx queue %u before reconfiguration", rx_queue_id);
+		return -EBUSY;
+	}
 	if (!mb_pool || mb_pool->ops_index != priv->mem_ops_index || !mb_pool->pool_data) {
 		DPAA2_PMD_ERR("Rx queue %u requires a DPAA2 mempool", rx_queue_id);
 		return -EINVAL;
 	}
-	dpaa2_q = priv->rx_vq[rx_queue_id];
 	for (queue_id = 0; queue_id < dev->data->nb_rx_queues; queue_id++) {
 		other_q = dev->data->rx_queues[queue_id];
 		if (queue_id == rx_queue_id || !other_q ||
@@ -1323,6 +1331,10 @@ dpaa2_dev_rx_queue_release(struct rte_eth_dev *dev, uint16_t rx_queue_id)
 	memset(&cfg, 0, sizeof(struct dpni_queue));
 	PMD_INIT_FUNC_TRACE();
 
+	if (dpaa2_q->event_ctx.attached) {
+		DPAA2_PMD_ERR("Detach Rx queue %u before release", rx_queue_id);
+		return;
+	}
 	total_nb_rx_desc -= dpaa2_q->nb_desc;
 
 	if (dpaa2_q->cgid != DPAA2_INVALID_CGID) {
@@ -1783,6 +1795,11 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
 
+	if (priv->evq_attach_num) {
+		DPAA2_PMD_ERR("Detach %u Rx event queues before closing %s",
+			priv->evq_attach_num, dev->data->name);
+		return -EBUSY;
+	}
 	if (!dpni) {
 		DPAA2_PMD_WARN("Already closed or not started");
 		return -EINVAL;
@@ -2930,17 +2947,37 @@ RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_eventq_attach)
 int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		int eth_rx_queue_id,
 		struct dpaa2_dpcon_dev *dpcon,
-		const struct rte_event_eth_rx_adapter_queue_conf *queue_conf)
+		const struct rte_event_eth_rx_adapter_queue_conf *queue_conf,
+		const void *event_owner)
 {
 	struct dpaa2_dev_priv *eth_priv = dev->data->dev_private;
 	struct fsl_mc_io *dpni = (struct fsl_mc_io *)dev->process_private;
-	struct dpaa2_queue *dpaa2_ethq = eth_priv->rx_vq[eth_rx_queue_id];
-	struct dpaa2_event_ctx *ctx = &dpaa2_ethq->event_ctx;
-	uint8_t flow_id = dpaa2_ethq->flow_id;
+	struct dpaa2_queue *dpaa2_ethq;
+	struct dpaa2_event_ctx *ctx;
+	uint8_t flow_id;
 	struct dpni_queue cfg;
 	uint8_t options, priority;
 	int ret;
 
+	if (!event_owner || !eth_priv || eth_rx_queue_id < 0 ||
+		eth_rx_queue_id >= eth_priv->nb_rx_queues ||
+		!eth_priv->rx_vq[eth_rx_queue_id] || !dev->data->rx_queues ||
+		!dev->data->rx_queues[eth_rx_queue_id]) {
+		DPAA2_PMD_ERR("Invalid Rx event queue %d or owner", eth_rx_queue_id);
+		return -EINVAL;
+	}
+	dpaa2_ethq = eth_priv->rx_vq[eth_rx_queue_id];
+	ctx = &dpaa2_ethq->event_ctx;
+	flow_id = dpaa2_ethq->flow_id;
+	if (ctx->attached || dpaa2_ethq->napi_dpcon) {
+		DPAA2_PMD_ERR("Rx queue %d already has an event or interrupt destination",
+			eth_rx_queue_id);
+		return -EBUSY;
+	}
+	if (!dpni || !dpcon || !queue_conf) {
+		DPAA2_PMD_ERR("Rx event attach has no local MC portal or destination");
+		return -ESTALE;
+	}
 	if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_PARALLEL)
 		ctx->cb = dpaa2_dev_process_parallel_event;
 	else if (queue_conf->ev.sched_type == RTE_SCHED_TYPE_ATOMIC)
@@ -2952,6 +2989,7 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 
 	priority = dpaa2_event_priority(queue_conf->ev.priority, dpcon->num_priorities);
 
+	memcpy(&ctx->ev, &queue_conf->ev, sizeof(ctx->ev));
 	memset(&cfg, 0, sizeof(struct dpni_queue));
 	options = DPNI_QUEUE_OPT_DEST;
 	cfg.destination.type = DPNI_DEST_DPCON;
@@ -2999,24 +3037,48 @@ int dpaa2_eth_eventq_attach(const struct rte_eth_dev *dev,
 		return ret;
 	}
 
-	memcpy(&ctx->ev, &queue_conf->ev, sizeof(struct rte_event));
+	ctx->event_owner = event_owner;
 	ctx->attached = true;
+	eth_priv->evq_attach_num++;
 
 	return 0;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_eth_eventq_detach)
 int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
-		int eth_rx_queue_id)
+		int eth_rx_queue_id, const void *event_owner,
+		struct dpaa2_event_ctx **event_ctx)
 {
 	struct dpaa2_dev_priv *eth_priv = dev->data->dev_private;
 	struct fsl_mc_io *dpni = (struct fsl_mc_io *)dev->process_private;
-	struct dpaa2_queue *dpaa2_ethq = eth_priv->rx_vq[eth_rx_queue_id];
-	uint8_t flow_id = dpaa2_ethq->flow_id;
+	struct dpaa2_queue *dpaa2_ethq;
+	struct dpaa2_event_ctx *ctx;
+	uint8_t flow_id;
 	struct dpni_queue cfg;
 	uint8_t options;
 	int ret;
 
+	if (event_ctx)
+		*event_ctx = NULL;
+	if (!event_owner || !eth_priv || eth_rx_queue_id < 0 ||
+		eth_rx_queue_id >= eth_priv->nb_rx_queues ||
+		!eth_priv->rx_vq[eth_rx_queue_id]) {
+		DPAA2_PMD_ERR("Invalid Rx event queue %d or owner", eth_rx_queue_id);
+		return -EINVAL;
+	}
+	dpaa2_ethq = eth_priv->rx_vq[eth_rx_queue_id];
+	ctx = &dpaa2_ethq->event_ctx;
+	if (!ctx->attached || ctx->event_owner != event_owner)
+		return 0;
+	if (dev->data->dev_started) {
+		DPAA2_PMD_ERR("Stop Ethernet port before detaching Rx queue %d", eth_rx_queue_id);
+		return -EBUSY;
+	}
+	if (!dpni || !eth_priv->evq_attach_num) {
+		DPAA2_PMD_ERR("Rx event detach has stale MC state or binding accounting");
+		return -ESTALE;
+	}
+	flow_id = dpaa2_ethq->flow_id;
 	memset(&cfg, 0, sizeof(struct dpni_queue));
 	options = DPNI_QUEUE_OPT_DEST | DPNI_QUEUE_OPT_USER_CTX;
 	cfg.destination.type = DPNI_DEST_NONE;
@@ -3028,7 +3090,11 @@ int dpaa2_eth_eventq_detach(const struct rte_eth_dev *dev,
 		DPAA2_PMD_WARN("Failed(%d) to reset rxq.%d; continue detach",
 			ret, eth_rx_queue_id);
 	}
-	dpaa2_ethq->event_ctx.attached = false;
+	ctx->attached = false;
+	ctx->event_owner = NULL;
+	eth_priv->evq_attach_num--;
+	if (event_ctx)
+		*event_ctx = ctx;
 
 	return 0;
 }

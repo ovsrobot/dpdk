@@ -937,6 +937,21 @@ dpaa2_eventdev_info_get(struct rte_eventdev *dev,
 }
 
 static int
+dpaa2_eventdev_check_bindings(const struct dpaa2_eventdev *priv)
+{
+	unsigned int i;
+
+	for (i = 0; i < RTE_DIM(priv->evq_info); i++) {
+		if (priv->evq_info[i].native_bindings) {
+			DPAA2_EVENTDEV_ERR("Detach %u native bindings from event queue%u first",
+				priv->evq_info[i].native_bindings, i);
+			return -EBUSY;
+		}
+	}
+	return 0;
+}
+
+static int
 dpaa2_eventdev_configure(const struct rte_eventdev *dev)
 {
 	struct dpaa2_eventdev *priv = dev->data->dev_private;
@@ -945,6 +960,9 @@ dpaa2_eventdev_configure(const struct rte_eventdev *dev)
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
+	ret = dpaa2_eventdev_check_bindings(priv);
+	if (ret)
+		return ret;
 	ret = dpaa2_eventdev_retry_cleanup(dev);
 	if (ret)
 		return ret;
@@ -1019,6 +1037,9 @@ dpaa2_eventdev_release_resources(struct dpaa2_eventdev *priv)
 	uint16_t i;
 	uint8_t port_id;
 
+	ret = dpaa2_eventdev_check_bindings(priv);
+	if (ret)
+		return ret;
 	rte_spinlock_lock(&priv->ports_lock);
 	for (i = 0; i < priv->ports_capacity; i++) {
 		if (priv->ev_ports[i]) {
@@ -1069,6 +1090,9 @@ dpaa2_eventdev_close(struct rte_eventdev *dev)
 		DPAA2_EVENTDEV_ERR("Stop event device before closing it");
 		return -EBUSY;
 	}
+	ret = dpaa2_eventdev_check_bindings(priv);
+	if (ret)
+		return ret;
 	while ((port = dpaa2_eventdev_port_next(priv, &slot, false, true))) {
 		ret = dpaa2_eventdev_port_cleanup(port);
 		if (ret)
@@ -1119,6 +1143,11 @@ dpaa2_eventdev_queue_setup(struct rte_eventdev *dev, uint8_t queue_id,
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
+	if (evq_info->native_bindings) {
+		DPAA2_EVENTDEV_ERR("Detach native bindings before reconfiguring event queue%u",
+			queue_id);
+		return -EBUSY;
+	}
 	switch (queue_conf->schedule_type) {
 	case RTE_SCHED_TYPE_PARALLEL:
 	case RTE_SCHED_TYPE_ATOMIC:
@@ -1142,10 +1171,13 @@ dpaa2_eventdev_queue_setup(struct rte_eventdev *dev, uint8_t queue_id,
 static void
 dpaa2_eventdev_queue_release(struct rte_eventdev *dev, uint8_t queue_id)
 {
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	RTE_SET_USED(dev);
-	RTE_SET_USED(queue_id);
+	if (priv->evq_info[queue_id].native_bindings)
+		DPAA2_EVENTDEV_ERR("Detach native bindings before releasing event queue%u",
+			queue_id);
 }
 
 static void
@@ -1323,30 +1355,58 @@ dpaa2_eventdev_eth_caps_get(const struct rte_eventdev *dev,
 }
 
 static int
-dpaa2_eventdev_eth_queue_add_all(const struct rte_eventdev *dev,
-	const struct rte_eth_dev *eth_dev,
-	const struct rte_event_eth_rx_adapter_queue_conf *queue_conf)
+dpaa2_eventdev_binding_queue(const struct rte_eventdev *dev,
+	const struct rte_event *event, struct dpaa2_eventq **evq)
 {
 	struct dpaa2_eventdev *priv = dev->data->dev_private;
-	uint8_t ev_qid = queue_conf->ev.queue_id;
-	struct dpaa2_dpcon_dev *dpcon = priv->evq_info[ev_qid].dpcon;
-	int i, ret;
+	uint8_t queue;
 
-	EVENTDEV_INIT_FUNC_TRACE();
+	if (priv->quiesced && dev->data->dev_started) {
+		DPAA2_EVENTDEV_ERR("Complete the public stop before adding native bindings");
+		return -EBUSY;
+	}
+	if (!event) {
+		DPAA2_EVENTDEV_ERR("Native binding has no event template");
+		return -EINVAL;
+	}
+	queue = event->queue_id;
+	if (queue >= priv->nb_event_queues || queue >= DPAA2_EVENT_MAX_QUEUES ||
+		!priv->evq_info[queue].valid || !priv->evq_info[queue].dpcon) {
+		DPAA2_EVENTDEV_ERR("Invalid native event queue %u", queue);
+		return -EINVAL;
+	}
+	*evq = &priv->evq_info[queue];
+	return 0;
+}
 
-	for (i = 0; i < eth_dev->data->nb_rx_queues; i++) {
-		ret = dpaa2_eth_eventq_attach(eth_dev, i, dpcon, queue_conf);
-		if (ret) {
-			DPAA2_EVENTDEV_ERR("Event queue attach failed: err(%d)", ret);
-			goto fail;
-		}
+static int
+dpaa2_eventdev_binding_del_allowed(const struct rte_eventdev *dev)
+{
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+
+	if (dev->data->dev_started || !priv->quiesced) {
+		DPAA2_EVENTDEV_ERR("Not allowed deleting bindings(start=%d, quiesced=%d)",
+			dev->data->dev_started, priv->quiesced);
+		return -EBUSY;
 	}
 	return 0;
-fail:
-	for (i = (i - 1); i >= 0 ; i--)
-		dpaa2_eth_eventq_detach(eth_dev, i);
+}
 
-	return ret;
+static int
+dpaa2_eventdev_binding_removed(struct dpaa2_eventdev *priv,
+	const struct dpaa2_event_ctx *ctx)
+{
+	uint8_t queue;
+
+	if (!ctx)
+		return 0;
+	queue = ctx->ev.queue_id;
+	if (queue >= DPAA2_EVENT_MAX_QUEUES || !priv->evq_info[queue].native_bindings) {
+		DPAA2_EVENTDEV_ERR("Detached native binding has stale event queue accounting");
+		return -ESTALE;
+	}
+	priv->evq_info[queue].native_bindings--;
+	return 0;
 }
 
 static int
@@ -1354,42 +1414,34 @@ dpaa2_eventdev_eth_queue_add(const struct rte_eventdev *dev,
 	const struct rte_eth_dev *eth_dev, int32_t rx_queue_id,
 	const struct rte_event_eth_rx_adapter_queue_conf *queue_conf)
 {
-	struct dpaa2_eventdev *priv = dev->data->dev_private;
-	uint8_t ev_qid = queue_conf->ev.queue_id;
-	struct dpaa2_dpcon_dev *dpcon = priv->evq_info[ev_qid].dpcon;
+	struct dpaa2_eventq *evq;
+	int32_t first, last, i;
 	int ret;
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	if (rx_queue_id == -1)
-		return dpaa2_eventdev_eth_queue_add_all(dev, eth_dev, queue_conf);
-
-	ret = dpaa2_eth_eventq_attach(eth_dev, rx_queue_id, dpcon, queue_conf);
-	if (ret) {
-		DPAA2_EVENTDEV_ERR("Event queue attach failed: err(%d)", ret);
-		return ret;
+	if (!queue_conf || !eth_dev || !eth_dev->data || rx_queue_id < -1 ||
+		rx_queue_id >= eth_dev->data->nb_rx_queues) {
+		DPAA2_EVENTDEV_ERR("Invalid native Rx binding request %d", rx_queue_id);
+		return -EINVAL;
 	}
-	return 0;
-}
-
-static int
-dpaa2_eventdev_eth_queue_del_all(const struct rte_eventdev *dev,
-	const struct rte_eth_dev *eth_dev)
-{
-	int i, ret;
-
-	EVENTDEV_INIT_FUNC_TRACE();
-
-	RTE_SET_USED(dev);
-
-	for (i = 0; i < eth_dev->data->nb_rx_queues; i++) {
-		ret = dpaa2_eth_eventq_detach(eth_dev, i);
+	ret = dpaa2_eventdev_binding_queue(dev, &queue_conf->ev, &evq);
+	if (ret)
+		return ret;
+	first = rx_queue_id < 0 ? 0 : rx_queue_id;
+	last = rx_queue_id < 0 ? eth_dev->data->nb_rx_queues : rx_queue_id + 1;
+	if (last && !eth_dev->data->dev_private) {
+		DPAA2_EVENTDEV_ERR("Ethernet device has no native queue state");
+		return -ESTALE;
+	}
+	for (i = first; i < last; i++) {
+		ret = dpaa2_eth_eventq_attach(eth_dev, i, evq->dpcon, queue_conf, dev->data);
 		if (ret) {
-			DPAA2_EVENTDEV_ERR("Event queue detach failed: err(%d)", ret);
+			DPAA2_EVENTDEV_ERR("Failed(%d) to attach Rx queue %d", ret, i);
 			return ret;
 		}
+		evq->native_bindings++;
 	}
-
 	return 0;
 }
 
@@ -1397,19 +1449,37 @@ static int
 dpaa2_eventdev_eth_queue_del(const struct rte_eventdev *dev,
 	const struct rte_eth_dev *eth_dev, int32_t rx_queue_id)
 {
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_event_ctx *ctx;
+	int32_t first, last, i;
 	int ret;
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	if (rx_queue_id == -1)
-		return dpaa2_eventdev_eth_queue_del_all(dev, eth_dev);
-
-	ret = dpaa2_eth_eventq_detach(eth_dev, rx_queue_id);
-	if (ret) {
-		DPAA2_EVENTDEV_ERR("Event queue detach failed: err(%d)", ret);
+	ret = dpaa2_eventdev_binding_del_allowed(dev);
+	if (ret)
 		return ret;
+	if (!eth_dev || !eth_dev->data || rx_queue_id < -1 ||
+		rx_queue_id >= eth_dev->data->nb_rx_queues) {
+		DPAA2_EVENTDEV_ERR("Invalid native Rx deletion request %d", rx_queue_id);
+		return -EINVAL;
 	}
-
+	first = rx_queue_id < 0 ? 0 : rx_queue_id;
+	last = rx_queue_id < 0 ? eth_dev->data->nb_rx_queues : rx_queue_id + 1;
+	if (last && !eth_dev->data->dev_private) {
+		DPAA2_EVENTDEV_ERR("Ethernet device has no native queue state");
+		return -ESTALE;
+	}
+	for (i = first; i < last; i++) {
+		ret = dpaa2_eth_eventq_detach(eth_dev, i, dev->data, &ctx);
+		if (ret) {
+			DPAA2_EVENTDEV_ERR("Rx queue %d detach failed: %d", i, ret);
+			return ret;
+		}
+		ret = dpaa2_eventdev_binding_removed(priv, ctx);
+		if (ret)
+			return ret;
+	}
 	return 0;
 }
 
@@ -1456,72 +1526,38 @@ dpaa2_eventdev_crypto_caps_get(const struct rte_eventdev *dev,
 }
 
 static int
-dpaa2_eventdev_crypto_queue_add_all(const struct rte_eventdev *dev,
-	const struct rte_cryptodev *cryptodev, const struct rte_event *ev)
-{
-	struct dpaa2_eventdev *priv = dev->data->dev_private;
-	uint8_t ev_qid = ev->queue_id;
-	struct dpaa2_dpcon_dev *dpcon = priv->evq_info[ev_qid].dpcon;
-	int i, ret;
-
-	EVENTDEV_INIT_FUNC_TRACE();
-
-	for (i = 0; i < cryptodev->data->nb_queue_pairs; i++) {
-		ret = dpaa2_sec_eventq_attach(cryptodev, i, dpcon, ev);
-		if (ret) {
-			DPAA2_EVENTDEV_ERR("dpaa2_sec_eventq_attach failed: ret %d", ret);
-			goto fail;
-		}
-	}
-	return 0;
-fail:
-	for (i = (i - 1); i >= 0 ; i--)
-		dpaa2_sec_eventq_detach(cryptodev, i);
-
-	return ret;
-}
-
-static int
 dpaa2_eventdev_crypto_queue_add(const struct rte_eventdev *dev,
 	const struct rte_cryptodev *cryptodev, int32_t rx_queue_id,
 	const struct rte_event_crypto_adapter_queue_conf *conf)
 {
-	struct dpaa2_eventdev *priv = dev->data->dev_private;
-	uint8_t ev_qid = conf->ev.queue_id;
-	struct dpaa2_dpcon_dev *dpcon = priv->evq_info[ev_qid].dpcon;
+	struct dpaa2_eventq *evq;
+	int32_t first, last, i;
 	int ret;
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	if (rx_queue_id == -1)
-		return dpaa2_eventdev_crypto_queue_add_all(dev, cryptodev, &conf->ev);
-
-	ret = dpaa2_sec_eventq_attach(cryptodev, rx_queue_id, dpcon, &conf->ev);
-	if (ret) {
-		DPAA2_EVENTDEV_ERR("dpaa2_sec_eventq_attach failed: ret: %d", ret);
-		return ret;
+	if (!conf || !cryptodev || !cryptodev->data || rx_queue_id < -1 ||
+		rx_queue_id >= cryptodev->data->nb_queue_pairs) {
+		DPAA2_EVENTDEV_ERR("Invalid native crypto binding request %d", rx_queue_id);
+		return -EINVAL;
 	}
-	return 0;
-}
-
-static int
-dpaa2_eventdev_crypto_queue_del_all(const struct rte_eventdev *dev,
-	const struct rte_cryptodev *cdev)
-{
-	int i, ret;
-
-	EVENTDEV_INIT_FUNC_TRACE();
-
-	RTE_SET_USED(dev);
-
-	for (i = 0; i < cdev->data->nb_queue_pairs; i++) {
-		ret = dpaa2_sec_eventq_detach(cdev, i);
+	ret = dpaa2_eventdev_binding_queue(dev, &conf->ev, &evq);
+	if (ret)
+		return ret;
+	first = rx_queue_id < 0 ? 0 : rx_queue_id;
+	last = rx_queue_id < 0 ? cryptodev->data->nb_queue_pairs : rx_queue_id + 1;
+	if (last && !cryptodev->data->queue_pairs) {
+		DPAA2_EVENTDEV_ERR("Crypto device has no queue-pair table");
+		return -EINVAL;
+	}
+	for (i = first; i < last; i++) {
+		ret = dpaa2_sec_eventq_attach(cryptodev, i, evq->dpcon, &conf->ev, dev->data);
 		if (ret) {
-			DPAA2_EVENTDEV_ERR("dpaa2_sec_eventq_detach failed:ret %d", ret);
+			DPAA2_EVENTDEV_ERR("Failed(%d) to attach QP.%d", ret, i);
 			return ret;
 		}
+		evq->native_bindings++;
 	}
-
 	return 0;
 }
 
@@ -1529,19 +1565,37 @@ static int
 dpaa2_eventdev_crypto_queue_del(const struct rte_eventdev *dev,
 	const struct rte_cryptodev *cryptodev, int32_t rx_queue_id)
 {
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_event_ctx *ctx;
+	int32_t first, last, i;
 	int ret;
 
 	EVENTDEV_INIT_FUNC_TRACE();
 
-	if (rx_queue_id == -1)
-		return dpaa2_eventdev_crypto_queue_del_all(dev, cryptodev);
-
-	ret = dpaa2_sec_eventq_detach(cryptodev, rx_queue_id);
-	if (ret) {
-		DPAA2_EVENTDEV_ERR("dpaa2_sec_eventq_detach failed: ret: %d", ret);
+	ret = dpaa2_eventdev_binding_del_allowed(dev);
+	if (ret)
 		return ret;
+	if (!cryptodev || !cryptodev->data || rx_queue_id < -1 ||
+		rx_queue_id >= cryptodev->data->nb_queue_pairs) {
+		DPAA2_EVENTDEV_ERR("Invalid native crypto deletion request %d", rx_queue_id);
+		return -EINVAL;
 	}
-
+	first = rx_queue_id < 0 ? 0 : rx_queue_id;
+	last = rx_queue_id < 0 ? cryptodev->data->nb_queue_pairs : rx_queue_id + 1;
+	if (last && !cryptodev->data->queue_pairs) {
+		DPAA2_EVENTDEV_ERR("Crypto device has no queue-pair table");
+		return -EINVAL;
+	}
+	for (i = first; i < last; i++) {
+		ret = dpaa2_sec_eventq_detach(cryptodev, i, dev->data, &ctx);
+		if (ret) {
+			DPAA2_EVENTDEV_ERR("Queue pair %d detach failed: %d", i, ret);
+			return ret;
+		}
+		ret = dpaa2_eventdev_binding_removed(priv, ctx);
+		if (ret)
+			return ret;
+	}
 	return 0;
 }
 

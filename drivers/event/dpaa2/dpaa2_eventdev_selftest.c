@@ -13,6 +13,8 @@
 #include <rte_errno.h>
 #include <rte_ethdev.h>
 #include <rte_eventdev.h>
+#include <rte_event_crypto_adapter.h>
+#include <rte_event_eth_rx_adapter.h>
 #include <rte_event_eth_tx_adapter.h>
 #include <rte_hexdump.h>
 #include <rte_mbuf.h>
@@ -25,9 +27,14 @@
 #include <rte_random.h>
 #include <bus_vdev_driver.h>
 #include <rte_test.h>
+#include <cryptodev_pmd.h>
+#include <ethdev_driver.h>
 #include <bus_fslmc_driver.h>
 #include <dpaa2_hw_pvt.h>
 #include <dpaa2_hw_dpio.h>
+#include <dpaa2_ethdev.h>
+#include <dpaa2_sec_priv.h>
+#include <dpaa2_sec_event.h>
 #include <rte_pmd_dpaa2.h>
 
 #include "dpaa2_eventdev.h"
@@ -145,6 +152,133 @@ test_event_priority_mapping(void)
 		"Second priority bucket started late");
 	RTE_TEST_ASSERT_EQUAL(dpaa2_event_priority(RTE_EVENT_DEV_PRIORITY_NORMAL, 8), 4,
 		"Normal priority mapped incorrectly");
+	return 0;
+}
+
+static int
+test_native_binding_guards(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct rte_eth_dev_data eth_data = {0};
+	struct rte_eth_dev eth_dev = { .data = &eth_data };
+	struct rte_cryptodev_data crypto_data = {0};
+	struct rte_cryptodev crypto_dev = { .data = &crypto_data };
+	struct rte_event_eth_rx_adapter_queue_conf rx_conf = {
+		.ev = { .sched_type = RTE_SCHED_TYPE_PARALLEL },
+	};
+	struct rte_event_crypto_adapter_queue_conf crypto_conf = { .ev = rx_conf.ev };
+	struct rte_event_queue_conf queue_conf = dev->data->queues_cfg[0];
+	uint32_t saved_count = priv->evq_info[0].native_bindings;
+	int ret, configure_ret, close_ret, queue_ret;
+
+	RTE_TEST_ASSERT_EQUAL(saved_count, 0, "Binding fixture already has native queues");
+	RTE_TEST_ASSERT_SUCCESS(dev->dev_ops->eth_rx_adapter_queue_add(dev, &eth_dev,
+		-1, &rx_conf), "Empty bulk Rx binding failed");
+	RTE_TEST_ASSERT_SUCCESS(dev->dev_ops->crypto_adapter_queue_pair_add(dev,
+		&crypto_dev, -1, &crypto_conf), "Empty bulk crypto binding failed");
+	RTE_TEST_ASSERT_EQUAL(dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1),
+		-EBUSY, "Running event device allowed Rx deletion");
+	RTE_TEST_ASSERT_EQUAL(dev->dev_ops->crypto_adapter_queue_pair_del(dev,
+		&crypto_dev, -1), -EBUSY, "Running event device allowed crypto deletion");
+	rx_conf.ev.queue_id = UINT8_MAX;
+	crypto_conf.ev.queue_id = UINT8_MAX;
+	RTE_TEST_ASSERT_EQUAL(dev->dev_ops->eth_rx_adapter_queue_add(dev, &eth_dev,
+		-1, &rx_conf), -EINVAL, "Rx binding accepted an invalid event queue");
+	RTE_TEST_ASSERT_EQUAL(dev->dev_ops->crypto_adapter_queue_pair_add(dev,
+		&crypto_dev, -1, &crypto_conf), -EINVAL,
+		"Crypto binding accepted an invalid event queue");
+	RTE_TEST_ASSERT_EQUAL(dev->dev_ops->eth_rx_adapter_queue_add(dev, &eth_dev,
+		-2, &rx_conf), -EINVAL, "Rx binding accepted an invalid queue selector");
+
+	priv->evq_info[0].native_bindings = 1;
+	configure_ret = dev->dev_ops->dev_configure(dev);
+	rte_event_dev_stop(evdev);
+	close_ret = rte_event_dev_close(evdev);
+	queue_ret = rte_event_queue_setup(evdev, 0, &queue_conf);
+	priv->evq_info[0].native_bindings = saved_count;
+	RTE_TEST_ASSERT_EQUAL(configure_ret, -EBUSY, "Reconfigure bypassed native bindings");
+	RTE_TEST_ASSERT_EQUAL(close_ret, -EBUSY, "Close released a bound destination");
+	RTE_TEST_ASSERT_EQUAL(queue_ret, -EBUSY, "Queue setup bypassed native bindings");
+	ret = dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Stopped device rejected empty Rx deletion");
+	ret = dev->dev_ops->crypto_adapter_queue_pair_del(dev, &crypto_dev, -1);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Stopped device rejected empty crypto deletion");
+	return 0;
+}
+
+static int
+test_native_binding_owners(void)
+{
+	struct rte_eventdev *dev = &rte_eventdevs[evdev];
+	struct dpaa2_eventdev *priv = dev->data->dev_private;
+	struct dpaa2_dev_priv eth_priv = { .nb_rx_queues = 1, .evq_attach_num = 1 };
+	struct dpaa2_sec_dev_private crypto_priv = {0};
+	struct dpaa2_queue rxq = {0};
+	struct dpaa2_sec_qp qp = {0};
+	void *rx_queues[] = {&rxq}, *queue_pairs[] = {&qp};
+	struct rte_eth_dev_data eth_data = {
+		.nb_rx_queues = 1, .rx_queues = rx_queues, .dev_private = &eth_priv,
+		.dev_started = 1,
+	};
+	struct rte_eth_dev eth_dev = { .data = &eth_data };
+	struct rte_cryptodev_data crypto_data = {
+		.nb_queue_pairs = 1, .queue_pairs = queue_pairs, .dev_private = &crypto_priv,
+	};
+	struct rte_cryptodev crypto_dev = { .data = &crypto_data };
+	struct rte_event_eth_rx_adapter_queue_conf rx_conf = {
+		.ev = { .sched_type = RTE_SCHED_TYPE_PARALLEL },
+	};
+	struct dpaa2_event_ctx *detached;
+	uint64_t foreign_owner = 0;
+	uint32_t saved_count, remaining;
+	int ret;
+
+	eth_priv.rx_vq[0] = &rxq;
+	rxq.eth_data = &eth_data;
+	rxq.event_ctx.attached = true;
+	rxq.event_ctx.event_owner = &foreign_owner;
+	qp.rx_vq.event_ctx.attached = true;
+	qp.rx_vq.event_ctx.event_owner = &foreign_owner;
+	rte_event_dev_stop(evdev);
+	RTE_TEST_ASSERT_SUCCESS(dev->dev_ops->eth_rx_adapter_queue_del(dev, &eth_dev, -1),
+		"Bulk Rx deletion touched another owner");
+	RTE_TEST_ASSERT_SUCCESS(dev->dev_ops->crypto_adapter_queue_pair_del(dev,
+		&crypto_dev, -1), "Bulk crypto deletion touched another owner");
+	RTE_TEST_ASSERT(rxq.event_ctx.attached && qp.rx_vq.event_ctx.attached,
+		"Foreign native bindings were removed");
+	RTE_TEST_ASSERT_EQUAL(eth_priv.evq_attach_num, 1, "Foreign Rx count changed");
+	RTE_TEST_ASSERT_EQUAL(priv->evq_info[0].native_bindings, 0,
+		"Foreign deletion changed event queue accounting");
+	RTE_TEST_ASSERT_EQUAL(dpaa2_eth_eventq_attach(&eth_dev, 0, priv->evq_info[0].dpcon,
+		&rx_conf, dev->data), -EBUSY, "Duplicate Rx destination was accepted");
+	RTE_TEST_ASSERT_EQUAL(dpaa2_sec_eventq_attach(&crypto_dev, 0,
+		priv->evq_info[0].dpcon, &rx_conf.ev, dev->data), -EBUSY,
+		"Duplicate crypto destination was accepted");
+
+	rxq.event_ctx.event_owner = dev->data;
+	detached = &rxq.event_ctx;
+	ret = dpaa2_eth_eventq_detach(&eth_dev, 0, dev->data, &detached);
+	RTE_TEST_ASSERT_EQUAL(ret, -EBUSY, "Running Ethernet port allowed detach");
+	RTE_TEST_ASSERT_NULL(detached, "Blocked detach reported a removed binding");
+	eth_data.dev_started = 0;
+	ret = dpaa2_eth_eventq_detach(&eth_dev, 0, dev->data, &detached);
+	RTE_TEST_ASSERT_EQUAL(ret, -ESTALE, "Detach accepted a missing local MC portal");
+	RTE_TEST_ASSERT_NULL(detached, "Failed Rx detach reported success");
+	RTE_TEST_ASSERT(rxq.event_ctx.attached && rxq.event_ctx.event_owner == dev->data,
+		"Failed Rx detach lost ownership");
+	RTE_TEST_ASSERT_EQUAL(eth_priv.evq_attach_num, 1, "Failed detach changed Rx count");
+
+	qp.rx_vq.event_ctx.event_owner = dev->data;
+	saved_count = priv->evq_info[0].native_bindings;
+	priv->evq_info[0].native_bindings = 1;
+	ret = dev->dev_ops->crypto_adapter_queue_pair_del(dev, &crypto_dev, 0);
+	remaining = priv->evq_info[0].native_bindings;
+	priv->evq_info[0].native_bindings = saved_count;
+	RTE_TEST_ASSERT_EQUAL(ret, -ESTALE, "Crypto detach accepted a missing MC portal");
+	RTE_TEST_ASSERT_EQUAL(remaining, 1, "Failed crypto detach changed binding count");
+	RTE_TEST_ASSERT(qp.rx_vq.event_ctx.attached &&
+		qp.rx_vq.event_ctx.event_owner == dev->data, "Failed crypto detach lost ownership");
 	return 0;
 }
 
@@ -1551,6 +1685,8 @@ test_eventdev_dpaa2(void)
 	}
 
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_port_capacity);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_native_binding_guards);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_native_binding_owners);
 	DPAA2_TEST_RUN(eventdev_setup_single_link_pair, eventdev_teardown,
 			test_single_link_queue_limit);
 	DPAA2_TEST_RUN(eventdev_setup_pair, eventdev_teardown,
