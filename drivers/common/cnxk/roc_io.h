@@ -48,7 +48,7 @@
 
 #if defined(__clang__)
 static __plt_always_inline void
-roc_atomic128_cas_noreturn(uint64_t swap0, uint64_t swap1, int64_t *ptr)
+roc_atomic128_cas_noreturn(uint64_t swap0, uint64_t swap1, uint64_t ptr)
 {
 	register uint64_t x0 __asm("x0") = swap0;
 	register uint64_t x1 __asm("x1") = swap1;
