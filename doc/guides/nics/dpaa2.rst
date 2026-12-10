@@ -648,6 +648,16 @@ blocking these devices in primary process.
 Limitations
 -----------
 
+DPRTC clock access
+~~~~~~~~~~~~~~~~~~
+
+DPRTC clock read, write and adjustment are supported only in the primary
+process. When a shared RTC handle is available, these operations return
+``-ENOTSUP`` in a secondary process without accessing the MC portal.
+The handle contains the primary process's MC mapping and must not be used
+to issue commands from a secondary process. If no RTC handle is available,
+the PMD returns ``-ENODEV``.
+
 Platform Requirement
 ~~~~~~~~~~~~~~~~~~~~
 DPAA2 drivers for DPDK can only work on NXP SoCs as listed in the

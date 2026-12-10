@@ -11,6 +11,10 @@
 
 extern struct rte_bus rte_fslmc_bus;
 
+/* Reserve/release a shared RTC; final teardown belongs to the object close callback. */
+struct dpaa2_dprtc_dev *dpaa2_alloc_dprtc_dev(void);
+void dpaa2_free_dprtc_dev(struct dpaa2_dprtc_dev *dprtc);
+
 int fslmc_vfio_setup_group(void);
 int fslmc_vfio_process_mcp(struct rte_dpaa2_device *dev,
 	struct rte_fslmc_bus_info *bus_info);

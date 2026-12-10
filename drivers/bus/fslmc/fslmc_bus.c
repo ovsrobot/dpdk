@@ -689,6 +689,9 @@ fslmc_filter_control_devices(void)
 		}
 	}
 
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
+		fslmc_bus_info.rtc_handle = dpaa2_alloc_dprtc_dev();
+
 	return 0;
 }
 
@@ -937,6 +940,10 @@ fslmc_bus_close_group(void)
 	struct rte_dpaa2_device *dev;
 	struct rte_device *rte_dev;
 	int ret, first_error = 0;
+
+	if (fslmc_bus_info.rtc_handle)
+		dpaa2_free_dprtc_dev(fslmc_bus_info.rtc_handle);
+	fslmc_bus_info.rtc_handle = NULL;
 
 	TAILQ_FOREACH(rte_dev, &fslmc_control_devices, next) {
 		dev = RTE_BUS_DEVICE(rte_dev, *dev);

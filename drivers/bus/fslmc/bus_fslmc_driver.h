@@ -39,6 +39,7 @@ extern "C" {
 #endif
 
 struct vfio_device_info;
+struct dpaa2_dprtc_dev;
 
 #define DPAA2_INVALID_MBUF_SEQN        0
 
@@ -89,6 +90,7 @@ enum rte_dpaa2_dev_type {
 };
 
 struct rte_fslmc_bus_info {
+	struct dpaa2_dprtc_dev *rtc_handle;
 	bool sp_protocol;
 	struct mc_version mc_rev;
 	uint32_t svr;

@@ -480,6 +480,7 @@ struct dpaa2_dev_priv {
 	uint64_t cnt_idx_iova, cnt_values_iova;
 	struct mc_version mc_rev;
 	uint32_t svr_family;
+	struct dpaa2_dprtc_dev *rtc_handle;
 
 	struct dpaa2_dev_flow *curr;
 	LIST_HEAD(, dpaa2_dev_flow) flows;
