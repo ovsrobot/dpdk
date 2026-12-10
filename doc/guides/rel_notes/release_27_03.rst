@@ -61,6 +61,12 @@ New Features
   Added type-level device argument matching, with object-level arguments
   taking precedence.
 
+* **Updated NXP DPAA2 event driver.**
+
+  Added optional serialized event-port access through
+  ``RTE_DPAA2_EVENT_PORT_CFG_ATOMIC`` for enqueue, dequeue and Tx adapter calls.
+  Disabled by default; applications must otherwise serialize port access.
+
 * **Updated NXP DPAA2 Ethernet driver.**
 
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic

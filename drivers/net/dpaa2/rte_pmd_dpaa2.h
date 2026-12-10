@@ -12,7 +12,17 @@
  */
 
 #include <rte_compat.h>
+#include <rte_bitops.h>
 #include <rte_flow.h>
+
+/**
+ * Serialize DPAA2 event-port enqueue, dequeue and Tx adapter calls.
+ * Set in rte_event_port_conf.event_port_cfg; disabled by default.
+ * Blocking dequeue holds the lock until the call returns.
+ * Atomic contexts remain on the originating process-local portal.
+ * Serialization does not extend their lifetime past its next dequeue.
+ */
+#define RTE_DPAA2_EVENT_PORT_CFG_ATOMIC RTE_BIT32(31)
 
 /**
  * Decode the DPAA2 flow-steering TC and flow ID when RX_FDIR is set.

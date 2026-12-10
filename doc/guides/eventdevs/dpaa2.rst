@@ -129,11 +129,24 @@ Each process reconciles its local dequeue channels with the logical links.
 Serialize link, unlink and port configuration across the device, and
 serialize link changes with datapath access to the affected port.
 
-Within each process, applications must serialize each event port's
-datapath calls. Different processes use independent portal runtimes.
+By default, applications must serialize each event port's
+datapath calls within a process.
+Different processes use independent portal runtimes.
+
+Setting ``RTE_DPAA2_EVENT_PORT_CFG_ATOMIC`` in
+``rte_event_port_conf.event_port_cfg`` enables internal serialization of
+enqueue, dequeue and both Tx adapter enqueue variants.
+The lock belongs to the shared logical port configuration and serializes
+calls from different processes as well as different threads.
+A blocking dequeue holds this lock until the call returns.
+Link changes and port configuration still require application serialization.
+
+Serialization applies to individual calls, not the entire event-processing
+interval between dequeue and forward or release.
 Atomic contexts remain local to their portal and do not extend across
 the next dequeue.
 Forward or release an event through the port and process that dequeued it.
+Complete that operation before another dequeue on the same process-local port.
 Atomic context release uses ``impl_opaque`` and does not access the payload.
 NEW events ignore stale context tokens.
 Software atomic queues retain existing ORP metadata for subsequent native Tx.

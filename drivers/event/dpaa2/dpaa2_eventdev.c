@@ -594,6 +594,20 @@ dpaa2_eventdev_release_context(struct dpaa2_dpio_dev *dpio, uint8_t index)
 	held->mbuf[index] = NULL;
 }
 
+static __rte_always_inline void
+dpaa2_eventdev_port_datapath_lock(struct dpaa2_event_port *ev_port)
+{
+	if (ev_port->port_atomic)
+		rte_spinlock_lock(&ev_port->port_lock);
+}
+
+static __rte_always_inline void
+dpaa2_eventdev_port_datapath_unlock(struct dpaa2_event_port *ev_port)
+{
+	if (ev_port->port_atomic)
+		rte_spinlock_unlock(&ev_port->port_lock);
+}
+
 static uint16_t
 dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 	uint16_t nb_events)
@@ -620,9 +634,12 @@ dpaa2_eventdev_enqueue_burst(void *port, const struct rte_event ev[],
 		rte_errno = EBUSY;
 		return 0;
 	}
+	dpaa2_eventdev_port_datapath_lock(ev_port);
 	dpio_dev = dpaa2_eventdev_port_dpio(ev_port);
-	if (!dpio_dev)
+	if (!dpio_dev) {
+		dpaa2_eventdev_port_datapath_unlock(ev_port);
 		return 0;
+	}
 	swp = dpio_dev->sw_portal;
 
 	while (nb_events) {
@@ -738,6 +755,7 @@ send_partial:
 
 quit:
 	qbman_swp_dqrr_consume(swp, NULL);
+	dpaa2_eventdev_port_datapath_unlock(ev_port);
 	return num_tx;
 }
 
@@ -810,9 +828,12 @@ dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 		rte_errno = EBUSY;
 		return 0;
 	}
+	dpaa2_eventdev_port_datapath_lock(ev_port);
 	runtime = dpaa2_eventdev_port_runtime(ev_port, true);
-	if (!runtime)
+	if (!runtime) {
+		dpaa2_eventdev_port_datapath_unlock(ev_port);
 		return 0;
+	}
 	dpio_dev = runtime->dpio_dev;
 	swp = dpio_dev->sw_portal;
 	if (dpaa2_eventdev_runtime_sync(runtime, ev_port))
@@ -851,6 +872,7 @@ dpaa2_eventdev_dequeue_burst(void *port, struct rte_event ev[],
 flush:
 	/* Flush pending consumes even when the burst limit ends polling. */
 	qbman_swp_dqrr_consume(swp, NULL);
+	dpaa2_eventdev_port_datapath_unlock(ev_port);
 	return num_pkts;
 }
 
@@ -1135,7 +1157,6 @@ dpaa2_eventdev_port_setup(struct rte_eventdev *dev, uint8_t port_id,
 	bool allocated = false;
 	int ret, cleanup_ret;
 
-	RTE_SET_USED(port_conf);
 	rte_spinlock_lock(&priv->ports_lock);
 	ev_port = dpaa2_eventdev_config_locked(priv, port_id);
 	rte_spinlock_unlock(&priv->ports_lock);
@@ -1164,6 +1185,7 @@ dpaa2_eventdev_port_setup(struct rte_eventdev *dev, uint8_t port_id,
 		return ret;
 	}
 	ev_port->cleanup_pending = false;
+	ev_port->port_atomic = port_conf->event_port_cfg & RTE_DPAA2_EVENT_PORT_CFG_ATOMIC;
 	ev_port->priv = priv;
 	ev_port->data = dev->data;
 	ev_port->port_id = port_id;
@@ -1559,9 +1581,12 @@ dpaa2_eventdev_txa_enqueue_common(void *port,
 		rte_errno = EBUSY;
 		return 0;
 	}
+	dpaa2_eventdev_port_datapath_lock(ev_port);
 	dpio = dpaa2_eventdev_port_dpio(ev_port);
-	if (!dpio)
+	if (!dpio) {
+		dpaa2_eventdev_port_datapath_unlock(ev_port);
 		return 0;
+	}
 	while (sent < nb_events) {
 		burst = RTE_MIN(nb_events - sent, (uint16_t)RTE_DIM(m));
 		same_queue = true;
@@ -1594,6 +1619,7 @@ dpaa2_eventdev_txa_enqueue_common(void *port,
 			break;
 	}
 	qbman_swp_dqrr_consume(dpio->sw_portal, NULL);
+	dpaa2_eventdev_port_datapath_unlock(ev_port);
 	return sent;
 }
 

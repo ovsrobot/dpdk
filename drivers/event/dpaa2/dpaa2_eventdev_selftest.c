@@ -13,6 +13,7 @@
 #include <rte_errno.h>
 #include <rte_ethdev.h>
 #include <rte_eventdev.h>
+#include <rte_event_eth_tx_adapter.h>
 #include <rte_hexdump.h>
 #include <rte_mbuf.h>
 #include <rte_malloc.h>
@@ -20,12 +21,14 @@
 #include <rte_launch.h>
 #include <rte_lcore.h>
 #include <rte_per_lcore.h>
+#include <rte_pause.h>
 #include <rte_random.h>
 #include <bus_vdev_driver.h>
 #include <rte_test.h>
 #include <bus_fslmc_driver.h>
 #include <dpaa2_hw_pvt.h>
 #include <dpaa2_hw_dpio.h>
+#include <rte_pmd_dpaa2.h>
 
 #include "dpaa2_eventdev.h"
 #include "dpaa2_eventdev_logs.h"
@@ -225,6 +228,7 @@ enum {
 	TEST_EVENTDEV_SETUP_PRIORITY,
 	TEST_EVENTDEV_SETUP_DEQUEUE_TIMEOUT,
 	TEST_EVENTDEV_SETUP_REVERSE_PORTS,
+	TEST_EVENTDEV_SETUP_SERIALIZED_PORT,
 };
 
 static int
@@ -258,6 +262,7 @@ _eventdev_setup(int mode, uint32_t ports)
 	int ret;
 	struct rte_event_dev_config dev_conf;
 	struct rte_event_queue_conf queue_conf;
+	struct rte_event_port_conf port_conf;
 	struct rte_event_dev_info info;
 	const char *pool_name = "evdev_dpaa2_test_pool";
 	uint32_t port_count, queue_count, step, i, port_id;
@@ -331,7 +336,14 @@ _eventdev_setup(int mode, uint32_t ports)
 		port_id = mode == TEST_EVENTDEV_SETUP_REVERSE_PORTS ?
 			(port_count - i - 1) : i;
 
-		ret = rte_event_port_setup(evdev, port_id, NULL);
+		if (mode == TEST_EVENTDEV_SETUP_SERIALIZED_PORT) {
+			ret = rte_event_port_default_conf_get(evdev, port_id, &port_conf);
+			RTE_TEST_ASSERT_SUCCESS(ret, "Failed to get port configuration");
+			port_conf.event_port_cfg |= RTE_DPAA2_EVENT_PORT_CFG_ATOMIC;
+			ret = rte_event_port_setup(evdev, port_id, &port_conf);
+		} else {
+			ret = rte_event_port_setup(evdev, port_id, NULL);
+		}
 		RTE_TEST_ASSERT_SUCCESS(ret, "Failed to setup port=%d", port_id);
 	}
 
@@ -365,6 +377,139 @@ static int
 eventdev_setup_pair(void)
 {
 	return _eventdev_setup(TEST_EVENTDEV_SETUP_REVERSE_PORTS, 2);
+}
+
+static int
+eventdev_setup_port_access(bool serialized)
+{
+	if (rte_lcore_count() < 2) {
+		DPAA2_EVENTDEV_WARN("Port access test requires a worker lcore");
+		return -ENOTSUP;
+	}
+	return _eventdev_setup(serialized ? TEST_EVENTDEV_SETUP_SERIALIZED_PORT :
+		TEST_EVENTDEV_SETUP_DEFAULT, 1);
+}
+
+static int
+eventdev_setup_serialized_port(void)
+{
+	return eventdev_setup_port_access(true);
+}
+
+static int
+eventdev_setup_default_port(void)
+{
+	return eventdev_setup_port_access(false);
+}
+
+enum test_port_access_op {
+	TEST_PORT_ACCESS_ENQUEUE,
+	TEST_PORT_ACCESS_DEQUEUE,
+	TEST_PORT_ACCESS_TX,
+	TEST_PORT_ACCESS_TX_SAME_DEST,
+	TEST_PORT_ACCESS_COUNT,
+};
+
+struct test_port_access_param {
+	enum test_port_access_op operation;
+	RTE_ATOMIC(bool) entered;
+	RTE_ATOMIC(bool) done;
+	uint16_t returned;
+};
+
+static int
+port_access_worker(void *arg)
+{
+	struct test_port_access_param *param = arg;
+	struct rte_event ev = {0};
+
+	rte_atomic_store_explicit(&param->entered, true, rte_memory_order_release);
+	switch (param->operation) {
+	case TEST_PORT_ACCESS_ENQUEUE:
+		param->returned = rte_event_enqueue_burst(evdev, 0, &ev, 0);
+		break;
+	case TEST_PORT_ACCESS_DEQUEUE:
+		param->returned = rte_event_dequeue_burst(evdev, 0, &ev, 0, 0);
+		break;
+	case TEST_PORT_ACCESS_TX:
+		param->returned = rte_event_eth_tx_adapter_enqueue(evdev, 0, &ev, 0, 0);
+		break;
+	case TEST_PORT_ACCESS_TX_SAME_DEST:
+		param->returned = rte_event_eth_tx_adapter_enqueue(evdev, 0, &ev, 0,
+			RTE_EVENT_ETH_TX_ADAPTER_ENQUEUE_SAME_DEST);
+		break;
+	default:
+		DPAA2_EVENTDEV_ERR("Invalid port access test operation");
+		rte_atomic_store_explicit(&param->done, true, rte_memory_order_release);
+		return -EINVAL;
+	}
+	rte_atomic_store_explicit(&param->done, true, rte_memory_order_release);
+	return 0;
+}
+
+static int
+test_port_access(bool serialized)
+{
+	struct dpaa2_event_port *ev_port = rte_eventdevs[evdev].data->ports[0];
+	unsigned int lcore = rte_get_next_lcore(-1, 1, 0);
+	uint64_t start, wait;
+	enum test_port_access_op operation;
+	bool entered, completed;
+	int ret;
+
+	RTE_TEST_ASSERT(lcore < RTE_MAX_LCORE, "No worker lcore available");
+	for (operation = TEST_PORT_ACCESS_ENQUEUE; operation < TEST_PORT_ACCESS_COUNT;
+		operation++) {
+		struct test_port_access_param param = { .operation = operation };
+
+		rte_spinlock_lock(&ev_port->port_lock);
+		ret = rte_eal_remote_launch(port_access_worker, &param, lcore);
+		if (ret) {
+			rte_spinlock_unlock(&ev_port->port_lock);
+			DPAA2_EVENTDEV_ERR("Port access worker launch failed: %d", ret);
+			return ret;
+		}
+		start = rte_get_timer_cycles();
+		while (!rte_atomic_load_explicit(&param.entered, rte_memory_order_acquire) &&
+			rte_get_timer_cycles() - start < rte_get_timer_hz())
+			rte_pause();
+		entered = rte_atomic_load_explicit(&param.entered, rte_memory_order_acquire);
+		wait = serialized ? rte_get_timer_hz() / 100 : rte_get_timer_hz();
+		start = rte_get_timer_cycles();
+		while (entered &&
+			!rte_atomic_load_explicit(&param.done, rte_memory_order_acquire) &&
+			rte_get_timer_cycles() - start < wait)
+			rte_pause();
+		completed = rte_atomic_load_explicit(&param.done, rte_memory_order_acquire);
+		rte_spinlock_unlock(&ev_port->port_lock);
+
+		/* Release the lock and join before any assertion can leave param's scope. */
+		ret = rte_eal_wait_lcore(lcore);
+		if (ret) {
+			DPAA2_EVENTDEV_ERR("Port access worker failed: %d", ret);
+			return ret;
+		}
+		RTE_TEST_ASSERT(entered, "Port access worker did not start");
+		RTE_TEST_ASSERT(completed != serialized,
+			"Operation %u ignored its serialization mode", (unsigned int)operation);
+		RTE_TEST_ASSERT_EQUAL(param.returned, 0, "Empty port operation returned events");
+		RTE_TEST_ASSERT(rte_spinlock_trylock(&ev_port->port_lock),
+			"Operation %u did not release the port lock", (unsigned int)operation);
+		rte_spinlock_unlock(&ev_port->port_lock);
+	}
+	return 0;
+}
+
+static int
+test_serialized_port_access(void)
+{
+	return test_port_access(true);
+}
+
+static int
+test_default_port_access(void)
+{
+	return test_port_access(false);
 }
 
 static int
@@ -1305,6 +1450,10 @@ test_eventdev_dpaa2(void)
 	}
 
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown, test_port_capacity);
+	DPAA2_TEST_RUN(eventdev_setup_serialized_port, eventdev_teardown,
+			test_serialized_port_access);
+	DPAA2_TEST_RUN(eventdev_setup_default_port, eventdev_teardown,
+			test_default_port_access);
 	DPAA2_TEST_RUN(eventdev_setup_pair, eventdev_teardown, test_port_dpio_ownership);
 	DPAA2_TEST_RUN(eventdev_setup_reconfigure, eventdev_teardown,
 			test_reconfigure_unsetup_port);
@@ -1319,6 +1468,8 @@ test_eventdev_dpaa2(void)
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_simple_enqdeq_atomic);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_simple_enqdeq_parallel);
+	DPAA2_TEST_RUN(eventdev_setup_serialized_port, eventdev_teardown,
 			test_simple_enqdeq_parallel);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_multi_queue_enq_single_port_deq);

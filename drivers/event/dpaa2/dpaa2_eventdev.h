@@ -76,6 +76,7 @@ struct dpaa2_event_port {
 	struct dpaa2_dpio_dev *dpio_dev;
 	const struct qbman_result *pending_dq;
 	bool is_config;
+	bool port_atomic;
 	bool cleanup_pending;
 	bool push_enabled;
 	rte_spinlock_t port_lock;
