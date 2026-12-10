@@ -66,6 +66,13 @@ New Features
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
   class must share a mempool; hardware pool configuration is applied at port start.
 
+  Added ``drv_rx_rss_hash`` to control RSS hash reporting in mbufs.
+  It defaults to enabled on LX2160A and disabled on other platforms;
+  zero disables reporting and a nonzero integer enables it.
+  RSS hash capability follows this setting. Enabling hash FLC on LS2
+  disables data/annotation stashing for hash FLC frames.
+  FS TC/flow ID reporting and RSS queue distribution are unchanged.
+
   Added the per-port ``drv_rx_print_parser_result`` device argument.
   The legacy ``DPAA2_PRINT_RX_PARSER_RESULT`` environment variable remains
   supported and, when present, overrides an explicit zero device argument.

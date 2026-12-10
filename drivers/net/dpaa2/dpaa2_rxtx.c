@@ -51,14 +51,32 @@ dpaa2_timestamp_dynfield(struct rte_mbuf *mbuf)
 	DPAA2_RESET_FD_FLC(_fd);		\
 } while (0)
 
+static inline void
+dpaa2_dev_rx_mbuf_flc_offload(struct rte_mbuf *m,
+	const struct qbman_fd *fd, bool rx_rss_hash)
+{
+	uint32_t flc_lo, tc, flow;
+
+	flc_lo = fd->simple.flc_lo;
+	if (flc_lo & (RTE_BIT32(DPAA2_FS_FLC_FS_MARK_OFFSET))) {
+		tc = (flc_lo >> DPAA2_FS_FLC_TC_OFFSET) & DPAA2_FS_FLC_TC_MASK;
+		flow = flc_lo >> DPAA2_FS_FLC_FLOW_OFFSET;
+		m->hash.fdir.hi = (tc << RTE_DPAA2_MBUF_F_RX_FDIR_TC_OFFSET) | flow;
+		m->ol_flags |= RTE_MBUF_F_RX_FDIR;
+		DPAA2_PMD_DP_DEBUG("FS frame received from TC[%d].flow%d", tc, flow);
+	} else if (rx_rss_hash) {
+		m->hash.rss = fd->simple.flc_hi;
+		m->ol_flags |= RTE_MBUF_F_RX_RSS_HASH;
+		DPAA2_PMD_DP_DEBUG("Hash frame received with RSS(%08x)", m->hash.rss);
+	}
+}
+
 static inline void __rte_hot
 dpaa2_dev_rx_parse_new(struct rte_mbuf *m, const struct qbman_fd *fd,
-		       void *hw_annot_addr)
+	void *hw_annot_addr)
 {
 	uint16_t frc = DPAA2_GET_FD_FRC_PARSE_SUM(fd);
-	struct dpaa2_annot_hdr *annotation =
-			(struct dpaa2_annot_hdr *)hw_annot_addr;
-	uint32_t flc_lo, tc, flow;
+	struct dpaa2_annot_hdr *annotation = hw_annot_addr;
 
 	m->packet_type = RTE_PTYPE_UNKNOWN;
 	switch (frc) {
@@ -143,21 +161,6 @@ dpaa2_dev_rx_parse_new(struct rte_mbuf *m, const struct qbman_fd *fd,
 		break;
 	default:
 		m->packet_type = dpaa2_dev_rx_parse_slow(m, annotation);
-	}
-	flc_lo = fd->simple.flc_lo;
-	if (flc_lo & (1 << DPAA2_FS_FLC_FS_MARK_OFFSET)) {
-		tc = (flc_lo >> DPAA2_FS_FLC_TC_OFFSET) &
-			DPAA2_FS_FLC_TC_MASK;
-		flow = flc_lo >> DPAA2_FS_FLC_FLOW_OFFSET;
-		m->ol_flags |= RTE_MBUF_F_RX_FDIR;
-		m->hash.fdir.hi = (tc << 16) | flow;
-		DPAA2_PMD_DP_DEBUG("FS frame received from TC[%d]->flow%d",
-			tc, flow);
-	} else {
-		m->hash.rss = fd->simple.flc_hi;
-		m->ol_flags |= RTE_MBUF_F_RX_RSS_HASH;
-		DPAA2_PMD_DP_DEBUG("Hash frame received with RSS(%08x)",
-			m->hash.rss);
 	}
 
 	if (dpaa2_enable_ts[m->port]) {
@@ -276,8 +279,7 @@ parse_done:
 static inline uint32_t __rte_hot
 dpaa2_dev_rx_parse(struct rte_mbuf *mbuf, void *hw_annot_addr)
 {
-	struct dpaa2_annot_hdr *annotation =
-			(struct dpaa2_annot_hdr *)hw_annot_addr;
+	struct dpaa2_annot_hdr *annotation = hw_annot_addr;
 
 	DPAA2_PMD_DP_DEBUG("(fast parse) Annotation = 0x%" PRIx64 "\t",
 			   annotation->word4);
@@ -364,6 +366,9 @@ dpaa2_dev_sg_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 	else
 		first_seg->packet_type = dpaa2_dev_rx_parse(first_seg, hw_annot_addr);
 
+	dpaa2_dev_rx_mbuf_flc_offload(first_seg, fd,
+		!!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
+
 	rte_mbuf_refcnt_set(first_seg, 1);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 	rte_mempool_check_cookies(rte_mempool_from_obj((void *)first_seg),
@@ -437,6 +442,9 @@ dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 		dpaa2_dev_rx_parse_new(mbuf, fd, hw_annot_addr);
 	else
 		mbuf->packet_type = dpaa2_dev_rx_parse(mbuf, hw_annot_addr);
+
+	dpaa2_dev_rx_mbuf_flc_offload(mbuf, fd,
+		!!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
 
 	DPAA2_PMD_DP_DEBUG("to mbuf - mbuf =%p, mbuf->buf_addr =%p, off = %d,"
 		"fd_off=%d fd =%" PRIx64 ", meta = %d  bpid =%d, len=%d",

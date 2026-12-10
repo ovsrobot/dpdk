@@ -562,6 +562,27 @@ overrides the corresponding device
 arguments, including an explicit zero.
 Builds with IEEE1588 support force Tx confirmation on even with ``drv_tx_conf=0``.
 
+RSS hash reporting
+------------------
+
+``drv_rx_rss_hash``
+   Control extraction of the RSS hash from FD FLC into ``mbuf->hash.rss``.
+   Enabled by default on LX2160A and disabled by default on other platforms.
+   Zero disables reporting and a nonzero integer enables it on any platform,
+   for example ``fslmc:dpni.1,drv_rx_rss_hash=1``.
+   Repeated options use the last valid value; invalid values are warned about
+   and ignored, following the common device argument rules.
+   The driver configures ``DPNI_FLCTYPE_HASH`` to match this setting.
+   On LS2, hash FLC mode disables data/annotation stashing for frames using
+   that format; LX2160A does not have this limitation.
+
+The port advertises ``RTE_ETH_RX_OFFLOAD_RSS_HASH`` only when reporting is
+enabled. Requesting this offload when disabled fails ethdev configuration.
+When enabled, reporting does not require an explicit offload request.
+Flow-marked packets report TC/flow ID instead of RSS hash, independently of
+this option. This option does not enable or disable FS forwarding or RSS
+queue distribution. Secondary processes use the primary's per-port setting.
+
 Enabling logs
 -------------
 

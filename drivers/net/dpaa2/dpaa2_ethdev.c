@@ -50,6 +50,7 @@ dpaa2_dev_args_set_strict_order(void *vdev, const char *key, int val)
 	ENTRY("drv_no_prefetch", NULL, DPAA2_NO_PREFETCH_RX) \
 	ENTRY("drv_tx_conf", NULL, DPAA2_TX_CONF_ENABLE) \
 	ENTRY("drv_rx_parse_drop", NULL, DPAA2_PARSE_ERR_DROP) \
+	ENTRY("drv_rx_rss_hash", NULL, DPAA2_RX_RSS_HASH_FLAG) \
 	ENTRY("drv_rx_print_parser_result", NULL, DPAA2_RX_PRINT_PSR_RESULT_FLAG) \
 	ENTRY("drv_err_queue", NULL, DPAA2_RX_ERROR_QUEUE_FLAG) \
 	ENTRY("drv_no_taildrop", NULL, DPAA2_RX_TAILDROP_OFF) \
@@ -73,9 +74,16 @@ static uint64_t dev_rx_offloads_sup =
 		RTE_ETH_RX_OFFLOAD_TIMESTAMP;
 
 /* Rx offloads which cannot be disabled */
-static uint64_t dev_rx_offloads_nodis =
-		RTE_ETH_RX_OFFLOAD_RSS_HASH |
-		RTE_ETH_RX_OFFLOAD_SCATTER;
+static uint64_t
+dpaa2_dev_rx_offloads_nodis(const struct dpaa2_dev_priv *priv)
+{
+	uint64_t offloads = RTE_ETH_RX_OFFLOAD_SCATTER;
+
+	if (priv->flags & DPAA2_RX_RSS_HASH_FLAG)
+		offloads |= RTE_ETH_RX_OFFLOAD_RSS_HASH;
+
+	return offloads;
+}
 
 /* Supported Tx offloads */
 static uint64_t dev_tx_offloads_sup =
@@ -452,7 +460,7 @@ dpaa2_dev_info_get(struct rte_eth_dev *dev,
 	dev_info->max_rx_queues = (uint16_t)priv->nb_rx_queues;
 	dev_info->max_tx_queues = (uint16_t)priv->nb_tx_queues;
 	dev_info->rx_offload_capa = dev_rx_offloads_sup |
-					dev_rx_offloads_nodis;
+					dpaa2_dev_rx_offloads_nodis(priv);
 	dev_info->tx_offload_capa = dev_tx_offloads_sup |
 					dev_tx_offloads_nodis;
 	dev_info->dev_capa &= ~RTE_ETH_DEV_CAPA_FLOW_RULE_KEEP;
@@ -757,11 +765,11 @@ dpaa2_eth_dev_configure(struct rte_eth_dev *dev)
 	priv->intr_mode_set = 1;
 
 	/* Rx offloads which are enabled by default */
-	if (dev_rx_offloads_nodis & ~rx_offloads) {
+	if (dpaa2_dev_rx_offloads_nodis(priv) & ~rx_offloads) {
 		DPAA2_PMD_INFO(
 		"Some of rx offloads enabled by default - requested 0x%" PRIx64
 		" fixed are 0x%" PRIx64,
-		rx_offloads, dev_rx_offloads_nodis);
+		rx_offloads, dpaa2_dev_rx_offloads_nodis(priv));
 	}
 
 	/* Tx offloads which are enabled by default */
@@ -872,13 +880,11 @@ dpaa2_eth_dev_configure(struct rte_eth_dev *dev)
 	 * stashing. For LX2 this is fixed in hardware and thus hash result and
 	 * parse results can be received in FD using this option.
 	 */
-	if (priv->svr_family == SVR_LX2160A) {
-		ret = dpni_set_offload(dpni, CMD_PRI_LOW, priv->token,
-				       DPNI_FLCTYPE_HASH, true);
-		if (ret) {
-			DPAA2_PMD_ERR("Error setting FLCTYPE: Err = %d", ret);
-			return ret;
-		}
+	ret = dpni_set_offload(dpni, CMD_PRI_LOW, priv->token,
+			DPNI_FLCTYPE_HASH, !!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
+	if (ret) {
+		DPAA2_PMD_ERR("Error setting FLCTYPE: Err = %d", ret);
+		return ret;
 	}
 
 	if (rx_offloads & RTE_ETH_RX_OFFLOAD_VLAN_FILTER)
@@ -3494,7 +3500,13 @@ dpaa2_dev_args_init(struct rte_eth_dev *eth_dev)
 
 	priv->flags = 0;
 	priv->en_loose_ordered = 1;
+	if (priv->svr_family == SVR_LX2160A)
+		priv->flags |= DPAA2_RX_RSS_HASH_FLAG;
 	dpaax_get_devargs(s_dpaa2_devargs, eth_dev, &priv->flags, dpaa2_logtype_pmd);
+	if ((priv->flags & DPAA2_RX_RSS_HASH_FLAG) && priv->svr_family != SVR_LX2160A) {
+		DPAA2_PMD_WARN("RSS hash reporting enables hash FLC; "
+			"on LS2 this disables data/annotation stashing for hash FLC frames");
+	}
 	/** Preserve support for the legacy environment variables.
 	 * The equivalent devargs control already exists, but existing
 	 * deployments may still rely on the environment variable.
@@ -3533,9 +3545,12 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 	}
 	dpni_dev->regs = dpaa2_get_mcp_ptr(MC_PORTAL_INDEX);
 	eth_dev->process_private = dpni_dev;
+	dpaa2_dev = RTE_CLASS_TO_BUS_DEVICE(eth_dev, *dpaa2_dev);
 
-	if (rte_eal_process_type() == RTE_PROC_PRIMARY)
+	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
+		priv->svr_family = rte_fslmc_get_svr_family(dpaa2_dev->bus_info->svr);
 		dpaa2_dev_args_init(eth_dev);
+	}
 
 	eth_dev->dev_ops = &dpaa2_ethdev_ops;
 	eth_dev->rx_queue_count = dpaa2_dev_rx_queue_count;
@@ -3554,9 +3569,6 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 		return 0;
 	}
 
-	dpaa2_dev = RTE_CLASS_TO_BUS_DEVICE(eth_dev, *dpaa2_dev);
-
-	priv->svr_family = rte_fslmc_get_svr_family(dpaa2_dev->bus_info->svr);
 	priv->mc_rev = dpaa2_dev->bus_info->mc_rev;
 	hw_id = dpaa2_dev->object_id;
 	ret = dpni_open(dpni_dev, CMD_PRI_LOW, hw_id, &priv->token);
