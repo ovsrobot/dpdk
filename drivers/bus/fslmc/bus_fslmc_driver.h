@@ -89,6 +89,7 @@ enum rte_dpaa2_dev_type {
 };
 
 struct rte_fslmc_bus_info {
+	bool sp_protocol;
 	struct mc_version mc_rev;
 	uint32_t svr;
 	uint32_t pvr;

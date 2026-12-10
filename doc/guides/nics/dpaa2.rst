@@ -588,6 +588,37 @@ Platform Requirement
 DPAA2 drivers for DPDK can only work on NXP SoCs as listed in the
 ``Supported DPAA2 SoCs``.
 
+Soft-parser protocol detection
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Soft-parser protocol support requires a compatible parser image installed
+by boot firmware before the application starts. The PMD does not load a
+soft-parser image at run time, and the ``DPAA2_ENABLE_SOFT_PARSER``
+environment variable is no longer supported.
+
+During bus scan, the FSLMC bus reads the WRIOP parser registers through
+``/dev/mem``. The process must have permission to open this device and map
+the parser register region; kernel access restrictions may also prevent
+the mapping.
+
+Protocol support is recognized only when the native-endian 16-bit value
+at byte offset 4 of the soft-parser instruction area equals
+``0xabcd``. On little-endian platforms, bytes 4 and 5 must therefore be
+``cd ab``. This offset is relative to the instruction area, not the start
+of the parser register block. An image without this signature does not
+enable soft-parser protocol support.
+
+The compatible image must use the FAFE layout expected by flow matching.
+Bit positions within a byte are numbered from the most significant bit.
+In the first FAFE byte, VXLAN inner VLAN, IPv4, IPv6, UDP and TCP presence
+use positions 7, 3, 4, 6 and 5 respectively.
+For eCPRI, presence uses position 0, and message type bits 0, 1 and 2 use
+positions 3, 4 and 5 respectively. Thus eCPRI types 0 through 7 are encoded
+as ``80 90 88 98 84 94 8c 9c`` in hexadecimal.
+
+If opening or mapping the registers fails, or the signature does not match,
+soft-parser protocol support remains disabled without aborting the bus scan.
+
 Maximum packet length
 ~~~~~~~~~~~~~~~~~~~~~
 

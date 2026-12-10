@@ -213,13 +213,16 @@ extern bool dpaa2_print_parser_result;
 /* Just most popular Frame attribute flags (FAF) here.*/
 enum dpaa2_rx_faf_offset {
 	/* Set by SP start*/
-	FAFE_VXLAN_IN_VLAN_FRAM = 0,
-	FAFE_VXLAN_IN_IPV4_FRAM = 1,
-	FAFE_VXLAN_IN_IPV6_FRAM = 2,
-	FAFE_VXLAN_IN_UDP_FRAM = 3,
-	FAFE_VXLAN_IN_TCP_FRAM = 4,
+	FAFE_VXLAN_IN_VLAN_FRAM = 7,
+	FAFE_VXLAN_IN_IPV4_FRAM = 3,
+	FAFE_VXLAN_IN_IPV6_FRAM = 4,
+	FAFE_VXLAN_IN_UDP_FRAM = 6,
+	FAFE_VXLAN_IN_TCP_FRAM = 5,
 
-	FAFE_ECPRI_FRAM = 7,
+	FAFE_ECPRI_FRAM = 0,
+	FAFE_ECPRI_MSG_TYPE_BIT0 = 3,
+	FAFE_ECPRI_MSG_TYPE_BIT1 = 4,
+	FAFE_ECPRI_MSG_TYPE_BIT2 = 5,
 	/* Set by SP end*/
 
 	FAF_GTP_PRIMED_FRAM = 1 + DPAA2_FAFE_PSR_SIZE * 8,
@@ -249,15 +252,31 @@ enum dpaa2_rx_faf_offset {
 	FAF_ESP_FRAM = 89 + DPAA2_FAFE_PSR_SIZE * 8,
 };
 
+/* FAF bit numbering is MSB-first within each byte. */
+#define DPAA2_FAFE_BYTE_MASK(bit) RTE_BIT32(CHAR_BIT - 1 - (bit))
+
+#define DPAA2_ECPRI_FAFE_PRESENT DPAA2_FAFE_BYTE_MASK(FAFE_ECPRI_FRAM)
+#define DPAA2_ECPRI_FAFE_TYPE_BIT0 DPAA2_FAFE_BYTE_MASK(FAFE_ECPRI_MSG_TYPE_BIT0)
+#define DPAA2_ECPRI_FAFE_TYPE_BIT1 DPAA2_FAFE_BYTE_MASK(FAFE_ECPRI_MSG_TYPE_BIT1)
+#define DPAA2_ECPRI_FAFE_TYPE_BIT2 DPAA2_FAFE_BYTE_MASK(FAFE_ECPRI_MSG_TYPE_BIT2)
+
 enum dpaa2_ecpri_fafe_type {
-	ECPRI_FAFE_TYPE_0 = (8 - FAFE_ECPRI_FRAM),
-	ECPRI_FAFE_TYPE_1 = (8 - FAFE_ECPRI_FRAM) | (1 << 1),
-	ECPRI_FAFE_TYPE_2 = (8 - FAFE_ECPRI_FRAM) | (2 << 1),
-	ECPRI_FAFE_TYPE_3 = (8 - FAFE_ECPRI_FRAM) | (3 << 1),
-	ECPRI_FAFE_TYPE_4 = (8 - FAFE_ECPRI_FRAM) | (4 << 1),
-	ECPRI_FAFE_TYPE_5 = (8 - FAFE_ECPRI_FRAM) | (5 << 1),
-	ECPRI_FAFE_TYPE_6 = (8 - FAFE_ECPRI_FRAM) | (6 << 1),
-	ECPRI_FAFE_TYPE_7 = (8 - FAFE_ECPRI_FRAM) | (7 << 1)
+	ECPRI_FAFE_TYPE_0 = DPAA2_ECPRI_FAFE_PRESENT,
+	ECPRI_FAFE_TYPE_1 = DPAA2_ECPRI_FAFE_PRESENT |
+		DPAA2_ECPRI_FAFE_TYPE_BIT0,
+	ECPRI_FAFE_TYPE_2 = DPAA2_ECPRI_FAFE_PRESENT |
+		DPAA2_ECPRI_FAFE_TYPE_BIT1,
+	ECPRI_FAFE_TYPE_3 = DPAA2_ECPRI_FAFE_PRESENT |
+		DPAA2_ECPRI_FAFE_TYPE_BIT0 | DPAA2_ECPRI_FAFE_TYPE_BIT1,
+	ECPRI_FAFE_TYPE_4 = DPAA2_ECPRI_FAFE_PRESENT |
+		DPAA2_ECPRI_FAFE_TYPE_BIT2,
+	ECPRI_FAFE_TYPE_5 = DPAA2_ECPRI_FAFE_PRESENT |
+		DPAA2_ECPRI_FAFE_TYPE_BIT0 | DPAA2_ECPRI_FAFE_TYPE_BIT2,
+	ECPRI_FAFE_TYPE_6 = DPAA2_ECPRI_FAFE_PRESENT |
+		DPAA2_ECPRI_FAFE_TYPE_BIT1 | DPAA2_ECPRI_FAFE_TYPE_BIT2,
+	ECPRI_FAFE_TYPE_7 = DPAA2_ECPRI_FAFE_PRESENT |
+		DPAA2_ECPRI_FAFE_TYPE_BIT0 | DPAA2_ECPRI_FAFE_TYPE_BIT1 |
+		DPAA2_ECPRI_FAFE_TYPE_BIT2
 };
 
 #define DPAA2_PR_ETH_OFF_OFFSET 19
@@ -452,9 +471,6 @@ struct dpaa2_dev_priv {
 
 	struct extract_s extract;
 
-	uint16_t ss_offset;
-	uint64_t ss_iova;
-	uint64_t ss_param_iova;
 	/*stores timestamp of last received packet on dev*/
 	uint64_t rx_timestamp;
 	/*stores timestamp of last received tx confirmation packet on dev*/
@@ -467,6 +483,7 @@ struct dpaa2_dev_priv {
 	struct rte_eth_dev *eth_dev; /**< Pointer back to holding ethdev */
 	rte_spinlock_t lpbk_qp_lock;
 
+	bool sp_protocol;
 	uint8_t channel_inuse;
 	/* Rx-interrupt mode latched at the first dev_configure */
 	uint8_t intr_mode;
@@ -574,7 +591,6 @@ int dpaa2_timesync_read_tx_timestamp(struct rte_eth_dev *dev,
 
 int dpaa2_dev_recycle_config(struct rte_eth_dev *eth_dev);
 int dpaa2_dev_recycle_deconfig(struct rte_eth_dev *eth_dev);
-int dpaa2_soft_parser_loaded(void);
 
 void
 dpaa2_dev_mac_setup_stats(struct rte_eth_dev *dev);

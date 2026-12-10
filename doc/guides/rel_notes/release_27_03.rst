@@ -66,6 +66,11 @@ New Features
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
   class must share a mempool; hardware pool configuration is applied at port start.
 
+  Removed runtime soft-parser image loading and support for the
+  ``DPAA2_ENABLE_SOFT_PARSER`` environment variable.
+  A compatible image must be installed by boot firmware instead.
+  See :doc:`../nics/dpaa2` for details.
+
 
 Removed Items
 -------------
