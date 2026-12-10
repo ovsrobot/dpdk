@@ -89,6 +89,15 @@ New Features
   See :doc:`../nics/dpaa2` for details.
 
 
+* **Updated NXP DPAA2 QDMA driver.**
+
+  Changed ``fle_pre_populate``, ``desc_debug``, and ``short_fd`` to accept
+  a nonzero value as enabled, rather than only the literal ``1``.
+  Zero disables the option.
+  Invalid numeric values are warned about and ignored.
+  The last valid occurrence of a repeated argument takes precedence.
+
+
 Removed Items
 -------------
 

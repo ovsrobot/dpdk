@@ -77,6 +77,13 @@ DPAA2 drivers for DPDK can only work on NXP SoCs as listed in the
 Device Arguments
 ----------------
 
+The following options default to disabled.
+A nonzero value enables an option; zero disables it.
+Invalid values produce a warning and leave the current setting unchanged.
+Repeated arguments are processed in command-line order;
+the last valid value takes precedence.
+For example, ``short_fd=0,short_fd=1`` enables short FDs.
+
 ``fle_pre_populate=1``
   Pre-populate all DMA descriptors with pre-initialized values.
   Usage example: ``fslmc:dpdmai.1,fle_pre_populate=1``
