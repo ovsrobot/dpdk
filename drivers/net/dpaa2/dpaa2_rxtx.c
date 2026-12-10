@@ -30,7 +30,18 @@
 
 static inline uint32_t __rte_hot
 dpaa2_dev_rx_parse_slow(struct rte_mbuf *mbuf,
-			struct dpaa2_annot_hdr *annotation);
+			struct dpaa2_annot_hdr *annotation, bool sp);
+
+#define DPAA2_FAST_PATH_PTYPE_ETH_IPV4 (RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4)
+#define DPAA2_FAST_PATH_PTYPE_ETH_IPV6 (RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV6)
+#define DPAA2_FAST_PATH_PTYPE_ETH_IPV4_UDP \
+	(DPAA2_FAST_PATH_PTYPE_ETH_IPV4 | RTE_PTYPE_L4_UDP)
+#define DPAA2_FAST_PATH_PTYPE_ETH_IPV6_UDP \
+	(DPAA2_FAST_PATH_PTYPE_ETH_IPV6 | RTE_PTYPE_L4_UDP)
+#define DPAA2_FAST_PATH_PTYPE_ETH_IPV4_TCP \
+	(DPAA2_FAST_PATH_PTYPE_ETH_IPV4 | RTE_PTYPE_L4_TCP)
+#define DPAA2_FAST_PATH_PTYPE_ETH_IPV6_TCP \
+	(DPAA2_FAST_PATH_PTYPE_ETH_IPV6 | RTE_PTYPE_L4_TCP)
 
 static void enable_tx_tstamp(struct qbman_fd *fd) __rte_unused;
 
@@ -50,6 +61,72 @@ dpaa2_timestamp_dynfield(struct rte_mbuf *mbuf)
 	DPAA2_RESET_FD_CTRL(_fd);		\
 	DPAA2_RESET_FD_FLC(_fd);		\
 } while (0)
+
+static __rte_noinline void
+dpaa2_dev_rx_parse_vlan(struct rte_mbuf *m, uint32_t *packet_type,
+	const struct dpaa2_annot_hdr *annotation, bool qinq, bool sp)
+{
+	union {
+		uint64_t word3;
+		struct dpaa2_annot_word3_parse parse;
+	} word3_u;
+	union {
+		uint64_t word5;
+		struct dpaa2_psr_result_word5 psr_word5;
+	} word5_u;
+	struct rte_vlan_hdr vlan_buf;
+	const struct rte_vlan_hdr *vlan;
+	uint32_t vlan_offset, outer_vlan_offset;
+	rte_be16_t tci_buf;
+	const rte_be16_t *vlan_tci;
+	uint16_t outer_tci, inner_tci;
+
+	word5_u.word5 = rte_cpu_to_be_64(annotation->word5);
+	outer_vlan_offset = word5_u.psr_word5.vlan_tci_1_off;
+	vlan_tci = rte_pktmbuf_read(m, outer_vlan_offset, sizeof(tci_buf), &tci_buf);
+	if (!vlan_tci)
+		goto invalid_vlan;
+	memcpy(&outer_tci, vlan_tci, sizeof(outer_tci));
+	outer_tci = rte_be_to_cpu_16(outer_tci);
+	inner_tci = outer_tci;
+	if (qinq) {
+		word3_u.word3 = annotation->word3;
+		vlan_offset = word5_u.psr_word5.vlan_tci_n_off;
+		if (sp && word3_u.parse.faf_l.vxlan) {
+			/* The VXLAN soft parser reuses the last VLAN offset for inner MAC data. */
+			vlan_offset = outer_vlan_offset;
+			do {
+				vlan = rte_pktmbuf_read(m, vlan_offset,
+					sizeof(vlan_buf), &vlan_buf);
+				if (!vlan)
+					goto invalid_vlan;
+				inner_tci = rte_be_to_cpu_16(vlan->vlan_tci);
+				vlan_offset += sizeof(*vlan);
+			} while (vlan->eth_proto == rte_cpu_to_be_16(RTE_ETHER_TYPE_VLAN) ||
+				vlan->eth_proto == rte_cpu_to_be_16(RTE_ETHER_TYPE_QINQ));
+			if (vlan_offset == outer_vlan_offset + sizeof(*vlan))
+				goto invalid_vlan;
+		} else {
+			vlan_tci = rte_pktmbuf_read(m, vlan_offset, sizeof(tci_buf), &tci_buf);
+			if (!vlan_tci)
+				goto invalid_vlan;
+			memcpy(&inner_tci, vlan_tci, sizeof(inner_tci));
+			inner_tci = rte_be_to_cpu_16(inner_tci);
+		}
+	}
+	*packet_type &= (~RTE_PTYPE_L2_MASK);
+	*packet_type |= qinq ? RTE_PTYPE_L2_ETHER_QINQ : RTE_PTYPE_L2_ETHER_VLAN;
+	m->ol_flags |= RTE_MBUF_F_RX_VLAN;
+	if (qinq) {
+		m->vlan_tci_outer = outer_tci;
+		m->ol_flags |= RTE_MBUF_F_RX_QINQ;
+	}
+	m->vlan_tci = inner_tci;
+	return;
+
+invalid_vlan:
+	DPAA2_PMD_ERR("Invalid Rx VLAN header or parser offset");
+}
 
 static inline void
 dpaa2_dev_rx_mbuf_flc_offload(struct rte_mbuf *m,
@@ -72,8 +149,8 @@ dpaa2_dev_rx_mbuf_flc_offload(struct rte_mbuf *m,
 }
 
 static inline void __rte_hot
-dpaa2_dev_rx_parse_new(struct rte_mbuf *m, const struct qbman_fd *fd,
-	void *hw_annot_addr)
+dpaa2_dev_rx_parse_new(const struct dpaa2_dev_priv *priv,
+	struct rte_mbuf *m, const struct qbman_fd *fd, void *hw_annot_addr)
 {
 	uint16_t frc = DPAA2_GET_FD_FRC_PARSE_SUM(fd);
 	struct dpaa2_annot_hdr *annotation = hw_annot_addr;
@@ -160,7 +237,7 @@ dpaa2_dev_rx_parse_new(struct rte_mbuf *m, const struct qbman_fd *fd,
 			RTE_PTYPE_TUNNEL_GTPC;
 		break;
 	default:
-		m->packet_type = dpaa2_dev_rx_parse_slow(m, annotation);
+		m->packet_type = dpaa2_dev_rx_parse_slow(m, annotation, priv->sp_protocol);
 	}
 
 	if (dpaa2_enable_ts[m->port]) {
@@ -177,10 +254,9 @@ dpaa2_dev_rx_parse_new(struct rte_mbuf *m, const struct qbman_fd *fd,
 
 static inline uint32_t __rte_hot
 dpaa2_dev_rx_parse_slow(struct rte_mbuf *mbuf,
-			struct dpaa2_annot_hdr *annotation)
+			struct dpaa2_annot_hdr *annotation, bool sp)
 {
 	uint32_t pkt_type = RTE_PTYPE_UNKNOWN;
-	uint16_t *vlan_tci;
 
 	DPAA2_PMD_DP_DEBUG("(slow parse)annotation(3)=0x%" PRIx64 "\t"
 			"(4)=0x%" PRIx64 "\t",
@@ -193,51 +269,38 @@ dpaa2_dev_rx_parse_slow(struct rte_mbuf *mbuf,
 	}
 #endif
 
-	if (BIT_ISSET_AT_POS(annotation->word3, L2_VLAN_1_PRESENT)) {
-		vlan_tci = rte_pktmbuf_mtod_offset(mbuf, uint16_t *,
-			(VLAN_TCI_OFFSET_1(annotation->word5) >> 16));
-		mbuf->vlan_tci = rte_be_to_cpu_16(*vlan_tci);
-		mbuf->ol_flags |= RTE_MBUF_F_RX_VLAN;
-		pkt_type |= RTE_PTYPE_L2_ETHER_VLAN;
-	} else if (BIT_ISSET_AT_POS(annotation->word3, L2_VLAN_N_PRESENT)) {
-		vlan_tci = rte_pktmbuf_mtod_offset(mbuf, uint16_t *,
-			(VLAN_TCI_OFFSET_1(annotation->word5) >> 16));
-		mbuf->vlan_tci = rte_be_to_cpu_16(*vlan_tci);
-		mbuf->ol_flags |= RTE_MBUF_F_RX_VLAN | RTE_MBUF_F_RX_QINQ;
-		pkt_type |= RTE_PTYPE_L2_ETHER_QINQ;
+	if (BIT_ISSET_AT_POS(annotation->word3, L2_VLAN_1_PRESENT |
+		L2_VLAN_N_PRESENT)) {
+		dpaa2_dev_rx_parse_vlan(mbuf, &pkt_type, annotation,
+			BIT_ISSET_AT_POS(annotation->word3, L2_VLAN_N_PRESENT), sp);
 	}
 
 	if (BIT_ISSET_AT_POS(annotation->word3, L2_ARP_PRESENT)) {
-		pkt_type |= RTE_PTYPE_L2_ETHER_ARP;
+		pkt_type = (pkt_type & ~RTE_PTYPE_L2_MASK) | RTE_PTYPE_L2_ETHER_ARP;
 		goto parse_done;
 	} else if (BIT_ISSET_AT_POS(annotation->word3, L2_ETH_MAC_PRESENT)) {
-		pkt_type |= RTE_PTYPE_L2_ETHER;
+		if (!(pkt_type & RTE_PTYPE_L2_MASK))
+			pkt_type |= RTE_PTYPE_L2_ETHER;
 	} else {
 		goto parse_done;
 	}
 
-	if (BIT_ISSET_AT_POS(annotation->word3, L2_MPLS_1_PRESENT |
-				L2_MPLS_N_PRESENT))
-		pkt_type |= RTE_PTYPE_L2_ETHER_MPLS;
+	if (BIT_ISSET_AT_POS(annotation->word3, L2_MPLS_1_PRESENT | L2_MPLS_N_PRESENT))
+		pkt_type = (pkt_type & ~RTE_PTYPE_L2_MASK) | RTE_PTYPE_L2_ETHER_MPLS;
 
-	if (BIT_ISSET_AT_POS(annotation->word4, L3_IPV4_1_PRESENT |
-			     L3_IPV4_N_PRESENT)) {
+	if (BIT_ISSET_AT_POS(annotation->word4, L3_IPV4_1_PRESENT | L3_IPV4_N_PRESENT)) {
 		pkt_type |= RTE_PTYPE_L3_IPV4;
-		if (BIT_ISSET_AT_POS(annotation->word4, L3_IP_1_OPT_PRESENT |
-			L3_IP_N_OPT_PRESENT))
+		if (BIT_ISSET_AT_POS(annotation->word4, L3_IP_1_OPT_PRESENT | L3_IP_N_OPT_PRESENT))
 			pkt_type |= RTE_PTYPE_L3_IPV4_EXT;
-		if (BIT_ISSET_AT_POS(annotation->word4, L3_PROTO_IPSEC_ESP_PRESENT |
-					L3_PROTO_ESP_PRESENT))
+		if (BIT_ISSET_AT_POS(annotation->word4,
+			L3_PROTO_IPSEC_ESP_PRESENT | L3_PROTO_ESP_PRESENT))
 			pkt_type |= RTE_PTYPE_TUNNEL_ESP;
-
-	} else if (BIT_ISSET_AT_POS(annotation->word4, L3_IPV6_1_PRESENT |
-		  L3_IPV6_N_PRESENT)) {
+	} else if (BIT_ISSET_AT_POS(annotation->word4, L3_IPV6_1_PRESENT | L3_IPV6_N_PRESENT)) {
 		pkt_type |= RTE_PTYPE_L3_IPV6;
-		if (BIT_ISSET_AT_POS(annotation->word4, L3_IP_1_OPT_PRESENT |
-		    L3_IP_N_OPT_PRESENT))
+		if (BIT_ISSET_AT_POS(annotation->word4, L3_IP_1_OPT_PRESENT | L3_IP_N_OPT_PRESENT))
 			pkt_type |= RTE_PTYPE_L3_IPV6_EXT;
-		if (BIT_ISSET_AT_POS(annotation->word4, L3_PROTO_IPSEC_ESP_PRESENT |
-					L3_PROTO_ESP_PRESENT))
+		if (BIT_ISSET_AT_POS(annotation->word4,
+			L3_PROTO_IPSEC_ESP_PRESENT | L3_PROTO_ESP_PRESENT))
 			pkt_type |= RTE_PTYPE_TUNNEL_ESP;
 	} else {
 		goto parse_done;
@@ -254,9 +317,7 @@ dpaa2_dev_rx_parse_slow(struct rte_mbuf *mbuf,
 		mbuf->ol_flags |= RTE_MBUF_F_RX_L4_CKSUM_GOOD;
 
 	if (BIT_ISSET_AT_POS(annotation->word4, L3_IP_1_FIRST_FRAGMENT |
-	    L3_IP_1_MORE_FRAGMENT |
-	    L3_IP_N_FIRST_FRAGMENT |
-	    L3_IP_N_MORE_FRAGMENT)) {
+	    L3_IP_1_MORE_FRAGMENT | L3_IP_N_FIRST_FRAGMENT | L3_IP_N_MORE_FRAGMENT)) {
 		pkt_type |= RTE_PTYPE_L4_FRAG;
 		goto parse_done;
 	}
@@ -277,12 +338,13 @@ parse_done:
 }
 
 static inline uint32_t __rte_hot
-dpaa2_dev_rx_parse(struct rte_mbuf *mbuf, void *hw_annot_addr)
+dpaa2_dev_rx_parse(const struct dpaa2_dev_priv *priv,
+	struct rte_mbuf *mbuf, void *hw_annot_addr)
 {
 	struct dpaa2_annot_hdr *annotation = hw_annot_addr;
 
 	DPAA2_PMD_DP_DEBUG("(fast parse) Annotation = 0x%" PRIx64 "\t",
-			   annotation->word4);
+		annotation->word4);
 
 	if (BIT_ISSET_AT_POS(annotation->word1, DPAA2_ETH_FAS_L3CE))
 		mbuf->ol_flags |= RTE_MBUF_F_RX_IP_CKSUM_BAD;
@@ -302,32 +364,28 @@ dpaa2_dev_rx_parse(struct rte_mbuf *mbuf, void *hw_annot_addr)
 	}
 
 	/* Check detailed parsing requirement */
-	if (annotation->word3 & 0x7FFFFC3FFFF)
-		return dpaa2_dev_rx_parse_slow(mbuf, annotation);
+	if (unlikely(annotation->word3 & 0x7FFFFC3FFFF))
+		return dpaa2_dev_rx_parse_slow(mbuf, annotation, priv->sp_protocol);
 
 	/* Return some common types from parse processing */
 	switch (annotation->word4) {
 	case DPAA2_L3_IPv4:
-		return RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4;
+		return DPAA2_FAST_PATH_PTYPE_ETH_IPV4;
 	case DPAA2_L3_IPv6:
-		return  RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV6;
+		return DPAA2_FAST_PATH_PTYPE_ETH_IPV6;
 	case DPAA2_L3_IPv4_TCP:
-		return  RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4 |
-				RTE_PTYPE_L4_TCP;
+		return DPAA2_FAST_PATH_PTYPE_ETH_IPV4_TCP;
 	case DPAA2_L3_IPv4_UDP:
-		return  RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4 |
-				RTE_PTYPE_L4_UDP;
+		return DPAA2_FAST_PATH_PTYPE_ETH_IPV4_UDP;
 	case DPAA2_L3_IPv6_TCP:
-		return  RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV6 |
-				RTE_PTYPE_L4_TCP;
+		return DPAA2_FAST_PATH_PTYPE_ETH_IPV6_TCP;
 	case DPAA2_L3_IPv6_UDP:
-		return  RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV6 |
-				RTE_PTYPE_L4_UDP;
+		return DPAA2_FAST_PATH_PTYPE_ETH_IPV6_UDP;
 	default:
 		break;
 	}
 
-	return dpaa2_dev_rx_parse_slow(mbuf, annotation);
+	return dpaa2_dev_rx_parse_slow(mbuf, annotation, priv->sp_protocol);
 }
 
 static inline struct rte_mbuf *__rte_hot
@@ -361,14 +419,6 @@ dpaa2_dev_sg_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 	first_seg->nb_segs = 1;
 	first_seg->next = NULL;
 	first_seg->port = priv->port_id;
-	if (priv->svr_family == SVR_LX2160A)
-		dpaa2_dev_rx_parse_new(first_seg, fd, hw_annot_addr);
-	else
-		first_seg->packet_type = dpaa2_dev_rx_parse(first_seg, hw_annot_addr);
-
-	dpaa2_dev_rx_mbuf_flc_offload(first_seg, fd,
-		!!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
-
 	rte_mbuf_refcnt_set(first_seg, 1);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 	rte_mempool_check_cookies(rte_mempool_from_obj((void *)first_seg),
@@ -394,6 +444,13 @@ dpaa2_dev_sg_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 		next_seg->next = NULL;
 		cur_seg = next_seg;
 	}
+	if (priv->svr_family == SVR_LX2160A)
+		dpaa2_dev_rx_parse_new(priv, first_seg, fd, hw_annot_addr);
+	else
+		first_seg->packet_type = dpaa2_dev_rx_parse(priv, first_seg, hw_annot_addr);
+	dpaa2_dev_rx_mbuf_flc_offload(first_seg, fd,
+		!!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
+
 	temp = DPAA2_INLINE_MBUF_FROM_BUF(fd_addr,
 		rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
 	rte_mbuf_refcnt_set(temp, 1);
@@ -439,9 +496,9 @@ dpaa2_dev_fd_to_mbuf(const struct dpaa2_dev_priv *priv,
 	 */
 
 	if (priv->svr_family == SVR_LX2160A)
-		dpaa2_dev_rx_parse_new(mbuf, fd, hw_annot_addr);
+		dpaa2_dev_rx_parse_new(priv, mbuf, fd, hw_annot_addr);
 	else
-		mbuf->packet_type = dpaa2_dev_rx_parse(mbuf, hw_annot_addr);
+		mbuf->packet_type = dpaa2_dev_rx_parse(priv, mbuf, hw_annot_addr);
 
 	dpaa2_dev_rx_mbuf_flc_offload(mbuf, fd,
 		!!(priv->flags & DPAA2_RX_RSS_HASH_FLAG));
