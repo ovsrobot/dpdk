@@ -6997,10 +6997,8 @@ rte_eth_dev_get_module_info(uint16_t port_id,
 			    struct rte_eth_dev_module_info *modinfo)
 {
 	struct rte_eth_dev *dev;
+	eth_get_module_info_t get_module_info;
 	int ret;
-
-	RTE_ETH_VALID_PORTID_OR_ERR_RET(port_id, -ENODEV);
-	dev = &rte_eth_devices[port_id];
 
 	if (modinfo == NULL) {
 		RTE_ETHDEV_LOG_LINE(ERR,
@@ -7009,9 +7007,19 @@ rte_eth_dev_get_module_info(uint16_t port_id,
 		return -EINVAL;
 	}
 
-	if (dev->dev_ops->get_module_info == NULL)
+	rte_spinlock_lock(rte_mcfg_ethdev_get_lock());
+	if (!rte_eth_dev_is_valid_port(port_id)) {
+		rte_spinlock_unlock(rte_mcfg_ethdev_get_lock());
+		RTE_ETHDEV_LOG_LINE(ERR, "Invalid port_id=%u", port_id);
+		return -ENODEV;
+	}
+	dev = &rte_eth_devices[port_id];
+	get_module_info = dev->dev_ops->get_module_info;
+	rte_spinlock_unlock(rte_mcfg_ethdev_get_lock());
+
+	if (get_module_info == NULL)
 		return -ENOTSUP;
-	ret = dev->dev_ops->get_module_info(dev, modinfo);
+	ret = get_module_info(dev, modinfo);
 
 	rte_ethdev_trace_get_module_info(port_id, modinfo, ret);
 
