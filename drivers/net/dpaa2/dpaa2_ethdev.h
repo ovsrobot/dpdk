@@ -27,6 +27,56 @@
 #define DPAA2_RX_MBUF_MIN_HEADROOM \
 	(sizeof(struct dpaa2_annot_hdr) + DPAA2_FD_PTA_SIZE)
 
+static inline void
+dpaa2_napi_lcore_set(struct dpaa2_queue_napi *napi, uint32_t lcore)
+{
+	napi->lcore = lcore;
+	napi->stash_bound = false;
+	napi->intr_bound = false;
+	napi->stash_retry_tsc = 0;
+	napi->intr_retry_tsc = 0;
+}
+
+static inline void
+dpaa2_napi_pending_set(struct dpaa2_queue_napi *napi, uint32_t lcore)
+{
+	rte_bitset_set(napi->pending_lcores, lcore);
+	napi->pending = true;
+}
+
+static inline void
+dpaa2_napi_pending_clear(struct dpaa2_queue_napi *napi, uint32_t lcore)
+{
+	/* Refresh pending after all drained lcores have been cleared. */
+	rte_bitset_clear(napi->pending_lcores, lcore);
+}
+
+static inline void
+dpaa2_napi_pending_update(struct dpaa2_queue_napi *napi)
+{
+	napi->pending = rte_bitset_find_first_set(napi->pending_lcores,
+		RTE_MAX_LCORE) >= 0;
+}
+
+static inline void
+dpaa2_napi_pending_reset(struct dpaa2_queue_napi *napi)
+{
+	rte_bitset_init(napi->pending_lcores, RTE_MAX_LCORE);
+	napi->pending = false;
+}
+
+static inline struct dpaa2_dpio_dev *
+dpaa2_napi_sub_dpio_get(struct dpaa2_queue_napi *napi)
+{
+	return rte_atomic_load_explicit(&napi->sub_dpio, rte_memory_order_acquire);
+}
+
+static inline void
+dpaa2_napi_sub_dpio_set(struct dpaa2_queue_napi *napi, struct dpaa2_dpio_dev *dpio)
+{
+	rte_atomic_store_explicit(&napi->sub_dpio, dpio, rte_memory_order_release);
+}
+
 #define DPAA2_MIN_RX_BUF_SIZE 512
 #define DPAA2_MAX_RX_PKT_LEN  10240 /*WRIOP support*/
 #define NET_DPAA2_PMD_DRIVER_NAME net_dpaa2
@@ -416,6 +466,11 @@ struct dpaa2_rx_cg_desc {
 	bool cg_dirty;
 };
 
+enum dpaa2_rx_intr_dpio_mode {
+	DPAA2_RX_INTR_DPIO_PER_LCORE = 0,
+	DPAA2_RX_INTR_DPIO_PER_QUEUE = 1
+};
+
 struct dpaa2_dev_priv {
 	void *hw;
 	int32_t hw_id;
@@ -483,6 +538,7 @@ struct dpaa2_dev_priv {
 	/* Rx-interrupt mode latched at the first dev_configure */
 	uint8_t intr_mode;
 	uint8_t intr_mode_set;
+	enum dpaa2_rx_intr_dpio_mode rx_intr_dpio_mode;
 	/* Stores correction offset for one step timestamping */
 	uint16_t ptp_correction_offset;
 	/* for mac counters */
@@ -637,6 +693,12 @@ dpaa2_dev_rx_active_dq_storage(struct queue_storage_info_t *q_storage,
 struct qbman_result *
 dpaa2_dev_rx_wait_active_dq(struct queue_storage_info_t *q_storage,
 	struct qbman_result *dq, struct dpaa2_dpio_dev *dpio, bool clear_active);
+
+int
+dpaa2_dev_rx_queue_bind(struct dpaa2_queue *rxq);
+
+int
+dpaa2_dev_rx_queue_drain(struct dpaa2_queue *rxq);
 
 uint16_t
 dpaa2_dev_rx(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts);

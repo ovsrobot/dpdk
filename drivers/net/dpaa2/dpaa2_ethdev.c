@@ -57,6 +57,19 @@ dpaa2_dev_args_set_strict_order(void *vdev, const char *key, int val)
 	priv->en_loose_ordered = !val;
 }
 
+static void
+dpaa2_dev_args_set_rx_intr_dpio_mode(void *vdev, const char *key, int val)
+{
+	struct rte_eth_dev *dev = vdev;
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+
+	if (val != DPAA2_RX_INTR_DPIO_PER_QUEUE && val != DPAA2_RX_INTR_DPIO_PER_LCORE) {
+		DPAA2_PMD_WARN("Invalid %s value %d; keeping previous setting", key, val);
+		return;
+	}
+	priv->rx_intr_dpio_mode = val;
+}
+
 /* Generate the parse table and registered keys from the same list. */
 #define DPAA2_DEVARGS(ENTRY) \
 	ENTRY("drv_loopback", NULL, DPAA2_RX_LOOPBACK_MODE) \
@@ -68,7 +81,8 @@ dpaa2_dev_args_set_strict_order(void *vdev, const char *key, int val)
 	ENTRY("drv_err_queue", NULL, DPAA2_RX_ERROR_QUEUE_FLAG) \
 	ENTRY("drv_no_taildrop", NULL, DPAA2_RX_TAILDROP_OFF) \
 	ENTRY("drv_no_data_stashing", NULL, DPAA2_RX_DATA_STASHING_OFF_FLAG) \
-	ENTRY("drv_strict_order", dpaa2_dev_args_set_strict_order, 0)
+	ENTRY("drv_strict_order", dpaa2_dev_args_set_strict_order, 0) \
+	ENTRY("drv_rx_intr_dpio_mode", dpaa2_dev_args_set_rx_intr_dpio_mode, 0)
 
 #define CHECK_INTERVAL         100  /* 100ms */
 #define MAX_REPEAT_TIME        90   /* 9s (90 * 100ms) in total */
@@ -577,7 +591,8 @@ dpaa2_alloc_rx_tx_queues(struct rte_eth_dev *dev)
 		mc_q->tc_index = i / priv->dist_queues;
 		mc_q->flow_id = i % priv->dist_queues;
 		mc_q->fqid = DPAA2_INVALID_FQ_ID;
-		mc_q->napi_registration_fd = -1;
+		dpaa2_napi_lcore_set(&mc_q->napi, LCORE_ID_ANY);
+		mc_q->napi.registration_fd = -1;
 		priv->rx_vq[i] = mc_q++;
 		dpaa2_q = priv->rx_vq[i];
 		ret = dpaa2_queue_storage_alloc(dpaa2_q,
@@ -689,7 +704,121 @@ dpaa2_clear_queue_active_dps(struct dpaa2_queue *q, int num_lcores)
 	}
 }
 
-static void dpaa2_dev_rx_queue_intr_unbind(struct dpaa2_queue *dpaa2_q);
+/* The worker disarms CDAN/DQRI; reset at close removes the FQ destination. */
+static void
+dpaa2_dev_rx_queue_intr_unbind(struct dpaa2_queue *dpaa2_q)
+{
+	if (!dpaa2_q || !dpaa2_q->napi.dpcon)
+		return;
+	if (dpaa2_q->napi.armed) {
+		DPAA2_PMD_WARN("rxq(tc%d.flow%d) intr was not disabled ",
+			dpaa2_q->tc_index, dpaa2_q->flow_id);
+	}
+	dpaa2_napi_sub_dpio_set(&dpaa2_q->napi, NULL);
+}
+
+static void
+dpaa2_napi_drain_portal(struct dpaa2_dpio_dev *dpio)
+{
+	const struct qbman_result *dq;
+
+	while ((dq = qbman_swp_dqrr_next(dpio->sw_portal)))
+		qbman_swp_dqrr_consume(dpio->sw_portal, dq);
+	qbman_swp_dqrr_consume(dpio->sw_portal, NULL);
+	qbman_swp_interrupt_clear_status(dpio->sw_portal, QBMAN_SWP_INTERRUPT_DQRI);
+}
+
+static void
+dpaa2_napi_disarm_portal(struct dpaa2_dpio_dev *dpio, bool mask_first)
+{
+	if (mask_first)
+		qbman_swp_interrupt_set_inhibit(dpio->sw_portal, 1);
+	dpaa2_napi_drain_portal(dpio);
+	if (!mask_first)
+		qbman_swp_interrupt_set_inhibit(dpio->sw_portal, 1);
+}
+
+static int
+dpaa2_napi_disarm(struct dpaa2_queue *rxq)
+{
+	struct dpaa2_dpio_dev *dpio = rxq->napi.dpio;
+	bool dedicated = !!dpio;
+	uint64_t ev;
+	ssize_t nb;
+	int ret;
+
+	if (!dedicated)
+		dpio = dpaa2_napi_sub_dpio_get(&rxq->napi);
+	if (!dpio || !rxq->napi.armed)
+		return 0;
+	if (dedicated) {
+		if (rxq->napi.lcore != rte_lcore_id()) {
+			DPAA2_PMD_ERR("rxq flow %u: disarm on polling lcore %u before stop",
+				rxq->flow_id, rxq->napi.lcore);
+			return -EPERM;
+		}
+		if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
+			DPAA2_PMD_ERR("rxq flow %u: interrupt disarm requires the primary process",
+				rxq->flow_id);
+			return -ENOTSUP;
+		}
+		if (!rxq->napi.dpcon || !dpio->ethrx_intr_refcnt) {
+			DPAA2_PMD_ERR("rxq flow %u has invalid interrupt state", rxq->flow_id);
+			return -EIO;
+		}
+	} else {
+		rxq->napi.armed = false;
+	}
+	ret = qbman_swp_CDAN_disable(dpio->sw_portal, rxq->napi.dpcon->qbman_ch_id);
+	if (dedicated && ret) {
+		DPAA2_PMD_ERR("rxq flow %u: CDAN disable failed: %d", rxq->flow_id, ret);
+		return ret;
+	}
+	if (!dedicated && (!dpio->ethrx_intr_refcnt || --dpio->ethrx_intr_refcnt))
+		return 0;
+	dpaa2_napi_disarm_portal(dpio, dedicated);
+	do {
+		nb = read(rte_intr_fd_get(dpio->intr_handle), &ev, sizeof(ev));
+	} while (dedicated && nb < 0 && errno == EINTR);
+	if (dedicated) {
+		if (nb != sizeof(ev) && !(nb < 0 && errno == EAGAIN)) {
+			ret = nb < 0 ? -errno : -EIO;
+			DPAA2_PMD_ERR("rxq flow %u: eventfd drain failed: %d", rxq->flow_id, ret);
+			return ret;
+		}
+		rxq->napi.armed = false;
+		dpio->ethrx_intr_refcnt--;
+	} else if (nb != sizeof(ev) && errno != EAGAIN) {
+		DPAA2_PMD_DEBUG("napi: eventfd drain rxq(tc%d.flow%d) (%zd)",
+			rxq->tc_index, rxq->flow_id, nb);
+	}
+	return 0;
+}
+
+static int
+dpaa2_quiesce_rx_intr_queues(struct rte_eth_dev *dev)
+{
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	struct dpaa2_queue *rxq;
+	int i, ret;
+
+	if (!priv->q_base || priv->rx_intr_dpio_mode != DPAA2_RX_INTR_DPIO_PER_QUEUE)
+		return 0;
+	for (i = 0; i < priv->nb_rx_queues; i++) {
+		rxq = priv->rx_vq[i];
+		if (!rxq || !rxq->napi.dpio)
+			continue;
+		ret = dpaa2_napi_disarm(rxq);
+		if (ret)
+			return ret;
+		ret = dpaa2_dev_rx_queue_drain(rxq);
+		if (ret) {
+			DPAA2_PMD_WARN("rxq %d: dequeue still pending: %d", i, ret);
+			return ret;
+		}
+	}
+	return 0;
+}
 
 static int
 dpaa2_unregister_rx_intr(struct rte_eth_dev *dev)
@@ -727,6 +856,30 @@ dpaa2_unregister_rx_intr(struct rte_eth_dev *dev)
 	return first_error;
 }
 
+static int
+dpaa2_release_rx_intr_resources(struct rte_eth_dev *dev)
+{
+	struct dpaa2_dev_priv *priv = dev->data->dev_private;
+	struct dpaa2_queue *rxq;
+	int i, ret, first_error = 0;
+
+	if (!priv->q_base || priv->rx_intr_dpio_mode != DPAA2_RX_INTR_DPIO_PER_QUEUE)
+		return 0;
+	for (i = 0; i < priv->nb_rx_queues; i++) {
+		rxq = priv->rx_vq[i];
+		if (!rxq || !rxq->napi.dpio)
+			continue;
+		ret = dpaa2_dpio_free_or_defer(rxq->napi.dpio);
+		if (ret) {
+			DPAA2_PMD_ERR("rxq %d: DPIO cleanup deferred: %d", i, ret);
+			if (!first_error)
+				first_error = ret;
+		}
+		rxq->napi.dpio = NULL;
+	}
+	return first_error;
+}
+
 static void
 dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 {
@@ -741,19 +894,18 @@ dpaa2_free_rx_tx_queues(struct rte_eth_dev *dev)
 		/* cleaning up queue storage */
 		for (i = 0; i < priv->nb_rx_queues; i++) {
 			dpaa2_q = priv->rx_vq[i];
-			if (dpaa2_q->napi_registration_fd >= 0) {
-				if (close(dpaa2_q->napi_registration_fd)) {
+			if (dpaa2_q->napi.registration_fd >= 0) {
+				if (close(dpaa2_q->napi.registration_fd)) {
 					DPAA2_PMD_ERR("rxq %d: registration fd close failed: %s",
 						i, strerror(errno));
 				}
-				dpaa2_q->napi_registration_fd = -1;
+				dpaa2_q->napi.registration_fd = -1;
 			}
-			if (dpaa2_q->napi_dpcon) {	/* release the rx-intr channel */
+			if (dpaa2_q->napi.dpcon) {	/* release the rx-intr channel */
 				dpaa2_dev_rx_queue_intr_unbind(dpaa2_q);
-				rte_dpaa2_free_dpcon_dev(dpaa2_q->napi_dpcon);
-				dpaa2_q->napi_dpcon = NULL;
-				rte_atomic_store_explicit(&dpaa2_q->napi_sub_dpio,
-						NULL, rte_memory_order_release);
+				rte_dpaa2_free_dpcon_dev(dpaa2_q->napi.dpcon);
+				dpaa2_q->napi.dpcon = NULL;
+				dpaa2_napi_sub_dpio_set(&dpaa2_q->napi, NULL);
 			}
 			dpaa2_clear_queue_active_dps(dpaa2_q,
 						RTE_MAX_LCORE);
@@ -1047,6 +1199,14 @@ dpaa2_dev_rx_queue_release_pending(struct rte_eth_dev *dev, uint16_t rx_queue_id
 			rx_queue_id);
 		return -EBUSY;
 	}
+	if (dpaa2_q->napi.dpio) {
+		ret = dpaa2_napi_disarm(dpaa2_q);
+		if (ret)
+			return ret;
+		ret = dpaa2_dev_rx_queue_drain(dpaa2_q);
+		if (ret)
+			return ret;
+	}
 	if (priv->rx_queue_cfg_valid[rx_queue_id])
 		cfg = priv->rx_queue_cfg[rx_queue_id];
 	else
@@ -1077,7 +1237,7 @@ dpaa2_dev_rx_queue_release_pending(struct rte_eth_dev *dev, uint16_t rx_queue_id
 	priv->rx_queue_cfg_valid[rx_queue_id] = false;
 
 	/* keep the DPCON on the FQ across a reconfigure; freed at dev_close */
-	if (dpaa2_q->napi_dpcon)
+	if (dpaa2_q->napi.dpcon)
 		dpaa2_dev_rx_queue_intr_unbind(dpaa2_q);
 
 	dpaa2_q->mb_pool = NULL;
@@ -1151,7 +1311,7 @@ dpaa2_napi_intr_fd_set(struct rte_eth_dev *dev, uint16_t queue_id, int fd)
 	data = registered ? event->epdata.data : NULL;
 	if (registered) {
 		/* Only replace this queue's independently owned descriptor. */
-		if (old_fd != rxq->napi_registration_fd || old_vec != vec) {
+		if (old_fd != rxq->napi.registration_fd || old_vec != vec) {
 			DPAA2_PMD_ERR("rxq %u: unregister the borrowed fd before changing DPIO",
 				queue_id);
 			return -EBUSY;
@@ -1194,7 +1354,7 @@ dpaa2_napi_intr_fd_prepare(struct rte_eth_dev *dev, uint16_t queue_id)
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct dpaa2_queue *rxq = priv->rx_vq[queue_id];
 	struct rte_epoll_event *event;
-	bool allocated = rxq->napi_registration_fd < 0;
+	bool allocated = rxq->napi.registration_fd < 0;
 	int fd, ret;
 
 	event = rte_intr_elist_index_get(dev->intr_handle, queue_id);
@@ -1206,7 +1366,7 @@ dpaa2_napi_intr_fd_prepare(struct rte_eth_dev *dev, uint16_t queue_id)
 	if (rte_atomic_load_explicit(&event->status, rte_memory_order_acquire) ==
 		RTE_EPOLL_VALID)
 		return 0;
-	fd = rxq->napi_registration_fd;
+	fd = rxq->napi.registration_fd;
 	if (allocated) {
 		fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 		if (fd < 0) {
@@ -1224,7 +1384,7 @@ dpaa2_napi_intr_fd_prepare(struct rte_eth_dev *dev, uint16_t queue_id)
 		}
 		return ret;
 	}
-	rxq->napi_registration_fd = fd;
+	rxq->napi.registration_fd = fd;
 	return 0;
 }
 
@@ -1241,7 +1401,8 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 {
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct fsl_mc_io *dpni = dev->process_private;
-	bool dpcon_allocated = false;
+	bool dpcon_allocated = false, dpio_allocated = false;
+	bool intr_fd_updated = false;
 	struct dpaa2_queue *dpaa2_q, *other_q;
 	struct dpni_queue cfg;
 	struct dpni_queue_id qid;
@@ -1250,7 +1411,7 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 	uint32_t cg_nb_desc = 0;
 	struct dpni_taildrop taildrop;
 	struct dpaa2_rx_cg_desc *cg_desc = NULL;
-	int ret;
+	int ret, cleanup_ret, old_vec = 0, old_fd = 0;
 
 	PMD_INIT_FUNC_TRACE();
 
@@ -1307,23 +1468,55 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 	 * The DQRR burst replaces the poll path for every queue at once, so a
 	 * missing channel is fatal rather than a silent per-queue fallback.
 	 */
-	rte_atomic_store_explicit(&dpaa2_q->napi_sub_dpio, NULL,
-			rte_memory_order_release);
-	if (dev->data->dev_conf.intr_conf.rxq && !dpaa2_q->napi_dpcon) {
-		dpaa2_q->napi_dpcon = rte_dpaa2_alloc_dpcon_dev();
-		if (!dpaa2_q->napi_dpcon) {
+	dpaa2_napi_sub_dpio_set(&dpaa2_q->napi, NULL);
+	if (dev->data->dev_conf.intr_conf.rxq && !dpaa2_q->napi.dpcon) {
+		dpaa2_q->napi.dpcon = rte_dpaa2_alloc_dpcon_dev();
+		if (!dpaa2_q->napi.dpcon) {
 			DPAA2_PMD_ERR("rxq %d: no DPCON for rx-queue interrupts", rx_queue_id);
 			ret = -ENODEV;
 			goto err_free_dpcon;
 		}
 		dpcon_allocated = true;
 		/* the DPCON must be enabled to generate CDAN notifications */
-		ret = dpcon_enable(&dpaa2_q->napi_dpcon->dpcon, CMD_PRI_LOW,
-				dpaa2_q->napi_dpcon->token);
+		ret = dpcon_enable(&dpaa2_q->napi.dpcon->dpcon, CMD_PRI_LOW,
+				dpaa2_q->napi.dpcon->token);
 		if (ret) {
 			DPAA2_PMD_ERR("rxq %d: dpcon_enable: %d", rx_queue_id, ret);
 			goto err_free_dpcon;
 		}
+	}
+
+	if (dev->data->dev_conf.intr_conf.rxq &&
+		priv->rx_intr_dpio_mode == DPAA2_RX_INTR_DPIO_PER_QUEUE) {
+		if (!dpaa2_q->napi.dpio) {
+			dpaa2_q->napi.dpio = rte_dpaa2_alloc_dpio_device(false, 0, -1);
+			if (!dpaa2_q->napi.dpio) {
+				DPAA2_PMD_ERR("rxq %u: no DPIO for Rx interrupts", rx_queue_id);
+				ret = -ENODEV;
+				goto err_free_dpcon;
+			}
+			dpio_allocated = true;
+		}
+		ret = dpaa2_dpio_intr_init(dpaa2_q->napi.dpio, 1, 0, false);
+		if (ret)
+			goto err_free_dpcon;
+		qbman_swp_interrupt_set_inhibit(dpaa2_q->napi.dpio->sw_portal, 1);
+
+		old_vec = rte_intr_vec_list_index_get(dev->intr_handle, rx_queue_id);
+		if (old_vec < 0) {
+			ret = old_vec;
+			goto err_free_dpcon;
+		}
+		old_fd = rte_intr_efds_index_get(dev->intr_handle, rx_queue_id);
+		ret = rte_intr_vec_list_index_set(dev->intr_handle, rx_queue_id,
+			rx_queue_id + RTE_INTR_VEC_RXTX_OFFSET);
+		if (ret)
+			goto err_free_dpcon;
+		intr_fd_updated = true;
+		ret = rte_intr_efds_index_set(dev->intr_handle, rx_queue_id,
+			rte_intr_fd_get(dpaa2_q->napi.dpio->intr_handle));
+		if (ret)
+			goto err_free_dpcon;
 	}
 
 	/*Get the flow id from given VQ id*/
@@ -1338,7 +1531,7 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 	if (dpcon_allocated) {
 		options |= DPNI_QUEUE_OPT_DEST;
 		cfg.destination.type = DPNI_DEST_DPCON;
-		cfg.destination.id = dpaa2_q->napi_dpcon->dpcon_id;
+		cfg.destination.id = dpaa2_q->napi.dpcon->dpcon_id;
 	}
 
 	if (dpaa2_q->tc_index < priv->max_cgs && dpaa2_q->tc_index < MAX_TCS) {
@@ -1395,6 +1588,7 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 	dpaa2_q->cgid = cfg.cgid;
 	/* The committed queue now owns this destination, even if taildrop fails. */
 	dpcon_allocated = false;
+	dpio_allocated = false;
 
 	if (cfg.cgid == DPAA2_INVALID_CGID) {
 		memset(&taildrop, 0, sizeof(taildrop));
@@ -1424,7 +1618,8 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 			       nb_rx_desc);
 	}
 
-	if (dev->data->dev_conf.intr_conf.rxq) {
+	if (dev->data->dev_conf.intr_conf.rxq &&
+		priv->rx_intr_dpio_mode == DPAA2_RX_INTR_DPIO_PER_LCORE) {
 		ret = dpaa2_napi_intr_fd_prepare(dev, rx_queue_id);
 		if (ret)
 			goto err_free_dpcon;
@@ -1435,12 +1630,33 @@ dpaa2_dev_rx_queue_setup(struct rte_eth_dev *dev,
 	return 0;
 
 err_free_dpcon:
+	if (intr_fd_updated) {
+		cleanup_ret = rte_intr_vec_list_index_set(dev->intr_handle, rx_queue_id, old_vec);
+		if (cleanup_ret) {
+			DPAA2_PMD_ERR("rxq %u: vector rollback failed: %d",
+				rx_queue_id, cleanup_ret);
+		}
+		cleanup_ret = rte_intr_efds_index_set(dev->intr_handle, rx_queue_id, old_fd);
+		if (cleanup_ret) {
+			DPAA2_PMD_ERR("rxq %u: interrupt fd rollback failed: %d",
+				rx_queue_id, cleanup_ret);
+		}
+	}
+	if (dpio_allocated) {
+		cleanup_ret = rte_dpaa2_free_dpio_device(dpaa2_q->napi.dpio);
+		if (cleanup_ret) {
+			DPAA2_PMD_ERR("rxq %u: DPIO rollback failed: %d",
+				rx_queue_id, cleanup_ret);
+		} else {
+			dpaa2_q->napi.dpio = NULL;
+		}
+	}
 	/* free only the DPCON this call allocated; a pre-existing one belongs to
 	 * an earlier setup and is released at dev_close
 	 */
 	if (dpcon_allocated) {
-		rte_dpaa2_free_dpcon_dev(dpaa2_q->napi_dpcon);
-		dpaa2_q->napi_dpcon = NULL;
+		rte_dpaa2_free_dpcon_dev(dpaa2_q->napi.dpcon);
+		dpaa2_q->napi.dpcon = NULL;
 	}
 	return ret;
 }
@@ -1571,28 +1787,6 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 	dpaa2_q->fqid = tx_fqid;
 	dev->data->tx_queues[tx_queue_id] = dpaa2_q;
 	return 0;
-}
-
-/* drop a queue's worker portal reference; the FQ stays scheduled to its DPCON
- * (only dpni_reset at close un-schedules it). Teardown only.
- */
-static void
-dpaa2_dev_rx_queue_intr_unbind(struct dpaa2_queue *dpaa2_q)
-{
-	if (!dpaa2_q || !dpaa2_q->napi_dpcon)
-		return;
-
-	/* the portal (CDAN, DQRI) can only be torn down on the polling lcore;
-	 * warn if the app skipped rte_eth_dev_rx_intr_disable() before stop/close
-	 */
-	if (dpaa2_q->napi_armed)
-		DPAA2_PMD_WARN("rxq flow %u freed while armed; call "
-			       "rte_eth_dev_rx_intr_disable() on the polling "
-			       "lcore before stop/close", dpaa2_q->flow_id);
-
-	/* CDAN and DQRI teardown is the worker's job via rte_eth_dev_rx_intr_disable() */
-	rte_atomic_store_explicit(&dpaa2_q->napi_sub_dpio, NULL,
-			rte_memory_order_release);
 }
 
 static void
@@ -1975,6 +2169,10 @@ dpaa2_dev_stop(struct rte_eth_dev *dev)
 
 	PMD_INIT_FUNC_TRACE();
 
+	ret = dpaa2_quiesce_rx_intr_queues(dev);
+	if (ret)
+		return ret;
+
 	/* reset interrupt callback  */
 	if (intr_handle && rte_intr_fd_get(intr_handle) &&
 	    dev->data->dev_conf.intr_conf.lsc != 0) {
@@ -2048,9 +2246,15 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 		return -EINVAL;
 	}
 
+	ret = dpaa2_quiesce_rx_intr_queues(dev);
+	if (ret)
+		return ret;
 	cleanup_ret = dpaa2_unregister_rx_intr(dev);
 	if (dev->intr_handle && priv->q_base)
 		rte_intr_free_epoll_fd(dev->intr_handle);
+	ret = dpaa2_release_rx_intr_resources(dev);
+	if (!cleanup_ret)
+		cleanup_ret = ret;
 
 	dpaa2_tm_deinit(dev);
 	dpaa2_flow_clean(dev);
@@ -3213,7 +3417,7 @@ dpaa2_eth_eventq_attach_common(const struct rte_eth_dev *dev,
 	dpaa2_ethq = eth_priv->rx_vq[rxq_id];
 	ctx = &dpaa2_ethq->event_ctx;
 	flow_id = dpaa2_ethq->flow_id;
-	if (ctx->attached || dpaa2_ethq->napi_dpcon ||
+	if (ctx->attached || dpaa2_ethq->napi.dpcon ||
 		eth_priv->rx_release_pending[rxq_id]) {
 		DPAA2_PMD_ERR("Rx queue %d already has a destination or pending release", rxq_id);
 		return -EBUSY;
@@ -3533,37 +3737,47 @@ rte_pmd_dpaa2_thread_init(void)
 	}
 }
 
-/* Arm rx-queue interrupts on the worker lcore: subscribe its ethrx portal to
- * the queue's DPCON channel (one-shot per-portal MC) and unmask the portal DQRI
- * (pure QBMan).
- *
- * Affinity is static queue-to-lcore; a lcore may own several rx queues. The
- * DQRI and the eventfd are portal-wide; on wake the worker polls each armed
- * queue's channel (one FQ per channel, no per-frame demux) and the portal's
- * inhibit bit is reference-counted by the number of its
- * queues currently armed (ethrx_intr_refcnt) -- disabling one queue must not
- * mask wakeups still wanted by its siblings. napi_armed and ethrx_intr_refcnt
- * are plain (not atomic): these ops run on the queue's owner lcore against its
- * own portal (one portal per lcore), so per-portal isolation keeps them from
- * racing, not control-plane serialization.
- *
- * A re-home reclaims the channel by poking the old portal, so the caller must
- * have quiesced the previous owner and disabled the queue there; napi_armed is
- * then 0 and only the new portal is counted.
- */
-/* Drain the portal DQRR (consuming pending CDANs) then clear SWPn_ISR.
- * Clearing while the ring is non-empty re-asserts the DQRI at once, so drain
- * first. Shared by arm and disarm; the caller sets the inhibit bit.
- */
-static void
-dpaa2_napi_drain_portal(struct dpaa2_dpio_dev *dpio)
+int
+dpaa2_dev_rx_queue_bind(struct dpaa2_queue *rxq)
 {
-	const struct qbman_result *dq;
+	uint32_t lcore = rte_lcore_id();
+	uint64_t now;
+	int ret;
 
-	while ((dq = qbman_swp_dqrr_next(dpio->sw_portal)))
-		qbman_swp_dqrr_consume(dpio->sw_portal, dq);
-	qbman_swp_dqrr_consume(dpio->sw_portal, NULL);
-	qbman_swp_interrupt_clear_status(dpio->sw_portal, 0xffffffff);
+	if (!rxq->napi.dpio || lcore >= RTE_MAX_LCORE) {
+		DPAA2_PMD_ERR("rxq flow %u has no dedicated DPIO or registered lcore",
+			rxq->flow_id);
+		return -EINVAL;
+	}
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
+		DPAA2_PMD_ERR("rxq flow %u: dedicated DPIO requires the primary process",
+			rxq->flow_id);
+		return -ENOTSUP;
+	}
+	if (rxq->napi.lcore != lcore) {
+		if (rxq->napi.armed) {
+			DPAA2_PMD_ERR("rxq flow %u is still armed on lcore %u",
+				rxq->flow_id, rxq->napi.lcore);
+			return -EBUSY;
+		}
+		if (rxq->napi.lcore < RTE_MAX_LCORE &&
+			rxq->q_storage[rxq->napi.lcore]->active_dqs) {
+			dpaa2_napi_pending_set(&rxq->napi, rxq->napi.lcore);
+		}
+		dpaa2_napi_lcore_set(&rxq->napi, lcore);
+	}
+
+	if (!rxq->napi.stash_bound) {
+		now = rte_get_timer_cycles();
+		if (now >= rxq->napi.stash_retry_tsc) {
+			ret = dpaa2_dpio_stash_to_current_cpu(rxq->napi.dpio);
+			if (ret)
+				rxq->napi.stash_retry_tsc = now + rte_get_timer_hz();
+			else
+				rxq->napi.stash_bound = true;
+		}
+	}
+	return 0;
 }
 
 /* Quiesce this queue's in-flight prefetch VDQ before a sleep: a pull left in
@@ -3576,6 +3790,8 @@ dpaa2_napi_quiesce_vdq(struct dpaa2_queue *dpaa2_q)
 	struct queue_storage_info_t *qs = dpaa2_q->q_storage[rte_lcore_id()];
 	struct qbman_result *dq;
 
+	if (dpaa2_q->napi.dpio && dpaa2_q->napi.pending)
+		return -EAGAIN;
 	if (!qs || !qs->active_dqs)
 		return 0;
 	dq = dpaa2_dev_rx_wait_active_dq(qs, NULL, NULL, false);
@@ -3608,8 +3824,8 @@ dpaa2_napi_set_cdan_dest(struct dpaa2_queue *dpaa2_q, struct dpaa2_dpio_dev *dpi
 		.user_ctx = (uint64_t)(uintptr_t)dpaa2_q,
 	};
 
-	return dpcon_set_notification(&dpaa2_q->napi_dpcon->dpcon,
-			CMD_PRI_LOW, dpaa2_q->napi_dpcon->token, &ncfg);
+	return dpcon_set_notification(&dpaa2_q->napi.dpcon->dpcon,
+			CMD_PRI_LOW, dpaa2_q->napi.dpcon->token, &ncfg);
 }
 
 /* (Re)subscribe the queue's DPCON channel to dpio: set the CDAN context on the
@@ -3619,66 +3835,72 @@ dpaa2_napi_set_cdan_dest(struct dpaa2_queue *dpaa2_q, struct dpaa2_dpio_dev *dpi
  */
 static int
 dpaa2_napi_subscribe(struct rte_eth_dev *dev, uint16_t queue_id,
-		     struct dpaa2_dpio_dev *dpio, struct dpaa2_dpio_dev *old)
+	struct dpaa2_dpio_dev *dpio, struct dpaa2_dpio_dev *old)
 {
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct dpaa2_queue *dpaa2_q = priv->rx_vq[queue_id];
-	uint16_t chid = dpaa2_q->napi_dpcon->qbman_ch_id;
+	uint16_t chid = dpaa2_q->napi.dpcon->qbman_ch_id;
 	int fd, old_fd, ret;
+	bool alias = !dpaa2_q->napi.dpio;
 
 	if (old) {
 		/* re-home: CDAN already off old (-EBUSY ensures it was disabled
 		 * first); just drop the sub, never touch a foreign portal.
 		 */
-		rte_atomic_store_explicit(&dpaa2_q->napi_sub_dpio, NULL,
-				rte_memory_order_release);
+		dpaa2_napi_sub_dpio_set(&dpaa2_q->napi, NULL);
 	}
 	/* push_set ORs the channel-0 bit (idempotent across queues sharing the
 	 * portal); CDAN context = the queue, so the wake path can demux it.
 	 */
 	qbman_swp_push_set(dpio->sw_portal, 0, 1);
 	/* context only; the arm path is the sole place that enables the CDAN */
-	ret = qbman_swp_CDAN_set_context(dpio->sw_portal, chid,
-			(uint64_t)(uintptr_t)dpaa2_q);
+	ret = qbman_swp_CDAN_set_context(dpio->sw_portal, chid, (uint64_t)dpaa2_q);
 	if (ret) {
 		DPAA2_PMD_ERR("napi: CDAN set_context rxq %d: %d", queue_id, ret);
 		return ret;
 	}
 	ret = dpaa2_napi_set_cdan_dest(dpaa2_q, dpio);
 	if (ret) {
-		DPAA2_PMD_ERR("napi: dpcon_set_notification rxq %d: %d",
-			      queue_id, ret);
+		DPAA2_PMD_ERR("Failed(%d) to set CDAN of Rxq.%d to dpio.%d",
+			ret, queue_id, dpio->hw_id);
 		return ret;		/* CDAN not enabled here -> nothing to unwind */
 	}
 	DPAA2_PMD_DEBUG("napi-cdan rxq=%u dpio=%u chid=%u",
 		queue_id, dpio->index, chid);
-	/* Distinct descriptors isolate epoll registrations across ports/queues. */
-	fd = fcntl(rte_intr_fd_get(dpio->intr_handle), F_DUPFD_CLOEXEC, 0);
-	if (fd < 0) {
-		ret = -errno;
-		DPAA2_PMD_ERR("rxq %u: cannot duplicate DPIO interrupt fd: %d", queue_id, ret);
-		return ret;
+	fd = rte_intr_fd_get(dpio->intr_handle);
+	if (alias) {
+		/* Distinct descriptors isolate epoll registrations across ports/queues. */
+		fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+		if (fd < 0) {
+			ret = -errno;
+			DPAA2_PMD_ERR("rxq %u: cannot duplicate DPIO interrupt fd: %d",
+				queue_id, ret);
+			return ret;
+		}
 	}
 	ret = dpaa2_napi_intr_fd_set(dev, queue_id, fd);
 	if (ret) {
-		if (close(fd)) {
+		if (alias && close(fd)) {
 			DPAA2_PMD_ERR("rxq %u: interrupt alias rollback close failed: %s",
 				queue_id, strerror(errno));
 		}
 		return ret;
 	}
-	old_fd = dpaa2_q->napi_registration_fd;
-	dpaa2_q->napi_registration_fd = fd;
-	if (old_fd >= 0 && close(old_fd)) {
-		ret = -errno;
-		DPAA2_PMD_ERR("rxq %u: previous registration fd close failed: %d", queue_id, ret);
+	if (alias) {
+		old_fd = dpaa2_q->napi.registration_fd;
+		dpaa2_q->napi.registration_fd = fd;
+		if (old_fd >= 0 && close(old_fd)) {
+			ret = -errno;
+			DPAA2_PMD_ERR("rxq %u: previous registration fd close failed: %d",
+				queue_id, ret);
+		}
 	}
-	rte_atomic_store_explicit(&dpaa2_q->napi_sub_dpio, dpio,
-			rte_memory_order_release);
+	dpaa2_napi_sub_dpio_set(&dpaa2_q->napi, dpio);
 	/* pin this portal's MSI to the worker's core: a CDAN wake then lands on
 	 * the same core the worker sleeps on, instead of the default spread.
 	 */
-	dpaa2_dpio_affine_intr_to_core(dpio);
+	if (alias)
+		dpaa2_dpio_affine_intr_to_core(dpio);
 	return ret;
 }
 
@@ -3688,6 +3910,7 @@ dpaa2_dev_rx_queue_intr_enable(struct rte_eth_dev *dev, uint16_t queue_id)
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
 	struct dpaa2_queue *dpaa2_q = priv->rx_vq[queue_id];
 	struct dpaa2_dpio_dev *dpio, *old;
+	uint64_t now;
 	int ret;
 
 	/* the generic API has no dev_started guard (unlike the burst dummy ops),
@@ -3696,17 +3919,24 @@ dpaa2_dev_rx_queue_intr_enable(struct rte_eth_dev *dev, uint16_t queue_id)
 	 */
 	if (!dev->data->dev_started)
 		return -EIO;
-	if (!dpaa2_q->napi_dpcon)
+	if (!dpaa2_q->napi.dpcon)
 		return -ENOTSUP;	/* no channel -> caller keeps polling */
 
-	if (dpaa2_affine_qbman_ethrx_swp())
-		return -EIO;
-	dpio = DPAA2_PER_LCORE_ETHRX_DPIO;
+	if (dpaa2_q->napi.dpio) {
+		ret = dpaa2_dev_rx_queue_bind(dpaa2_q);
+		if (ret)
+			return ret;
+		dpio = dpaa2_q->napi.dpio;
+	} else {
+		if (dpaa2_affine_qbman_ethrx_swp())
+			return -EIO;
+		dpio = DPAA2_PER_LCORE_ETHRX_DPIO;
+	}
 
-	old = rte_atomic_load_explicit(&dpaa2_q->napi_sub_dpio, rte_memory_order_acquire);
-	if (old && old != dpio && dpaa2_q->napi_armed) {
-		DPAA2_PMD_ERR("rxq %d still armed on another portal; disable it first",
-			      queue_id);
+	old = dpaa2_napi_sub_dpio_get(&dpaa2_q->napi);
+	if (old && old != dpio && dpaa2_q->napi.armed) {
+		DPAA2_PMD_ERR("rxq %d armed on dpio.%d != dpio.%d",
+			queue_id, old->hw_id, dpio->hw_id);
 		return -EBUSY;
 	}
 
@@ -3728,11 +3958,23 @@ dpaa2_dev_rx_queue_intr_enable(struct rte_eth_dev *dev, uint16_t queue_id)
 		if (ret)
 			return ret;
 	}
+	if (dpaa2_q->napi.dpio && !dpaa2_q->napi.intr_bound) {
+		now = rte_get_timer_cycles();
+		if (now >= dpaa2_q->napi.intr_retry_tsc) {
+			ret = dpaa2_dpio_bind_to_current_cpu(dpio);
+			if (ret) {
+				DPAA2_PMD_WARN("rxq %u: ISR affinity failed: %d", queue_id, ret);
+				dpaa2_q->napi.intr_retry_tsc = now + rte_get_timer_hz();
+			} else {
+				dpaa2_q->napi.intr_bound = true;
+			}
+		}
+	}
 
 	/* first arm on this portal: mask + drain stale CDANs, so the unmask on
 	 * the 0 -> 1 edge below is the sole DQRI open (independent of prior state)
 	 */
-	if (!dpaa2_q->napi_armed && dpio->ethrx_intr_refcnt == 0) {
+	if (!dpaa2_q->napi.armed && !dpio->ethrx_intr_refcnt) {
 		qbman_swp_interrupt_set_inhibit(dpio->sw_portal, 1);
 		dpaa2_napi_drain_portal(dpio);
 	}
@@ -3740,18 +3982,19 @@ dpaa2_dev_rx_queue_intr_enable(struct rte_eth_dev *dev, uint16_t queue_id)
 	/* CDAN is one-shot and the sole arming point, re-armed every sleep.
 	 * Publish armed/refcnt only on a successful initial enable.
 	 */
-	ret = qbman_swp_CDAN_enable(dpio->sw_portal, dpaa2_q->napi_dpcon->qbman_ch_id);
+	ret = qbman_swp_CDAN_enable(dpio->sw_portal, dpaa2_q->napi.dpcon->qbman_ch_id);
 	if (ret) {
 		DPAA2_PMD_DEBUG("napi: CDAN arm rxq %d: %d", queue_id, ret);
 		/* initial arm: nothing published; re-arm: state kept. Don't sleep. */
 		return -EAGAIN;
 	}
 
-	if (!dpaa2_q->napi_armed) {
-		dpaa2_q->napi_armed = 1;
+	if (!dpaa2_q->napi.armed) {
+		dpaa2_q->napi.armed = true;
 		/* unmask the portal DQRI once, on the 0 -> 1 armed-queue edge */
-		if (dpio->ethrx_intr_refcnt++ == 0)
+		if (!dpio->ethrx_intr_refcnt)
 			qbman_swp_interrupt_set_inhibit(dpio->sw_portal, 0);
+		dpio->ethrx_intr_refcnt++;
 	}
 
 	return 0;
@@ -3765,41 +4008,8 @@ static int
 dpaa2_dev_rx_queue_intr_disable(struct rte_eth_dev *dev, uint16_t queue_id)
 {
 	struct dpaa2_dev_priv *priv = dev->data->dev_private;
-	struct dpaa2_queue *dpaa2_q = priv->rx_vq[queue_id];
-	struct dpaa2_dpio_dev *dpio;
-	uint64_t ev;
-	ssize_t nb;
 
-	dpio = rte_atomic_load_explicit(&dpaa2_q->napi_sub_dpio, rte_memory_order_acquire);
-	if (dpio && dpaa2_q->napi_armed) {
-		dpaa2_q->napi_armed = 0;
-		/* Silence this queue's CDAN on the portal the worker owns. Runs on
-		 * the polling lcore, so this is the only safe place to drive the
-		 * single-owner software portal. It also returns the channel to the
-		 * pool clean (CDAN disabled) and lets a sibling queue keep its own
-		 * interrupt (per-queue, unlike the portal-wide DQRI mask below).
-		 */
-		qbman_swp_CDAN_disable(dpio->sw_portal,
-				dpaa2_q->napi_dpcon->qbman_ch_id);
-		if (dpio->ethrx_intr_refcnt > 0 &&
-		    --dpio->ethrx_intr_refcnt == 0) {
-			/* last queue on the shared portal: drain + clear so the next
-			 * arm sees a clean portal (once per wake), then mask.
-			 */
-			dpaa2_napi_drain_portal(dpio);
-			qbman_swp_interrupt_set_inhibit(dpio->sw_portal, 1);
-			/* drain the VFIO eventfd: it is EPOLLET and the EAL leaves
-			 * RTE_INTR_HANDLE_EXT undrained, so a stale count suppresses the
-			 * next wake edge. Same as dpaa/mlx4/mlx5 do on disarm.
-			 */
-			nb = read(rte_intr_fd_get(dpio->intr_handle), &ev, sizeof(ev));
-			if (nb != (ssize_t)sizeof(ev) && errno != EAGAIN)
-				DPAA2_PMD_DEBUG("napi: eventfd drain rxq %d (%zd)",
-						queue_id, nb);
-		}
-	}
-
-	return 0;
+	return dpaa2_napi_disarm(priv->rx_vq[queue_id]);
 }
 
 static struct eth_dev_ops dpaa2_ethdev_ops = {
@@ -3987,6 +4197,7 @@ dpaa2_dev_args_init(struct rte_eth_dev *eth_dev)
 
 	priv->flags = 0;
 	priv->en_loose_ordered = 1;
+	priv->rx_intr_dpio_mode = DPAA2_RX_INTR_DPIO_PER_LCORE;
 	if (priv->svr_family == SVR_LX2160A)
 		priv->flags |= DPAA2_RX_RSS_HASH_FLAG;
 	dpaax_get_devargs(s_dpaa2_devargs, eth_dev, &priv->flags, dpaa2_logtype_pmd);
@@ -4052,6 +4263,13 @@ dpaa2_dev_init(struct rte_eth_dev *eth_dev)
 
 	/* For secondary processes, the primary has done all the work */
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
+		if (priv->rx_intr_dpio_mode == DPAA2_RX_INTR_DPIO_PER_QUEUE &&
+			eth_dev->data->dev_conf.intr_conf.rxq) {
+			DPAA2_PMD_ERR("Rx interrupts with a dedicated DPIO require the primary process");
+			rte_free(dpni_dev);
+			eth_dev->process_private = NULL;
+			return -ENOTSUP;
+		}
 		/* In case of secondary, everything is done here.
 		 */
 		return 0;

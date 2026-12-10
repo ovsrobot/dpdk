@@ -417,21 +417,35 @@ dpaa2_configure_stashing(struct dpaa2_dpio_dev *dpio_dev, int cpu_id)
 	return 0;
 }
 
-RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_bind_to_current_cpu)
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_stash_to_current_cpu)
 int
-dpaa2_dpio_bind_to_current_cpu(struct dpaa2_dpio_dev *dpio_dev)
+dpaa2_dpio_stash_to_current_cpu(struct dpaa2_dpio_dev *dpio_dev)
 {
 	int cpu = dpaa2_get_core_id();
-	int ret;
 
 	if (cpu < 0) {
 		DPAA2_BUS_WARN("DPIO.%d worker is not pinned to one physical CPU",
 			dpio_dev->hw_id);
 		return -EINVAL;
 	}
-	ret = dpaa2_configure_stashing(dpio_dev, cpu);
+	return dpaa2_configure_stashing(dpio_dev, cpu);
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_bind_to_current_cpu)
+int
+dpaa2_dpio_bind_to_current_cpu(struct dpaa2_dpio_dev *dpio_dev)
+{
+	int cpu, ret;
+
+	ret = dpaa2_dpio_stash_to_current_cpu(dpio_dev);
 	if (ret)
 		return ret;
+	cpu = dpaa2_get_core_id();
+	if (cpu < 0) {
+		DPAA2_BUS_WARN("DPIO.%d worker is not pinned to one physical CPU",
+			dpio_dev->hw_id);
+		return -EINVAL;
+	}
 	return dpaa2_dpio_intr_affinity_set(dpio_dev, cpu);
 }
 
@@ -691,6 +705,13 @@ RTE_EXPORT_INTERNAL_SYMBOL(rte_dpaa2_free_dpio_device)
 int rte_dpaa2_free_dpio_device(struct dpaa2_dpio_dev *dpio_dev)
 {
 	return dpaa2_put_qbman_swp(dpio_dev, false);
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dpio_free_or_defer)
+int
+dpaa2_dpio_free_or_defer(struct dpaa2_dpio_dev *dpio_dev)
+{
+	return dpaa2_put_qbman_swp(dpio_dev, true);
 }
 
 static void

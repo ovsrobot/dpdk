@@ -340,7 +340,7 @@ rte_dpaa2_scheduler_add(void *sch_handle, uint16_t port_id,
 	}
 	rxq = priv->rx_vq[rxq_id];
 	cfg = &priv->rx_queue_cfg[rxq_id];
-	if (rxq->napi_dpcon || cfg->destination.type != DPNI_DEST_NONE) {
+	if (rxq->napi.dpcon || cfg->destination.type != DPNI_DEST_NONE) {
 		return dpaa2_scheduler_error(EBUSY,
 			"Port %u Rx queue %u already has a scheduling destination",
 			port_id, rxq_id);

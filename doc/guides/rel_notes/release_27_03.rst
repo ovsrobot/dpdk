@@ -120,6 +120,11 @@ New Features
 
   Added ``drv_strict_order`` to select strict ordering for ordered event queues.
 
+  Added ``drv_rx_intr_dpio_mode`` for interrupt-enabled Rx queues:
+  ``0`` (default) retains per-lcore portals; ``1`` reserves one DPIO and a
+  separate interrupt fd per queue. Per-queue mode requires the primary
+  process and one additional DPIO per Rx queue.
+
   Updated integer switches: zero disables an option and nonzero enables it.
   Repeated options use the last valid value; invalid values are warned about
   and ignored without changing the setting.

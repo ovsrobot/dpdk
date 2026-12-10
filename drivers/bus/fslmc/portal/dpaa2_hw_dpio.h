@@ -96,6 +96,10 @@ void dpaa2_dpio_affine_intr_to_core(struct dpaa2_dpio_dev *dpio_dev);
 __rte_internal
 int dpaa2_dpio_bind_to_current_cpu(struct dpaa2_dpio_dev *dpio_dev);
 
+/* Update stashing without changing the portal's interrupt affinity. */
+__rte_internal
+int dpaa2_dpio_stash_to_current_cpu(struct dpaa2_dpio_dev *dpio_dev);
+
 /* Allocate FQ dequeue storage for the largest supported pull, before DPIO binding. */
 __rte_internal
 int
@@ -138,5 +142,10 @@ rte_dpaa2_alloc_dpio_device(bool interrupt, uint32_t threshold, int32_t cpu);
 __rte_internal
 int
 rte_dpaa2_free_dpio_device(struct dpaa2_dpio_dev *dpio_dev);
+
+/* Relinquish a quiesced portal, deferring failed cleanup to the bus. */
+__rte_internal
+int
+dpaa2_dpio_free_or_defer(struct dpaa2_dpio_dev *dpio_dev);
 
 #endif /* _DPAA2_HW_DPIO_H_ */

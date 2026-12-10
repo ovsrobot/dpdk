@@ -9,6 +9,7 @@
 #define _DPAA2_HW_PVT_H_
 
 #include <rte_compat.h>
+#include <rte_bitset.h>
 #include <rte_stdatomic.h>
 #include <rte_eventdev.h>
 #include <dpaax_iova_table.h>
@@ -267,6 +268,21 @@ struct dpaa2_queue;
 typedef void (dpaa2_queue_cb_eqresp_free_t)(uint16_t eqresp_ci,
 					struct dpaa2_queue *dpaa2_q);
 
+struct dpaa2_queue_napi {
+	struct dpaa2_dpcon_dev *dpcon;		/*!< notif channel, NULL = napi off */
+	struct dpaa2_dpio_dev *dpio;		/*!< dedicated Rx queue portal, if any */
+	int32_t registration_fd;		/*!< owned registration eventfd/alias, or -1 */
+	uint32_t lcore;
+	uint64_t pending_lcores[RTE_BITSET_NUM_WORDS(RTE_MAX_LCORE)];
+	uint64_t stash_retry_tsc;
+	uint64_t intr_retry_tsc;
+	bool stash_bound;
+	bool intr_bound;
+	bool pending;
+	RTE_ATOMIC(struct dpaa2_dpio_dev *) sub_dpio;	/*!< subscribed portal or NULL */
+	bool armed;				/*!< this queue requests DQRI wakeups */
+};
+
 typedef void (dpaa2_eventq_cb)(struct dpaa2_dpio_dev *dpio_dev,
 	const struct qbman_result *dq, void *ctx, struct rte_event *ev);
 
@@ -343,10 +359,7 @@ struct __rte_cache_aligned dpaa2_queue {
 	 * (DEST_DPCON, static); the polling worker points the channel's CDAN at
 	 * its ethrx portal, arms the DQRI, and drains by channel volatile pull.
 	 */
-	struct dpaa2_dpcon_dev *napi_dpcon;	/*!< notif channel, NULL = napi off */
-	int32_t napi_registration_fd;		/*!< owned registration eventfd/alias, or -1 */
-	RTE_ATOMIC(struct dpaa2_dpio_dev *) napi_sub_dpio;	/*!< subscribed portal or NULL */
-	uint8_t napi_armed;			/*!< this queue requests DQRI wakeups */
+	struct dpaa2_queue_napi napi;
 };
 
 #define dpaa2_queue_storage_alloc(q, num) \

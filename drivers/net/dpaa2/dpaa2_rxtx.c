@@ -7,6 +7,7 @@
 
 #include <time.h>
 #include <net/if.h>
+#include <sys/types.h>
 
 #include <eal_export.h>
 #include <rte_mbuf.h>
@@ -42,6 +43,46 @@
 typedef void (*dpaa2_dev_rx_cb)(struct dpaa2_queue *rxq,
 	const struct qbman_fd *fd, struct qbman_fd *out_fd, struct rte_mbuf **mbuf);
 typedef void (*dpaa2_dev_dq_prefetch)(const struct qbman_result *dq);
+
+static __rte_always_inline bool
+dpaa2_dev_rx_dedicated_ready(struct dpaa2_queue *rxq)
+{
+	if (unlikely(rte_eal_process_type() != RTE_PROC_PRIMARY)) {
+		DPAA2_PMD_ERR("rxq flow %u: dedicated DPIO requires the primary process",
+			rxq->flow_id);
+		return false;
+	}
+	if (unlikely((rxq->napi.lcore != rte_lcore_id() || !rxq->napi.stash_bound) &&
+		dpaa2_dev_rx_queue_bind(rxq)))
+		return false;
+	return true;
+}
+
+static __rte_always_inline struct dpaa2_dpio_dev *
+dpaa2_dev_rxtx_dpio(struct dpaa2_queue *rxq, bool ethrx)
+{
+	if (rxq && rxq->napi.dpio) {
+		if (unlikely(!dpaa2_dev_rx_dedicated_ready(rxq)))
+			return NULL;
+		return rxq->napi.dpio;
+	}
+	if (ethrx) {
+		if (unlikely(!DPAA2_PER_LCORE_ETHRX_DPIO)) {
+			if (dpaa2_affine_qbman_ethrx_swp()) {
+				DPAA2_PMD_ERR("Failure in affining ethrx portal");
+				return NULL;
+			}
+		}
+		return DPAA2_PER_LCORE_ETHRX_DPIO;
+	}
+	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
+		if (dpaa2_affine_qbman_swp()) {
+			DPAA2_PMD_ERR("Failure in affining portal");
+			return NULL;
+		}
+	}
+	return DPAA2_PER_LCORE_DPIO;
+}
 
 static void enable_tx_tstamp(struct qbman_fd *fd) __rte_unused;
 
@@ -739,17 +780,25 @@ dpaa2_dev_rx_needs_slow_cb(const struct dpaa2_dev_priv *priv)
 	return !!(priv->flags & DPAA2_RX_PRINT_PSR_RESULT_FLAG);
 }
 
+static __rte_always_inline bool
+dpaa2_dev_rx_check_active_dq(struct qbman_result *dq,
+	struct dpaa2_dpio_dev *dpio, bool clear_active)
+{
+	if (!dq || !qbman_check_command_complete(dq))
+		return false;
+	if (clear_active && dq == get_swp_active_dqs(dpio))
+		clear_swp_active_dqs(dpio);
+	return true;
+}
+
 static __rte_always_inline void
 dpaa2_dev_rx_wait_active_dq_fast(struct qbman_result *dq,
 	struct dpaa2_dpio_dev *dpio, bool clear_active)
 {
 	if (!dq)
 		return;
-
-	while (!qbman_check_command_complete(dq))
+	while (!dpaa2_dev_rx_check_active_dq(dq, dpio, clear_active))
 		rte_pause();
-	if (clear_active && dq == get_swp_active_dqs(dpio))
-		clear_swp_active_dqs(dpio);
 }
 
 struct qbman_result *
@@ -1096,43 +1145,23 @@ dpaa2_dev_rx_common(struct dpaa2_queue *dpaa2_q, struct qbman_fd *fds,
 	struct qbman_result *dq_storage;
 	uint32_t id;
 	uint16_t num_rx = 0, next_pull = nb_pkts, num_pulled;
-	int ret;
 	uint8_t max_pull_size, pull_size, pending, status;
+	struct dpaa2_dpio_dev *dpio;
 	struct qbman_swp *swp;
 	const struct qbman_fd *fd;
 	struct qbman_pull_desc pulldesc;
-	bool by_channel = !!dpaa2_q->napi_dpcon;
+	bool by_channel = !!dpaa2_q->napi.dpcon;
 
 	if (unlikely(!nb_pkts))
 		return 0;
 
-	if (by_channel) {
-		/* rx-interrupt path: synchronous volatile dequeue on the queue's DPCON channel
-		 * (no prefetch pipeline, so nothing is left in flight across an interrupt
-		 * sleep, and a channel VDQ -- unlike an FQ VDQ -- completes on a scheduled FQ).
-		 */
-		if (unlikely(!DPAA2_PER_LCORE_ETHRX_DPIO)) {
-			ret = dpaa2_affine_qbman_ethrx_swp();
-			if (ret) {
-				DPAA2_PMD_ERR("Failure in affining portal");
-				return 0;
-			}
-		}
-		swp = DPAA2_PER_LCORE_ETHRX_PORTAL;
-		max_pull_size = DPAA2_PER_LCORE_ETHRX_DPIO->max_pull_size;
-	} else {
-		if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
-			ret = dpaa2_affine_qbman_swp();
-			if (ret) {
-				DPAA2_PMD_ERR("Failed to allocate IO portal, tid: %d",
-					rte_gettid());
-				return 0;
-			}
-		}
-		swp = DPAA2_PER_LCORE_PORTAL;
-		max_pull_size = DPAA2_PER_LCORE_DPIO->max_pull_size;
-	}
-	id = by_channel ? dpaa2_q->napi_dpcon->qbman_ch_id : dpaa2_q->fqid;
+	dpio = dpaa2_dev_rxtx_dpio(dpaa2_q, false);
+	if (unlikely(!dpio))
+		return 0;
+	swp = dpio->sw_portal;
+	max_pull_size = dpio->max_pull_size;
+
+	id = by_channel ? dpaa2_q->napi.dpcon->qbman_ch_id : dpaa2_q->fqid;
 
 	do {
 		dq_storage = q_storage->dq_storage[0];
@@ -1237,27 +1266,124 @@ dpaa2_dev_rx_err_pkts_dump(struct dpaa2_queue *err_rxq)
 {
 	struct rte_mbuf *mbufs[DPAA2_MAX_PULL_SIZE];
 	uint16_t num_rx;
-	int ret;
+	struct dpaa2_dpio_dev *dpio;
 
-	if (unlikely(!DPAA2_PER_LCORE_DPIO)) {
-		ret = dpaa2_affine_qbman_swp();
-		if (ret) {
-			DPAA2_PMD_ERR("Failed to allocate IO portal, tid: %d", rte_gettid());
-			return;
-		}
+	dpio = dpaa2_dev_rxtx_dpio(NULL, false);
+	if (unlikely(!dpio)) {
+		DPAA2_PMD_ERR("Failed to allocate IO portal, tid: %d", rte_gettid());
+		return;
 	}
 	num_rx = dpaa2_dev_rx_common(err_rxq, NULL, err_rxq->q_storage[rte_lcore_id()],
-		mbufs, DPAA2_PER_LCORE_DPIO->max_pull_size,
+		mbufs, dpio->max_pull_size,
 		dpaa2_dev_err_rx_cb, dpaa2_dev_prefetch_next_psr_dummy);
 	err_rxq->err_pkts += num_rx;
 	rte_pktmbuf_free_bulk(mbufs, num_rx);
 }
 
-/* This function assumes that caller will be keep the same value for nb_pkts
- * across calls per queue, if that is not the case, better use non-prefetch
- * version of rx call.
- * It will return the packets as requested in previous call without honoring
- * the current nb_pkts or bufs space.
+static __rte_always_inline uint16_t
+dpaa2_dev_rx_consume_storage(struct dpaa2_queue *rxq,
+	struct queue_storage_info_t *storage, struct qbman_fd *fds,
+	struct rte_mbuf **bufs, uint16_t limit, bool bounded, dpaa2_dev_rx_cb rx_cb,
+	dpaa2_dev_dq_prefetch dq_prefetch)
+{
+	struct qbman_result *dq = storage->active_dqs;
+	const struct qbman_fd *fd;
+	uint16_t num_rx = 0;
+	bool pending = true;
+
+	if (!dq || !limit)
+		return 0;
+	dpaa2_dev_rx_wait_active_dq_fast(dq, storage->active_dpio, true);
+	do {
+		while (!qbman_check_new_result(dq))
+			;
+		rte_prefetch0(dq + 2);
+		if (qbman_result_DQ_is_pull_complete(dq)) {
+			pending = false;
+			if (unlikely(!(qbman_result_DQ_flags(dq) & QBMAN_DQ_STAT_VALIDFRAME)))
+				continue;
+		}
+		fd = qbman_result_DQ_fd(dq);
+		dq_prefetch(dq);
+		rx_cb(rxq, fd, fds ? &fds[num_rx] : NULL,
+			bufs ? &bufs[num_rx] : NULL);
+		dq++;
+		num_rx++;
+		if (bounded && pending && num_rx == limit) {
+			storage->active_dqs = dq;
+			return num_rx;
+		}
+	} while (pending);
+	/* Per-lcore mode replaces these pointers after issuing the next pull. */
+	if (bounded) {
+		storage->active_dqs = NULL;
+		storage->active_dpio = NULL;
+	}
+	return num_rx;
+}
+
+static __rte_cold __rte_noinline uint16_t
+dpaa2_dev_rx_consume_pending(struct dpaa2_queue *rxq, struct qbman_fd *fds,
+	struct rte_mbuf **bufs, uint16_t nb_pkts, dpaa2_dev_rx_cb rx_cb,
+	dpaa2_dev_dq_prefetch dq_prefetch)
+{
+	struct queue_storage_info_t *storage;
+	uint16_t num_rx = 0;
+	ssize_t lcore;
+
+	RTE_BITSET_FOREACH_SET(lcore, rxq->napi.pending_lcores, RTE_MAX_LCORE) {
+		storage = rxq->q_storage[lcore];
+		if (storage && storage->active_dqs)
+			num_rx += dpaa2_dev_rx_consume_storage(rxq, storage,
+				fds ? &fds[num_rx] : NULL, bufs ? &bufs[num_rx] : NULL,
+				nb_pkts - num_rx, true, rx_cb, dq_prefetch);
+		if (!storage || !storage->active_dqs)
+			dpaa2_napi_pending_clear(&rxq->napi, lcore);
+		if (num_rx == nb_pkts)
+			break;
+	}
+	dpaa2_napi_pending_update(&rxq->napi);
+	return num_rx;
+}
+
+int
+dpaa2_dev_rx_queue_drain(struct dpaa2_queue *rxq)
+{
+	uint32_t lcore;
+	struct queue_storage_info_t *storage;
+	struct qbman_result *dq;
+	bool complete;
+
+	for (lcore = 0; lcore < RTE_MAX_LCORE; lcore++) {
+		storage = rxq->q_storage[lcore];
+		if (!storage || !storage->active_dqs)
+			continue;
+		dq = storage->active_dqs;
+		if (!dpaa2_dev_rx_check_active_dq(dq, storage->active_dpio, true))
+			return -EAGAIN;
+		do {
+			if (!qbman_check_new_result(dq)) {
+				storage->active_dqs = dq;
+				return -EAGAIN;
+			}
+			complete = qbman_result_DQ_is_pull_complete(dq);
+			if (!complete || (qbman_result_DQ_flags(dq) & QBMAN_DQ_STAT_VALIDFRAME)) {
+				rte_pktmbuf_free(dpaa2_dev_fd_to_mbuf(rxq->eth_data->dev_private,
+					qbman_result_DQ_fd(dq)));
+			}
+			dq++;
+		} while (!complete);
+		storage->active_dqs = NULL;
+		storage->active_dpio = NULL;
+	}
+	dpaa2_napi_pending_reset(&rxq->napi);
+	dpaa2_napi_lcore_set(&rxq->napi, LCORE_ID_ANY);
+	return 0;
+}
+
+/* The per-lcore prefetch path assumes the same nb_pkts across calls per queue.
+ * It returns the packets requested in the previous call without honoring the
+ * current nb_pkts or bufs space.
  */
 static __rte_always_inline uint16_t
 dpaa2_dev_prefetch_rx_common(struct dpaa2_queue *dpaa2_q, struct qbman_fd *fds,
@@ -1266,39 +1392,51 @@ dpaa2_dev_prefetch_rx_common(struct dpaa2_queue *dpaa2_q, struct qbman_fd *fds,
 {
 	/* Function receive frames for a given device and VQ*/
 	struct qbman_result *dq_storage, *dq_storage1 = NULL;
-	int ret;
 	uint16_t num_rx = 0;
-	uint8_t pull_size, pending, status;
+	uint8_t pull_size;
 	uint32_t id;
 	struct qbman_swp *swp;
-	const struct qbman_fd *fd;
+	struct dpaa2_dpio_dev *dpio;
 	struct qbman_pull_desc pulldesc;
 	struct queue_storage_info_t *q_storage;
-	bool by_channel = !!dpaa2_q->napi_dpcon;
+	bool by_channel = !!dpaa2_q->napi.dpcon;
+	bool dedicated = by_channel && !!dpaa2_q->napi.dpio;
 
 	if (unlikely(!nb_pkts))
 		return 0;
 
-	q_storage = dpaa2_q->q_storage[rte_lcore_id()];
-	if (unlikely(!DPAA2_PER_LCORE_ETHRX_DPIO)) {
-		ret = dpaa2_affine_qbman_ethrx_swp();
-		if (ret) {
-			DPAA2_PMD_ERR("Failure in affining portal");
-			return 0;
-		}
+	dpio = dpaa2_dev_rxtx_dpio(dedicated ? dpaa2_q : NULL, true);
+	if (unlikely(!dpio))
+		return 0;
+
+	if (unlikely(dedicated && dpaa2_q->napi.pending)) {
+		num_rx = dpaa2_dev_rx_consume_pending(dpaa2_q, fds, bufs, nb_pkts,
+			rx_cb, dq_prefetch);
+		if (num_rx == nb_pkts)
+			return num_rx;
 	}
 
-	swp = DPAA2_PER_LCORE_ETHRX_PORTAL;
-	id = by_channel ? dpaa2_q->napi_dpcon->qbman_ch_id : dpaa2_q->fqid;
-	pull_size = RTE_MIN(nb_pkts, DPAA2_PER_LCORE_ETHRX_DPIO->max_pull_size);
+	q_storage = dpaa2_q->q_storage[rte_lcore_id()];
+	swp = dpio->sw_portal;
+	id = by_channel ? dpaa2_q->napi.dpcon->qbman_ch_id : dpaa2_q->fqid;
+	pull_size = RTE_MIN(nb_pkts, dpio->max_pull_size);
 	if (unlikely(!q_storage->active_dqs)) {
-		dpaa2_dev_rx_active_dq_storage(q_storage, DPAA2_PER_LCORE_ETHRX_DPIO,
-			id, pull_size, by_channel, qbman_pull_type_active);
+		dpaa2_dev_rx_active_dq_storage(q_storage, dpio,
+			id, dedicated ? RTE_MIN(nb_pkts - num_rx, pull_size) : pull_size,
+			by_channel, qbman_pull_type_active);
 	}
 
 	dq_storage = q_storage->active_dqs;
-	rte_prefetch0((void *)(size_t)(dq_storage));
-	rte_prefetch0((void *)(size_t)(dq_storage + 1));
+	if (dedicated) {
+		num_rx += dpaa2_dev_rx_consume_storage(dpaa2_q, q_storage,
+			fds ? &fds[num_rx] : NULL, bufs ? &bufs[num_rx] : NULL,
+			nb_pkts - num_rx, true, rx_cb, dq_prefetch);
+		if (q_storage->active_dqs)
+			return num_rx;
+	} else {
+		rte_prefetch0((void *)(size_t)(dq_storage));
+		rte_prefetch0((void *)(size_t)(dq_storage + 1));
+	}
 
 	/* Prepare next pull descriptor. This will give space for the
 	 * prefetching done on DQRR entries
@@ -1309,54 +1447,26 @@ dpaa2_dev_prefetch_rx_common(struct dpaa2_queue *dpaa2_q, struct qbman_fd *fds,
 		q_storage->iova_dq_storage[q_storage->toggle],
 		by_channel, qbman_pull_type_active);
 
-	/* Check if the previous issued command is completed.
-	 * Also seems like the SWP is shared between the Ethernet Driver
-	 * and the SEC driver.
-	 */
-	dpaa2_dev_rx_wait_active_dq_fast(dq_storage, q_storage->active_dpio, true);
+	if (!dedicated) {
+		num_rx += dpaa2_dev_rx_consume_storage(dpaa2_q, q_storage,
+			fds, bufs, nb_pkts, false, rx_cb, dq_prefetch);
+	}
 
-	pending = 1;
-
-	do {
-		/* Loop until the dq_storage is updated with
-		 * new token by QBMAN
-		 */
-		while (!qbman_check_new_result(dq_storage))
-			;
-		rte_prefetch0((void *)((size_t)(dq_storage + 2)));
-		/* Check whether Last Pull command is Expired and
-		 * setting Condition for Loop termination
-		 */
-		if (qbman_result_DQ_is_pull_complete(dq_storage)) {
-			pending = 0;
-			/* Check for valid frame. */
-			status = qbman_result_DQ_flags(dq_storage);
-			if (unlikely(!(status & QBMAN_DQ_STAT_VALIDFRAME)))
-				continue;
-		}
-
-		fd = qbman_result_DQ_fd(dq_storage);
-		dq_prefetch(dq_storage);
-		rx_cb(dpaa2_q, fd, fds ? &fds[num_rx] : NULL,
-			bufs ? &bufs[num_rx] : NULL);
-
-		dq_storage++;
-		num_rx++;
-	} while (pending);
-
-	dpaa2_dev_rx_wait_active_dq_fast(get_swp_active_dqs(DPAA2_PER_LCORE_ETHRX_DPIO),
-		DPAA2_PER_LCORE_ETHRX_DPIO, true);
+	dpaa2_dev_rx_wait_active_dq_fast(get_swp_active_dqs(dpio), dpio, true);
 	/* issue a volatile dequeue command for next pull */
 	while (1) {
 		if (qbman_swp_pull(swp, &pulldesc)) {
-			DPAA2_PMD_DP_DEBUG("QBMAN is busy (2)");
+			if (dedicated)
+				rte_pause();
+			else
+				DPAA2_PMD_DP_DEBUG("QBMAN is busy (2)");
 			continue;
 		}
 		break;
 	}
 	q_storage->active_dqs = dq_storage1;
-	q_storage->active_dpio = DPAA2_PER_LCORE_ETHRX_DPIO;
-	set_swp_active_dqs(DPAA2_PER_LCORE_ETHRX_DPIO, dq_storage1);
+	q_storage->active_dpio = dpio;
+	set_swp_active_dqs(dpio, dq_storage1);
 
 	return num_rx;
 }
@@ -2332,6 +2442,7 @@ dpaa2_dev_loopback_rx(void *queue,
 	struct dpaa2_queue *dpaa2_q = queue;
 	int ret;
 	uint16_t num_rx, num_tx = 0;
+	struct dpaa2_dpio_dev *dpio;
 	struct qbman_swp *swp;
 	struct qbman_fd tx_fd[DPAA2_MAX_PULL_SIZE];
 	struct qbman_eq_desc eqdesc;
@@ -2346,14 +2457,12 @@ dpaa2_dev_loopback_rx(void *queue,
 	qbman_eq_desc_set_no_orp(&eqdesc, DPAA2_EQ_RESP_ERR_FQ);
 	qbman_eq_desc_set_response(&eqdesc, 0, 0);
 	qbman_eq_desc_set_fq(&eqdesc, tx_q->fqid);
-	if (unlikely(!DPAA2_PER_LCORE_ETHRX_DPIO)) {
-		ret = dpaa2_affine_qbman_ethrx_swp();
-		if (ret) {
-			DPAA2_PMD_ERR("Failure in affining portal");
-			return 0;
-		}
-	}
-	swp = DPAA2_PER_LCORE_ETHRX_PORTAL;
+	dpio = dpaa2_dev_rxtx_dpio(dpaa2_q, true);
+	if (unlikely(!dpio))
+		return 0;
+	swp = dpio->sw_portal;
+	if (dpaa2_q->napi.dpio)
+		nb_pkts = RTE_MIN(nb_pkts, DPAA2_MAX_PULL_SIZE);
 	num_rx = dpaa2_dev_prefetch_rx_common(dpaa2_q, tx_fd, NULL, nb_pkts,
 		dpaa2_dev_rx_fd_cb, dpaa2_dev_prefetch_next_psr_dummy);
 	while (num_tx < num_rx) {

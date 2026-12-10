@@ -546,8 +546,8 @@ Configure all relevant DPIOs to disable batching throughout the application.
 DPNI device arguments
 ~~~~~~~~~~~~~~~~~~~~~
 
-The device arguments below use zero to disable an option and a nonzero value
-to enable it.
+Unless stated otherwise, the device arguments below use zero to disable an option
+and a nonzero value to enable it.
 Invalid values produce a warning and leave the current setting unchanged.
 If the entire devargs list cannot be parsed, a warning is logged and none
 of its options are applied; existing settings, including defaults, are retained.
@@ -600,6 +600,17 @@ The presence of the legacy environment variables ``DPAA2_DATA_STASHING_OFF``,
 overrides the corresponding device
 arguments, including an explicit zero.
 Builds with IEEE1588 support force Tx confirmation on even with ``drv_tx_conf=0``.
+
+``drv_rx_intr_dpio_mode``
+   Select the Rx interrupt portal allocation mode for this DPNI:
+   ``0`` (default) shares one Rx DPIO per lcore;
+   ``1`` reserves a dedicated DPIO per Rx queue.
+   No other values are accepted.
+   For example, ``fslmc:dpni.1,drv_rx_intr_dpio_mode=1`` selects per-queue portals.
+   This argument does not enable Rx interrupts: the application must also set
+   ``intr_conf.rxq = 1`` in ``struct rte_eth_conf`` before configuring the port.
+   With Rx interrupts disabled, no dedicated Rx portals are allocated.
+   See :ref:`dpaa2_rx_queue_interrupts` for resource and application requirements.
 
 RSS hash reporting
 ------------------
@@ -733,43 +744,70 @@ is fixed and cannot be changed. So, even when the ``rxmode.mtu``
 member of ``struct rte_eth_conf`` is set to a value lower than 10240, frames
 up to 10240 bytes can still reach the host interface.
 
+.. _dpaa2_rx_queue_interrupts:
+
 Rx queue interrupts
 ~~~~~~~~~~~~~~~~~~~
 
 Rx queue interrupts (``rte_eth_dev_rx_intr_*``) let a worker sleep on a queue
 instead of busy-polling.
 Enable them by setting ``intr_conf.rxq = 1`` before configuring the port.
-Note:
+The ``drv_rx_intr_dpio_mode`` device argument selects between two modes:
+
+Per-lcore portals (``drv_rx_intr_dpio_mode=0``, default)
+   Queues polled by the same lcore share one Rx DPIO and its interrupt source.
+   Queue setup creates a registration eventfd, allowing the worker to call
+   ``rte_eth_dev_rx_intr_ctl_q()`` before its first
+   ``rte_eth_dev_rx_intr_enable()``. First enable replaces that registration
+   with a queue-owned duplicate of the DPIO eventfd, preserving the epoll instance
+   and application data, then closes the initial registration fd.
+   Queue fd numbers are distinct, including across ports sharing the same DPIO;
+   their underlying eventfd and interrupt source remain shared. A wakeup may
+   therefore require polling any of that worker's queues.
+   The duplicate is retained until rebinding or device close; the driver never
+   closes the DPIO's original fd or the application's epoll instance.
+   Failed binding restores the previous registration where possible and
+   returns an error; if rollback also fails, re-register before retrying.
+   Check enable errors and keep polling rather than sleeping on failure.
+   Applications registering raw fds outside ``rte_eth_dev_rx_intr_ctl_q()``
+   must still enable first, then obtain the actual DPIO fd.
+
+Per-queue portals (``drv_rx_intr_dpio_mode=1``)
+   Each Rx queue reserves its own DPIO at queue setup and uses that portal
+   for both polling and interrupt notifications.
+   The interrupt fd is available after successful queue setup, so it can be
+   registered with ``rte_eth_dev_rx_intr_ctl_q()`` before the first arm.
+   Queues have distinct fds even when polled by the same lcore.
+   This mode requires the primary process; secondary processes cannot use
+   interrupt-enabled ports configured with dedicated Rx portals.
+   The DPRC must provide one DPIO per Rx queue in addition to those needed
+   by Tx and other DPAA2 consumers. Queue setup fails with ``-ENODEV`` if
+   no DPIO is available; it does not fall back to per-lcore portals.
+   Dedicated portals are retained across port stop/start and released at close.
+
+Common requirements and limitations:
 
 - Each Rx queue needs its own DPCON (notification channel),
   drawn from the shared fslmc bus pool.
   The DPRC must provision at least as many DPCON objects
-  as Rx queues (these are shared with the event PMD);
+  as Rx queues in addition to those used by the event PMD and other consumers;
   queue setup fails with ``-ENODEV`` if the pool is exhausted.
 - ``rte_eth_dev_rx_intr_enable()`` / ``rte_eth_dev_rx_intr_disable()``
-  drive the per-lcore QBMan software portal
-  and must be called from the lcore that polls the queue.
-  Before transferring a queue to another lcore, disable its interrupts,
-  remove its epoll registration and stop queue accesses on the old worker.
-  Enable on the new worker and register its actual fd.
-  Stop receive callers and interrupt waiters before queue release or teardown.
-  The application must call ``rte_eth_dev_rx_intr_disable()`` on that lcore
-  before stopping or closing the port.
-- Queue setup creates a registration eventfd, allowing the worker to call
-  ``rte_eth_dev_rx_intr_ctl_q()`` before its first
-  ``rte_eth_dev_rx_intr_enable()``. First enable replaces that registration
-  with a queue-owned duplicate of the DPIO eventfd, preserving the epoll instance
-  and application data, then closes the initial registration fd.
-  Queue fd numbers are distinct, including across ports sharing the same DPIO;
-  their underlying eventfd and interrupt source remain shared. A wakeup may
-  therefore require polling any of that worker's queues.
-  The duplicate is retained until rebinding or device close; the driver never
-  closes the DPIO's original fd or the application's epoll instance.
-  Failed binding restores the previous registration where possible and
-  returns an error; if rollback also fails, re-register before retrying.
-  Check enable errors and keep polling rather than sleeping on failure.
-  Applications registering raw fds outside ``rte_eth_dev_rx_intr_ctl_q()``
-  must still enable first, then obtain the actual DPIO fd.
+  must be called from the lcore that polls the queue.
+  Access to a queue must be serialized: before transferring it to another lcore,
+  disable its interrupts, remove its epoll registration and stop queue accesses
+  on the old worker. Enable on the new worker and register its actual fd.
+  Dedicated mode preserves outstanding prefetched results for the new owner.
+- Stop receive callers and interrupt waiters before queue release or port stop/close.
+  The application must call ``rte_eth_dev_rx_intr_disable()`` on the polling lcore
+  before handing the queue to the control thread for teardown.
+  Dedicated queues drain outstanding dequeues during release and stop/close.
+  Incomplete dequeue results can cause port stop/close to return ``-EAGAIN``;
+  check the return value rather than assuming the queue has drained.
+- The default per-lcore prefetch path requires the same ``nb_pkts`` across
+  receive calls for a queue; use ``drv_no_prefetch=1`` for variable burst sizes.
+  Dedicated mode honors the current burst limit even with prefetch enabled,
+  retaining excess results for later calls.
 - The Rx error queue (``drv_err_queue`` devarg) is not drained
   while a queue runs in interrupt mode.
 - The DPIO MSI is pinned to the polling core as a best-effort latency optimisation
