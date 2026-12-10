@@ -140,6 +140,7 @@ struct dpaa2_dpio_dev {
 	int32_t hw_id; /**< An unique ID of this DPIO device instance */
 	uint8_t intr_enabled; /**< DQRI portal interrupt already set up */
 	uint16_t ethrx_intr_refcnt; /**< rx queues currently armed on this portal */
+	bool dqrr_vec_enable;
 	struct dpaa2_portal_dqrr dpaa2_held_bufs;
 };
 

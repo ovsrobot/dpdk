@@ -32,7 +32,7 @@
 #include <rte_memcpy.h>
 #include <rte_string_fns.h>
 #include <rte_cycles.h>
-#include <rte_kvargs.h>
+#include <dpaax_devarg.h>
 #include <dev_driver.h>
 
 #include <fslmc_logs.h>
@@ -302,6 +302,7 @@ dpaa2_configure_stashing(struct dpaa2_dpio_dev *dpio_dev, int cpu_id, bool ethrx
 static void dpaa2_put_qbman_swp(struct dpaa2_dpio_dev *dpio_dev)
 {
 	if (dpio_dev) {
+		qbman_swp_dqrr_consume(dpio_dev->sw_portal, NULL);
 		/* rx-queue interrupts (net PMD) can arm a portal without the
 		 * event driver; tear it down unconditionally. Safe when never
 		 * armed: intr_deinit returns early if intr is not enabled.
@@ -439,6 +440,22 @@ dpaa2_close_dpio_device(int object_id)
 	}
 }
 
+static void
+dpaa2_dpio_set_dqrr_vec(void *vdev, const char *key, int val)
+{
+	struct dpaa2_dpio_dev *dpio_dev = vdev;
+
+	RTE_SET_USED(key);
+	dpio_dev->dqrr_vec_enable = !!val;
+}
+
+#define DPAA2_DPIO_DEVARGS(ENTRY) \
+	ENTRY("drv_dqrr_vec", dpaa2_dpio_set_dqrr_vec, 0)
+
+static const struct dpaax_devargs s_dpio_devargs[] = {
+	DPAA2_DPIO_DEVARGS(DPAAX_DEVARG_TABLE_ENTRY)
+};
+
 static int
 dpaa2_create_dpio_device(int vdev_fd,
 	struct vfio_device_info *obj_info,
@@ -463,6 +480,9 @@ dpaa2_create_dpio_device(int vdev_fd,
 		DPAA2_BUS_ERR("Memory allocation failed for DPIO Device");
 		return -1;
 	}
+	dpio_dev->dqrr_vec_enable = true;
+	dpaax_get_devargs_impl(s_dpio_devargs, RTE_DIM(s_dpio_devargs),
+		&obj->device, dpio_dev, NULL, dpaa2_logtype_bus);
 
 	dpio_dev->dpio = NULL;
 	dpio_dev->hw_id = object_id;
@@ -551,6 +571,7 @@ dpaa2_create_dpio_device(int vdev_fd,
 	p_des.soc_family = soc_family;
 	p_des.eqcr_mode = qman_eqcr_vb_ring;
 	p_des.cena_access_mode = qman_cena_fastest_access;
+	p_des.dqrr_vec_enable = dpio_dev->dqrr_vec_enable;
 
 	dpio_dev->sw_portal = qbman_swp_init(&p_des);
 	if (dpio_dev->sw_portal == NULL) {
@@ -715,3 +736,6 @@ static struct rte_dpaa2_object rte_dpaa2_dpio_obj = {
 };
 
 RTE_PMD_REGISTER_DPAA2_OBJECT(dpio, rte_dpaa2_dpio_obj);
+RTE_PMD_REGISTER_PARAM_STRING(dpio,
+	DPAA2_DPIO_DEVARGS(DPAAX_DEVARG_STRING_ENTRY)
+);

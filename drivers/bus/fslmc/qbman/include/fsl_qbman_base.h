@@ -7,6 +7,8 @@
 #ifndef _FSL_QBMAN_BASE_H
 #define _FSL_QBMAN_BASE_H
 
+#include <stdbool.h>
+
 /**
  * DOC: QBMan basic structures
  *
@@ -55,6 +57,7 @@ enum qbman_cena_access_mode {
  * valid bit array mode are supported.
  * @cena_access_mode: Mode used to access the CENA region, direct
  *                    or memory backed.
+ * @dqrr_vec_enable: Enable batched DQRR consumption when supported.
  *
  * Descriptor for a QBMan software portal, expressed in terms that make sense to
  * the user context. Ie. on MC, this information is likely to be true-physical,
@@ -73,6 +76,7 @@ struct qbman_swp_desc {
 	uint32_t soc_family;
 	enum qbman_eqcr_mode eqcr_mode;
 	enum qbman_cena_access_mode cena_access_mode;
+	bool dqrr_vec_enable;
 };
 
 /* Driver object for managing a QBMan portal */

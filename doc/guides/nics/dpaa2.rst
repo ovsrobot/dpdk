@@ -530,6 +530,22 @@ FSLMC device arguments support both object-level and type-level matching:
 When both are present, the complete object-level argument set takes precedence;
 it is not merged with the type-level argument set.
 
+DPIO consume mode
+~~~~~~~~~~~~~~~~~
+
+``drv_dqrr_vec`` is a per-DPIO switch: ``1`` (default) or any nonzero integer
+batches DQRR consumption acknowledgments; ``0`` acknowledges entries immediately.
+For example, ``fslmc:dpio.1,drv_dqrr_vec=0``.
+
+Invalid values are warned about and ignored; the last valid repeated value wins.
+If the argument list cannot be parsed, a warning is logged and defaults are retained.
+
+The setting is fixed at DPIO creation and shared by all consumers of the portal.
+Configure all relevant DPIOs to disable batching throughout the application.
+
+DPNI device arguments
+~~~~~~~~~~~~~~~~~~~~~
+
 The device arguments below use zero to disable an option and a nonzero value
 to enable it.
 Invalid values produce a warning and leave the current setting unchanged.

@@ -320,11 +320,12 @@ skip_linking:
 		dq = qbman_swp_dqrr_next(swp);
 		if (!dq) {
 			if (!num_pkts && timeout_ticks) {
+				qbman_swp_dqrr_consume(swp, NULL);
 				dpaa2_eventdev_dequeue_wait(timeout_ticks);
 				timeout_ticks = 0;
 				continue;
 			}
-			return num_pkts;
+			break;
 		}
 		qbman_swp_prefetch_dqrr_next(swp);
 
@@ -335,12 +336,15 @@ skip_linking:
 		} else {
 			qbman_swp_dqrr_consume(swp, dq);
 			DPAA2_EVENTDEV_ERR("Null Return VQ received");
+			qbman_swp_dqrr_consume(swp, NULL);
 			return 0;
 		}
 
 		num_pkts++;
 	} while (num_pkts < nb_events);
 
+	/* Flush pending consumes even when the burst limit ends polling. */
+	qbman_swp_dqrr_consume(swp, NULL);
 	return num_pkts;
 err:
 	for (n = 0; n < i; n++) {
