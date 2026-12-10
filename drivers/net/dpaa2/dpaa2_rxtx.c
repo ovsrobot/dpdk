@@ -44,6 +44,12 @@ typedef void (*dpaa2_dev_rx_cb)(struct dpaa2_queue *rxq,
 	const struct qbman_fd *fd, struct qbman_fd *out_fd, struct rte_mbuf **mbuf);
 typedef void (*dpaa2_dev_dq_prefetch)(const struct qbman_result *dq);
 
+static void
+dpaa2_dev_eqresp_log_error(const char *ring_name, int ret)
+{
+	DPAA2_PMD_ERR(DPAA2_EQRESP_ENQUEUE_ERR_FMT, ring_name, ret);
+}
+
 static __rte_always_inline bool
 dpaa2_dev_rx_dedicated_ready(struct dpaa2_queue *rxq)
 {
@@ -1587,11 +1593,8 @@ dpaa2_dev_process_ordered_event(struct dpaa2_dpio_dev *dpio_dev,
 	ev->mbuf = dpaa2_dev_fd_to_mbuf(priv, fd);
 	dpaa2_dev_rx_print_mbuf_result(priv, ev->mbuf, rxq);
 
-	*dpaa2_seqn(ev->mbuf) = DPAA2_ENQUEUE_FLAG_ORP;
-	dpaa2_seq(ev->mbuf)->seq_dpio_dq = NULL;
-	dpaa2_seq(ev->mbuf)->generation = 0;
-	*dpaa2_seqn(ev->mbuf) |= qbman_result_DQ_odpid(dq) << DPAA2_EQCR_OPRID_SHIFT;
-	*dpaa2_seqn(ev->mbuf) |= qbman_result_DQ_seqnum(dq) << DPAA2_EQCR_SEQNUM_SHIFT;
+	dpaa2_dq_order_save(dq, ev->mbuf, priv->en_loose_ordered ?
+		DPAA2_QUEUE_LOOSE_ORP_ORDER : DPAA2_QUEUE_STRICT_ORP_ORDER);
 
 	qbman_swp_dqrr_consume(swp, dq);
 }
@@ -1715,16 +1718,13 @@ static void enable_tx_tstamp(struct qbman_fd *fd)
 				DPAA2_ANNOT_FAEAD_UPD;
 }
 
-void
-dpaa2_dev_free_eqresp_buf(uint16_t eqresp_ci,
-	struct dpaa2_queue *dpaa2_q __rte_unused)
+struct rte_mbuf *
+dpaa2_dev_eqresp_cb(const struct qbman_fd *fd, void *dpaa2_q)
 {
-	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
-	struct qbman_fd *fd;
 	struct rte_mbuf *m;
 	void *v_addr;
 
-	fd = qbman_result_eqresp_fd(&dpio_dev->eqresp[eqresp_ci]);
+	RTE_SET_USED(dpaa2_q);
 
 	v_addr = DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
 	m = DPAA2_INLINE_MBUF_FROM_BUF(v_addr,
@@ -1735,56 +1735,12 @@ dpaa2_dev_free_eqresp_buf(uint16_t eqresp_ci,
 	rte_mempool_check_cookies(rte_mempool_from_obj((void *)m),
 		(void **)&m, 1, 1);
 #endif
-	rte_pktmbuf_free_seg(m);
-}
-
-static __rte_always_inline struct dpaa2_queue *
-dpaa2_set_enqueue_descriptor(struct dpaa2_queue *dpaa2_q,
-			     struct rte_mbuf *m, uint32_t dca_flags,
-			     struct qbman_eq_desc *eqdesc)
-{
-	struct rte_eth_dev_data *eth_data = dpaa2_q->eth_data;
-	struct dpaa2_dev_priv *priv = eth_data->dev_private;
-	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
-	struct eqresp_metadata *eqresp_meta;
-	uint16_t orpid, seqnum;
-
-	qbman_eq_desc_clear(eqdesc);
-	if (*dpaa2_seqn(m) & DPAA2_ENQUEUE_FLAG_ORP) {
-		dpaa2_q = priv->tx_vq[0];
-		qbman_eq_desc_set_fq(eqdesc, dpaa2_q->fqid);
-		orpid = (*dpaa2_seqn(m) & DPAA2_EQCR_OPRID_MASK) >>
-			DPAA2_EQCR_OPRID_SHIFT;
-		seqnum = (*dpaa2_seqn(m) & DPAA2_EQCR_SEQNUM_MASK) >>
-			DPAA2_EQCR_SEQNUM_SHIFT;
-
-		if (!priv->en_loose_ordered) {
-			qbman_eq_desc_set_orp(eqdesc, 1, orpid, seqnum, 0);
-			qbman_eq_desc_set_response(eqdesc, (uint64_t)
-				DPAA2_VADDR_TO_IOVA(&dpio_dev->eqresp[
-				dpio_dev->eqresp_pi]), 1);
-			qbman_eq_desc_set_token(eqdesc, 1);
-
-			eqresp_meta = &dpio_dev->eqresp_meta[
-				dpio_dev->eqresp_pi];
-			eqresp_meta->dpaa2_q = dpaa2_q;
-			eqresp_meta->mp = m->pool;
-
-			dpio_dev->eqresp_pi + 1 < MAX_EQ_RESP_ENTRIES ?
-				dpio_dev->eqresp_pi++ :
-				(dpio_dev->eqresp_pi = 0);
-		} else {
-			qbman_eq_desc_set_orp(eqdesc, 0, orpid, seqnum, 0);
-		}
-	} else {
-		qbman_eq_desc_set_no_orp(eqdesc, DPAA2_EQ_RESP_ERR_FQ);
-		qbman_eq_desc_set_fq(eqdesc, dpaa2_q->fqid);
-		if (dca_flags) {
-			qbman_eq_desc_set_dca(eqdesc, 1,
-				dca_flags & QBMAN_EQCR_DCA_IDXMASK, 0);
-		}
-	}
-	return dpaa2_q;
+	/* S/G tails may be shared or already released; recycle only the container. */
+	m->next = NULL;
+	m->nb_segs = 1;
+	m->data_len = 0;
+	m->pkt_len = 0;
+	return m;
 }
 
 static __rte_always_inline int
@@ -1873,13 +1829,13 @@ dpaa2_dev_tx_free_sent_bufs(struct sw_buf_free *buf_to_free,
 RTE_EXPORT_INTERNAL_SYMBOL(dpaa2_dev_tx_multi_txq_ordered)
 uint16_t
 dpaa2_dev_tx_multi_txq_ordered(void **queue,
-	struct rte_mbuf **bufs, uint16_t nb_pkts)
+	struct rte_mbuf **bufs, uint16_t nb_pkts, bool same_q)
 {
 	/* Function to transmit the frames to multiple queues respectively.*/
 	uint32_t loop, retry_count;
 	int32_t ret;
 	struct qbman_fd fd_arr[MAX_TX_RING_SLOTS];
-	uint32_t frames_to_send, num_free_eq_desc = 0;
+	uint32_t frames_to_send, finish;
 	struct rte_mempool *mp;
 	struct qbman_eq_desc eqdesc[MAX_TX_RING_SLOTS];
 	struct dpaa2_queue *dpaa2_q[MAX_TX_RING_SLOTS];
@@ -1892,15 +1848,16 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 	struct rte_mbuf *mbufs[MAX_TX_RING_SLOTS];
 	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
 	uint32_t dca_flags[MAX_TX_RING_SLOTS];
-	uint16_t response_pi[MAX_TX_RING_SLOTS];
+	uint16_t response_slot[MAX_TX_RING_SLOTS];
 	bool copied[MAX_TX_RING_SLOTS];
 #ifdef RTE_LIBRTE_IEEE1588
-	struct dpaa2_queue *sendq;
 	struct dpaa2_queue *timestamp_queue[MAX_TX_RING_SLOTS];
 	struct dpaa2_dev_priv *ts_priv;
 	uint32_t i;
 #endif
 
+	if (!nb_pkts)
+		return 0;
 	dpio = dpaa2_dev_rxtx_dpio(NULL, false);
 	if (unlikely(!dpio)) {
 		DPAA2_PMD_ERR("Failed to allocate IO portal");
@@ -1908,26 +1865,20 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 	}
 
 	frames_to_send = RTE_MIN(nb_pkts, dpio->max_eqcr_size);
+	if (same_q)
+		dpaa2_enq_rsp_process(queue[0], frames_to_send, dpaa2_dev_eqresp_log_error);
 
 	for (loop = 0; loop < frames_to_send; loop++) {
-		response_pi[loop] = dpio->eqresp_pi;
 		mbufs[loop] = *bufs;
 		copied[loop] = false;
 		dca_flags[loop] = dpaa2_eq_atomic_flags(*bufs,
 			dpaa2_seq(*bufs), dpio);
-		dpaa2_q[loop] = (struct dpaa2_queue *)queue[loop];
+		dpaa2_q[loop] = queue[loop];
 		eth_data = dpaa2_q[loop]->eth_data;
 		priv = eth_data->dev_private;
-		if (!priv->en_loose_ordered) {
-			if (*dpaa2_seqn(*bufs) & DPAA2_ENQUEUE_FLAG_ORP) {
-				if (!num_free_eq_desc) {
-					num_free_eq_desc = dpaa2_free_eq_descriptors();
-					if (!num_free_eq_desc)
-						goto send_frames;
-				}
-				num_free_eq_desc--;
-			}
-		}
+		if (!same_q)
+			dpaa2_enq_rsp_process(dpaa2_q[loop], 1, dpaa2_dev_eqresp_log_error);
+		response_slot[loop] = DPAA2_EQRESP_NO_SLOT;
 
 		DPAA2_PMD_DP_DEBUG("===> eth_data =%p, fqid =%d",
 				   eth_data, dpaa2_q[loop]->fqid);
@@ -1942,19 +1893,17 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 		}
 
 		/* Prepare enqueue descriptor */
-#ifdef RTE_LIBRTE_IEEE1588
-		sendq =
-#endif
-		dpaa2_set_enqueue_descriptor(dpaa2_q[loop], *bufs,
-			dca_flags[loop], &eqdesc[loop]);
+		if (dpaa2_set_enqueue_desc(dpaa2_q[loop], *dpaa2_seqn(*bufs), &eqdesc[loop],
+			dca_flags[loop], &response_slot[loop]))
+			goto send_frames;
 #ifdef RTE_LIBRTE_IEEE1588
 		timestamp_queue[loop] = NULL;
 		if ((*bufs)->ol_flags & RTE_MBUF_F_TX_IEEE1588_TMST) {
-			if (!sendq->tx_conf_queue) {
+			if (!dpaa2_q[loop]->tx_conf_queue) {
 				DPAA2_PMD_ERR("No Tx confirmation queue for timestamp");
 				goto send_frames;
 			}
-			timestamp_queue[loop] = sendq->tx_conf_queue;
+			timestamp_queue[loop] = dpaa2_q[loop]->tx_conf_queue;
 		}
 #endif
 
@@ -1997,8 +1946,10 @@ dpaa2_dev_tx_multi_txq_ordered(void **queue,
 	}
 
 send_frames:
-	if (loop < frames_to_send)
-		dpio->eqresp_pi = response_pi[loop];
+	if (loop < frames_to_send) {
+		dpaa2_eqresp_finish(dpaa2_q[loop], response_slot[loop], false,
+			dpaa2_dev_eqresp_log_error);
+	}
 	frames_to_send = loop;
 	loop = 0;
 	retry_count = 0;
@@ -2027,10 +1978,12 @@ send_frames:
 		}
 	}
 
-	if (loop < frames_to_send)
-		dpio->eqresp_pi = response_pi[loop];
 	dpaa2_dev_tx_free_copies(fd_arr, copied, loop, frames_to_send);
 	dpaa2_dev_tx_free_sent_bufs(buf_to_free, free_count, loop);
+	for (finish = 0; finish < frames_to_send; finish++) {
+		dpaa2_eqresp_finish(dpaa2_q[finish], response_slot[finish],
+			finish < loop, dpaa2_dev_eqresp_log_error);
+	}
 	return loop;
 }
 
@@ -2066,7 +2019,7 @@ dpaa2_dev_tx_ordered(void *queue, struct rte_mbuf **bufs, uint16_t nb_pkts)
 		frames_to_send = RTE_MIN(nb_pkts, dpio->max_eqcr_size);
 		for (loop = 0; loop < frames_to_send; loop++)
 			mq[loop] = dpaa2_q;
-		sent = dpaa2_dev_tx_multi_txq_ordered(mq, bufs, frames_to_send);
+		sent = dpaa2_dev_tx_multi_txq_ordered(mq, bufs, frames_to_send, true);
 		num_tx += sent;
 		nb_pkts -= sent;
 		bufs += sent;

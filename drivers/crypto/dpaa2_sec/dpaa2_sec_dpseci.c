@@ -1509,44 +1509,9 @@ build_sec_fd(struct rte_crypto_op *op,
 }
 
 static void
-dpaa2_sec_set_enqueue_descriptor(struct dpaa2_queue *dpaa2_q,
-	struct rte_mbuf *m, struct qbman_eq_desc *eqdesc)
+dpaa2_sec_eqresp_log_error(const char *ring_name, int ret)
 {
-	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
-	struct eqresp_metadata *eqresp_meta;
-	struct dpaa2_sec_dev_private *priv = dpaa2_q->crypto_data->dev_private;
-	uint16_t orpid, seqnum;
-	uint32_t dca_flags;
-
-	if (*dpaa2_seqn(m) & DPAA2_ENQUEUE_FLAG_ORP) {
-		orpid = (*dpaa2_seqn(m) & DPAA2_EQCR_OPRID_MASK) >>
-			DPAA2_EQCR_OPRID_SHIFT;
-		seqnum = (*dpaa2_seqn(m) & DPAA2_EQCR_SEQNUM_MASK) >>
-			DPAA2_EQCR_SEQNUM_SHIFT;
-
-		if (!priv->en_loose_ordered) {
-			qbman_eq_desc_set_orp(eqdesc, 1, orpid, seqnum, 0);
-			qbman_eq_desc_set_response(eqdesc,
-				DPAA2_VADDR_TO_IOVA(&dpio_dev->eqresp[dpio_dev->eqresp_pi]), 1);
-			qbman_eq_desc_set_token(eqdesc, 1);
-
-			eqresp_meta = &dpio_dev->eqresp_meta[dpio_dev->eqresp_pi];
-			eqresp_meta->dpaa2_q = dpaa2_q;
-			eqresp_meta->mp = m->pool;
-
-			dpio_dev->eqresp_pi + 1 < MAX_EQ_RESP_ENTRIES ?
-				dpio_dev->eqresp_pi++ : (dpio_dev->eqresp_pi = 0);
-		} else {
-			qbman_eq_desc_set_orp(eqdesc, 0, orpid, seqnum, 0);
-		}
-	} else {
-		qbman_eq_desc_set_no_orp(eqdesc, DPAA2_EQ_RESP_ERR_FQ);
-		dca_flags = dpaa2_eq_atomic_flags(m, dpaa2_seq(m), dpio_dev);
-		if (dca_flags) {
-			qbman_eq_desc_set_dca(eqdesc, 1,
-				dca_flags & QBMAN_EQCR_DCA_IDXMASK, 0);
-		}
-	}
+	DPAA2_SEC_ERR(DPAA2_EQRESP_ENQUEUE_ERR_FMT, ring_name, ret);
 }
 
 static uint16_t
@@ -1554,16 +1519,15 @@ dpaa2_sec_enqueue_burst_ordered(void *qp, struct rte_crypto_op **ops,
 	uint16_t nb_ops)
 {
 	/* Function to transmit the frames to given device and VQ*/
-	uint32_t loop;
 	int32_t ret;
 	struct qbman_fd fd_arr[MAX_TX_RING_SLOTS];
-	uint32_t frames_to_send, num_free_eq, retry_count, dca_flags[MAX_TX_RING_SLOTS];
+	uint32_t frames_to_send, retry_count, loop, sent, finish;
+	uint32_t dca_flags[MAX_TX_RING_SLOTS];
 	struct qbman_eq_desc eqdesc[MAX_TX_RING_SLOTS];
 	struct dpaa2_sec_qp *dpaa2_qp = qp;
 	struct qbman_swp *swp;
-	uint16_t num_tx = 0, bpid, response_pi[MAX_TX_RING_SLOTS];
+	uint16_t num_tx = 0, bpid, response_slot[MAX_TX_RING_SLOTS];
 	struct rte_mempool *mb_pool;
-	struct dpaa2_sec_dev_private *priv = dpaa2_qp->tx_vq.crypto_data->dev_private;
 	struct rte_mbuf *mbufs[MAX_TX_RING_SLOTS];
 	struct dpaa2_seq_t saved[MAX_TX_RING_SLOTS];
 	bool build_failed;
@@ -1588,33 +1552,17 @@ dpaa2_sec_enqueue_burst_ordered(void *qp, struct rte_crypto_op **ops,
 	while (nb_ops) {
 		build_failed = false;
 		frames_to_send = RTE_MIN(nb_ops, DPAA2_PER_LCORE_DPIO->max_eqcr_size);
-		num_free_eq = 0;
 
 		for (loop = 0; loop < frames_to_send; loop++) {
 			mbufs[loop] = (*ops)->sym->m_src;
-			if (!priv->en_loose_ordered &&
-				(*dpaa2_seqn(mbufs[loop]) & DPAA2_ENQUEUE_FLAG_ORP)) {
-				if (!num_free_eq)
-					num_free_eq = dpaa2_free_eq_descriptors();
-				if (!num_free_eq) {
-					build_failed = true;
-					break;
-				}
-				num_free_eq--;
-			}
-			response_pi[loop] = DPAA2_PER_LCORE_DPIO->eqresp_pi;
+			dpaa2_enq_rsp_process(&dpaa2_qp->tx_vq, 1, dpaa2_sec_eqresp_log_error);
 			dca_flags[loop] = dpaa2_eq_atomic_flags(mbufs[loop],
 				dpaa2_seq(mbufs[loop]), DPAA2_PER_LCORE_DPIO);
-			/*Prepare enqueue descriptor*/
-			qbman_eq_desc_clear(&eqdesc[loop]);
-			qbman_eq_desc_set_fq(&eqdesc[loop], dpaa2_qp->tx_vq.fqid);
-
-			if (*dpaa2_seqn(mbufs[loop]) &
-				(DPAA2_ENQUEUE_FLAG_ORP | QBMAN_ENQUEUE_FLAG_DCA)) {
-				dpaa2_sec_set_enqueue_descriptor(&dpaa2_qp->tx_vq,
-					(*ops)->sym->m_src, &eqdesc[loop]);
-			} else {
-				qbman_eq_desc_set_no_orp(&eqdesc[loop], DPAA2_EQ_RESP_ERR_FQ);
+			ret = dpaa2_set_enqueue_desc(&dpaa2_qp->tx_vq, *dpaa2_seqn(mbufs[loop]),
+				&eqdesc[loop], dca_flags[loop], &response_slot[loop]);
+			if (ret) {
+				build_failed = true;
+				break;
 			}
 
 			/*Clear the unused FD fields before sending*/
@@ -1628,13 +1576,16 @@ dpaa2_sec_enqueue_burst_ordered(void *qp, struct rte_crypto_op **ops,
 			if (ret) {
 				DPAA2_SEC_ERR("FD build failed: %d", ret);
 				free_fle(&fd_arr[loop], dpaa2_qp);
-				DPAA2_PER_LCORE_DPIO->eqresp_pi = response_pi[loop];
 				build_failed = true;
 				break;
 			}
 			ops++;
 		}
 
+		if (loop < frames_to_send) {
+			dpaa2_eqresp_finish(&dpaa2_qp->tx_vq, response_slot[loop], false,
+				dpaa2_sec_eqresp_log_error);
+		}
 		frames_to_send = loop;
 		loop = 0;
 		retry_count = 0;
@@ -1649,14 +1600,19 @@ dpaa2_sec_enqueue_burst_ordered(void *qp, struct rte_crypto_op **ops,
 			if (unlikely(ret <= 0)) {
 				retry_count++;
 				if (retry_count > DPAA2_MAX_TX_RETRY_COUNT) {
+					sent = loop;
 					num_tx += loop;
 					nb_ops -= loop;
 					DPAA2_SEC_ERR("Enqueue made no progress");
-					DPAA2_PER_LCORE_DPIO->eqresp_pi = response_pi[loop];
 					/* freeing the fle buffers */
 					while (loop < frames_to_send) {
 						free_fle(&fd_arr[loop], dpaa2_qp);
 						loop++;
+					}
+					for (finish = 0; finish < frames_to_send; finish++) {
+						dpaa2_eqresp_finish(&dpaa2_qp->tx_vq,
+							response_slot[finish], finish < sent,
+							dpaa2_sec_eqresp_log_error);
 					}
 					goto skip_tx;
 				}
@@ -1666,6 +1622,10 @@ dpaa2_sec_enqueue_burst_ordered(void *qp, struct rte_crypto_op **ops,
 			}
 		}
 
+		for (finish = 0; finish < frames_to_send; finish++) {
+			dpaa2_eqresp_finish(&dpaa2_qp->tx_vq, response_slot[finish],
+				true, dpaa2_sec_eqresp_log_error);
+		}
 		num_tx += loop;
 		nb_ops -= loop;
 		if (build_failed)
@@ -1977,22 +1937,19 @@ mbuf_dump:
 
 }
 
-static void
-dpaa2_sec_free_eqresp_buf(uint16_t eqresp_ci,
-			  struct dpaa2_queue *dpaa2_q)
+static struct rte_mbuf *
+dpaa2_sec_eqresp_cb(const struct qbman_fd *fd, void *queue)
 {
-	struct dpaa2_dpio_dev *dpio_dev = DPAA2_PER_LCORE_DPIO;
+	struct dpaa2_queue *dpaa2_q = queue;
 	struct rte_crypto_op *op;
-	struct qbman_fd *fd;
 	struct dpaa2_sec_qp *dpaa2_qp;
 
 	dpaa2_qp = container_of(dpaa2_q, struct dpaa2_sec_qp, tx_vq);
-	fd = qbman_result_eqresp_fd(&dpio_dev->eqresp[eqresp_ci]);
 	op = dpaa2_sec_fd_to_mbuf(fd, dpaa2_qp);
 	/* Instead of freeing, enqueue it to the sec tx queue (sec->core)
 	 * after setting an error in FD. But this will have performance impact.
 	 */
-	rte_pktmbuf_free(op->sym->m_src);
+	return op->sym->m_src;
 }
 
 static uint16_t
@@ -2105,12 +2062,19 @@ dpaa2_sec_queue_pair_release(struct rte_cryptodev *dev, uint16_t queue_pair_id)
 {
 	struct dpaa2_sec_qp *qp =
 		(struct dpaa2_sec_qp *)dev->data->queue_pairs[queue_pair_id];
+	int ret;
 
 	PMD_INIT_FUNC_TRACE();
 
 	if (qp->rx_vq.event_ctx.attached) {
 		DPAA2_SEC_ERR("Detach queue pair %u before release", queue_pair_id);
 		return -EBUSY;
+	}
+	ret = dpaa2_queue_eqresp_free(&qp->tx_vq, dpaa2_sec_eqresp_log_error);
+	if (ret) {
+		DPAA2_SEC_ERR("QP %u: EQRESP cleanup failed: %d; retaining resources",
+			queue_pair_id, ret);
+		return ret;
 	}
 	dpaa2_queue_storage_free(&qp->rx_vq, 1);
 	rte_mempool_free(qp->fle_pool);
@@ -2172,10 +2136,9 @@ dpaa2_sec_queue_pair_setup(struct rte_cryptodev *dev, uint16_t qp_id,
 	retcode = dpaa2_queue_storage_alloc((&qp->rx_vq), 1);
 	if (retcode) {
 		dpaa2_queue_storage_free((&qp->rx_vq), 1);
+		rte_free(qp);
 		return retcode;
 	}
-
-	dev->data->queue_pairs[qp_id] = qp;
 
 	snprintf(str, sizeof(str), "sec_fle_pool_p%d_%d_%d",
 			getpid(), dev->data->dev_id, qp_id);
@@ -2187,13 +2150,30 @@ dpaa2_sec_queue_pair_setup(struct rte_cryptodev *dev, uint16_t qp_id,
 			SOCKET_ID_ANY, MEMPOOL_F_SP_PUT | MEMPOOL_F_SC_GET);
 	if (!qp->fle_pool) {
 		DPAA2_SEC_ERR("Mempool (%s) creation failed", str);
+		dpaa2_queue_storage_free((&qp->rx_vq), 1);
+		rte_free(qp);
 		return -ENOMEM;
 	}
 
+	retcode = dpaa2_queue_eqresp_create(&qp->tx_vq, dpaa2_sec_eqresp_cb);
+	if (retcode) {
+		rte_mempool_free(qp->fle_pool);
+		dpaa2_queue_storage_free((&qp->rx_vq), 1);
+		rte_free(qp);
+		return retcode;
+	}
 	cfg.dest_cfg.dest_type = DPSECI_DEST_NONE;
-	retcode = dpseci_set_rx_queue(dpseci, CMD_PRI_LOW, priv->token,
-				      qp_id, &cfg);
-	return retcode;
+	retcode = dpseci_set_rx_queue(dpseci, CMD_PRI_LOW, priv->token, qp_id, &cfg);
+	if (retcode) {
+		/* The unpublished QP cannot have submitted a response. */
+		(void)dpaa2_queue_eqresp_free(&qp->tx_vq, dpaa2_sec_eqresp_log_error);
+		rte_mempool_free(qp->fle_pool);
+		dpaa2_queue_storage_free((&qp->rx_vq), 1);
+		rte_free(qp);
+		return retcode;
+	}
+	dev->data->queue_pairs[qp_id] = qp;
+	return 0;
 }
 
 /** Returns the size of the aesni gcm session structure */
@@ -4088,12 +4068,34 @@ dpaa2_sec_dev_stop(struct rte_cryptodev *dev)
 }
 
 static int
+dpaa2_sec_free_eqresp(const struct rte_cryptodev *dev)
+{
+	struct dpaa2_sec_qp *qp;
+	uint16_t i;
+	int ret;
+
+	if (!dev->data->queue_pairs)
+		return 0;
+	for (i = 0; i < dev->data->nb_queue_pairs; i++) {
+		qp = dev->data->queue_pairs[i];
+		if (!qp)
+			continue;
+		ret = dpaa2_queue_eqresp_free(&qp->tx_vq, dpaa2_sec_eqresp_log_error);
+		if (ret) {
+			DPAA2_SEC_ERR("QP %u: EQRESP cleanup failed: %d", i, ret);
+			return ret;
+		}
+	}
+	return 0;
+}
+
+static int
 dpaa2_sec_dev_close(struct rte_cryptodev *dev)
 {
 	PMD_INIT_FUNC_TRACE();
 
 	if (dpaa2_sec_all_qp_unattached(dev))
-		return 0;
+		return dpaa2_sec_free_eqresp(dev);
 
 	return -EBUSY;
 }
@@ -4239,19 +4241,15 @@ dpaa2_sec_process_ordered_event(struct dpaa2_dpio_dev *dpio_dev,
 	struct rte_crypto_op *crypto_op;
 	struct dpaa2_queue *rxq = container_of(ev_ctx, struct dpaa2_queue, event_ctx);
 	struct dpaa2_sec_qp *qp;
+	const struct dpaa2_sec_dev_private *priv = rxq->crypto_data->dev_private;
 	struct qbman_swp *swp = dpio_dev->sw_portal;
 
 	qp = container_of(rxq, struct dpaa2_sec_qp, rx_vq);
 	dpaa2_event_header_set_from_ctx(ev_ctx, ev, RTE_EVENT_TYPE_CRYPTODEV);
 	crypto_op = dpaa2_sec_fd_to_mbuf(fd, qp);
 
-	*dpaa2_seqn(crypto_op->sym->m_src) = DPAA2_ENQUEUE_FLAG_ORP;
-	dpaa2_seq(crypto_op->sym->m_src)->seq_dpio_dq = NULL;
-	dpaa2_seq(crypto_op->sym->m_src)->generation = 0;
-	*dpaa2_seqn(crypto_op->sym->m_src) |= qbman_result_DQ_odpid(dq) <<
-		DPAA2_EQCR_OPRID_SHIFT;
-	*dpaa2_seqn(crypto_op->sym->m_src) |= qbman_result_DQ_seqnum(dq) <<
-		DPAA2_EQCR_SEQNUM_SHIFT;
+	dpaa2_dq_order_save(dq, crypto_op->sym->m_src, priv->en_loose_ordered ?
+		DPAA2_QUEUE_LOOSE_ORP_ORDER : DPAA2_QUEUE_STRICT_ORP_ORDER);
 
 	qbman_swp_dqrr_consume(swp, dq);
 	ev->event_ptr = crypto_op;
@@ -4351,8 +4349,6 @@ dpaa2_sec_eventq_attach(const struct rte_cryptodev *dev,
 		return ret;
 	}
 
-	if (enable_orp)
-		qp->tx_vq.cb_eqresp_free = dpaa2_sec_free_eqresp_buf;
 	ctx->order_type = order_type;
 	ctx->event_owner = event_owner;
 	ctx->attached = true;
@@ -4491,6 +4487,9 @@ dpaa2_sec_uninit(const struct rte_cryptodev *dev)
 	 */
 
 	/*Close the device at underlying layer*/
+	ret = dpaa2_sec_free_eqresp(dev);
+	if (ret)
+		return ret;
 	ret = dpseci_close(dpseci, CMD_PRI_LOW, priv->token);
 	if (ret) {
 		DPAA2_SEC_ERR("Failure closing dpseci device: err(%d)", ret);

@@ -1678,7 +1678,7 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 	uint16_t channel_id, flow_id;
 	struct dpni_queue_id qid;
 	uint32_t tc_id, tx_fqid;
-	int ret;
+	int ret, eqresp_free_ret;
 	uint64_t iova;
 
 	PMD_INIT_FUNC_TRACE();
@@ -1755,7 +1755,11 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 			return ret;
 		}
 	}
-	dpaa2_q->cb_eqresp_free = dpaa2_dev_free_eqresp_buf;
+	ret = dpaa2_queue_eqresp_create(dpaa2_q, dpaa2_dev_eqresp_cb);
+	if (ret) {
+		DPAA2_PMD_ERR("TX queue %u: eqresp create failed: %d", tx_queue_id, ret);
+		return ret;
+	}
 
 	if (priv->flags & DPAA2_TX_CONF_ENABLE) {
 		tc_id = dpaa2_tx_conf_q->tc_index;
@@ -1771,7 +1775,7 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 			DPAA2_PMD_ERR("Set TC[%d].TX[%d] conf flow err=%d",
 				dpaa2_tx_conf_q->tc_index,
 				dpaa2_tx_conf_q->flow_id, ret);
-			return ret;
+			goto err_eqresp;
 		}
 
 		ret = dpni_get_queue(dpni, CMD_PRI_LOW, priv->token,
@@ -1780,13 +1784,20 @@ dpaa2_dev_tx_queue_setup(struct rte_eth_dev *dev,
 				flow_id, &tx_conf_cfg, &qid);
 		if (ret) {
 			DPAA2_PMD_ERR("Error in getting LFQID err=%d", ret);
-			return ret;
+			goto err_eqresp;
 		}
 		dpaa2_tx_conf_q->fqid = qid.fqid;
 	}
 	dpaa2_q->fqid = tx_fqid;
 	dev->data->tx_queues[tx_queue_id] = dpaa2_q;
 	return 0;
+
+err_eqresp:
+	/* No enqueue path has observed this newly allocated pool. */
+	eqresp_free_ret = dpaa2_queue_eqresp_free(dpaa2_q, NULL);
+	if (eqresp_free_ret)
+		DPAA2_PMD_ERR("Failed(%d) to cleanup EQRESP of TXQ", eqresp_free_ret);
+	return ret;
 }
 
 static void
@@ -2249,6 +2260,18 @@ dpaa2_dev_close(struct rte_eth_dev *dev)
 	ret = dpaa2_quiesce_rx_intr_queues(dev);
 	if (ret)
 		return ret;
+
+	if (priv->q_base) {
+		for (i = 0; i < priv->nb_tx_queues; i++) {
+			if (!priv->tx_vq[i])
+				continue;
+			ret = dpaa2_queue_eqresp_free(priv->tx_vq[i], NULL);
+			if (ret) {
+				DPAA2_PMD_ERR("Failed(%d) to cleanup EQRESP of TXQ.%d", i, ret);
+				return ret;
+			}
+		}
+	}
 	cleanup_ret = dpaa2_unregister_rx_intr(dev);
 	if (dev->intr_handle && priv->q_base)
 		rte_intr_free_epoll_fd(dev->intr_handle);

@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <unistd.h>
 
+#include <rte_byteorder.h>
 #include <rte_stdatomic.h>
 #include <rte_common.h>
 #include <rte_cycles.h>
@@ -162,6 +163,105 @@ test_event_queue_order_plans(void)
 		&hold_active, &enable_orp, &order_type);
 	RTE_TEST_ASSERT_EQUAL(ret, -EINVAL, "Unsupported scheduling type accepted");
 	return 0;
+}
+
+static int
+test_ordered_seq_metadata(void)
+{
+	const enum dpaa2_queue_order_type modes[] = {
+		DPAA2_QUEUE_STRICT_ORP_ORDER,
+		DPAA2_QUEUE_LOOSE_ORP_ORDER,
+	};
+	struct rte_mbuf packet = {0};
+	struct qbman_result dq = {0};
+	struct dpaa2_queue txq = {0};
+	struct qbman_eq_desc desc;
+	uint16_t orpid, seqnum, response_slot;
+	uint32_t i, seqn;
+	int ret;
+
+	dq.dq.stat = QBMAN_DQ_STAT_VALIDFRAME | QBMAN_DQ_STAT_ODPVALID;
+	dq.dq.oprid = rte_cpu_to_le_16(0x1FFF);
+	dq.dq.seqnum = rte_cpu_to_le_16(UINT16_MAX);
+	for (i = 0; i < RTE_DIM(modes); i++) {
+		dpaa2_dq_order_save(&dq, &packet, modes[i]);
+		seqn = *dpaa2_seqn(&packet);
+		DPAA2_SEQN_GET_ORP(seqn, orpid, seqnum);
+		RTE_TEST_ASSERT_EQUAL(orpid, 0x1FFF, "Strict mode corrupted the ORP ID");
+		RTE_TEST_ASSERT_EQUAL(seqnum, UINT16_MAX, "Strict mode corrupted the sequence");
+		RTE_TEST_ASSERT_EQUAL(!!(seqn & DPAA2_EQCR_STRICT_MASK),
+			modes[i] == DPAA2_QUEUE_STRICT_ORP_ORDER, "Incorrect source ORP mode");
+		qbman_eq_desc_clear(&desc);
+		ret = dpaa2_eq_set_order_desc(&txq, seqn, &desc, &response_slot);
+		RTE_TEST_ASSERT_EQUAL(ret,
+			modes[i] == DPAA2_QUEUE_STRICT_ORP_ORDER ? -EINVAL : 0,
+			"Response mode did not follow the source sequence");
+		ret = dpaa2_set_enqueue_desc(&txq, seqn, &desc, 0, NULL);
+		RTE_TEST_ASSERT_EQUAL(ret,
+			modes[i] == DPAA2_QUEUE_STRICT_ORP_ORDER ? -EINVAL : 0,
+			"Strict response ownership was accepted without a slot output");
+	}
+	return 0;
+}
+
+static void
+dpaa2_eventdev_eqresp_log_error(const char *ring_name, int ret)
+{
+	DPAA2_EVENTDEV_ERR(DPAA2_EQRESP_ENQUEUE_ERR_FMT, ring_name, ret);
+}
+
+static int
+test_ordered_response_slots(void)
+{
+	struct dpaa2_queue queue = {0};
+	struct qbman_eq_desc desc;
+	uint16_t slot;
+	uint32_t seqn;
+	int ret, result = 0;
+
+	ret = dpaa2_queue_eqresp_create(&queue, NULL);
+	RTE_TEST_ASSERT_SUCCESS(ret, "Response pool creation failed");
+	DPAA2_SEQN_SET_ORP(seqn, 1, 7);
+	seqn |= DPAA2_EQCR_STRICT_MASK;
+	ret = dpaa2_set_enqueue_desc(&queue, seqn, &desc, 0, &slot);
+	if (ret || slot >= queue.eq_resp.pool_len) {
+		DPAA2_EVENTDEV_ERR("Response reservation failed: %d", ret);
+		result = -1;
+		goto out;
+	}
+	dpaa2_eqresp_finish(&queue, slot, false, dpaa2_eventdev_eqresp_log_error);
+	if (rte_ring_count(queue.eq_resp.free_ring) != queue.eq_resp.pool_len - 1U) {
+		DPAA2_EVENTDEV_ERR("Unsubmitted response slot was not returned");
+		result = -1;
+		goto out;
+	}
+	ret = dpaa2_set_enqueue_desc(&queue, seqn, &desc, 0, &slot);
+	if (ret || slot >= queue.eq_resp.pool_len) {
+		DPAA2_EVENTDEV_ERR("Second response reservation failed: %d", ret);
+		result = -1;
+		goto out;
+	}
+	dpaa2_eqresp_finish(&queue, slot, true, dpaa2_eventdev_eqresp_log_error);
+	dpaa2_enq_rsp_process(&queue, 1, dpaa2_eventdev_eqresp_log_error);
+	if (rte_ring_count(queue.eq_resp.pending_ring) != 1) {
+		DPAA2_EVENTDEV_ERR("Incomplete response was not retained");
+		result = -1;
+	}
+	qbman_result_eqresp_set_rspid(&queue.eq_resp.pool[slot], 1);
+	dpaa2_enq_rsp_process(&queue, 1, dpaa2_eventdev_eqresp_log_error);
+	if (rte_ring_count(queue.eq_resp.free_ring) != queue.eq_resp.pool_len - 1U) {
+		DPAA2_EVENTDEV_ERR("Completed response slot was not recycled");
+		result = -1;
+	}
+out:
+	ret = dpaa2_queue_eqresp_free(&queue, dpaa2_eventdev_eqresp_log_error);
+	if (ret) {
+		DPAA2_EVENTDEV_ERR("Test response cleanup failed: %d", ret);
+		/* This fixture never submits DMA to hardware. */
+		rte_free(queue.eq_resp.pool);
+		result = -1;
+	}
+	return result;
 }
 
 static int
@@ -2036,6 +2136,10 @@ test_eventdev_dpaa2(void)
 			test_atomic_seq_metadata);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_event_queue_order_plans);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_ordered_seq_metadata);
+	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
+			test_ordered_response_slots);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,
 			test_event_priority_mapping);
 	DPAA2_TEST_RUN(eventdev_setup, eventdev_teardown,

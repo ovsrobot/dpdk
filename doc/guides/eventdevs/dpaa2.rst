@@ -318,7 +318,12 @@ Ethernet Tx checks sequence metadata while building frame descriptors.
 On encountering DCA or ORP metadata, it submits the ordinary packet prefix
 first, then routes the remaining packets through the shared DCA/ORP
 transmit path only if that prefix was fully accepted.
-ORP packets use Tx queue 0.
+The source ordered queue's strict/loose configuration is carried in sequence
+metadata and selects enqueue response handling; the destination Tx device's
+setting does not override it.
+ORP packets use the Tx queue selected by the caller.
+Packets for the same ORP ID must use one Tx queue across bursts and lcores;
+the application is responsible for maintaining this mapping.
 DCA and ordinary packets use the caller's Tx queue without ORP;
 valid DCA packets additionally request consumption of their DQRR context.
 Bursts without sequence metadata skip DCA validation and sequence

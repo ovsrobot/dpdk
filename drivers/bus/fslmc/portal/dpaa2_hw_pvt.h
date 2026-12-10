@@ -10,6 +10,10 @@
 
 #include <rte_compat.h>
 #include <rte_bitset.h>
+#include <rte_malloc.h>
+#include <rte_mbuf.h>
+#include <rte_pause.h>
+#include <rte_ring.h>
 #include <rte_stdatomic.h>
 #include <rte_eventdev.h>
 #include <dpaax_iova_table.h>
@@ -34,7 +38,9 @@
 
 /* Maximum number of slots available in TX ring */
 #define MAX_TX_RING_SLOTS			32
-#define MAX_EQ_RESP_ENTRIES			(MAX_TX_RING_SLOTS + 1)
+#define DPAA2_EQRESP_MAX_ENTRIES		(MAX_TX_RING_SLOTS * 4)
+#define DPAA2_EQRESP_NO_SLOT		UINT16_MAX
+#define DPAA2_EQRESP_ENQUEUE_ERR_FMT	"DPAA2 EQRESP ring %s enqueue failed (%d)"
 
 /* Maximum number of slots available in EQCR */
 #define DPAA2_EQCR_RING_SIZE		8
@@ -55,9 +61,11 @@
 
 /* Flag to determine an ordered queue mbuf */
 #define DPAA2_ENQUEUE_FLAG_ORP		(1ULL << 30)
+#define DPAA2_EQCR_STRICT_SHIFT		29
+#define DPAA2_EQCR_STRICT_MASK		(1U << DPAA2_EQCR_STRICT_SHIFT)
 /* ORP ID shift and mask */
 #define DPAA2_EQCR_OPRID_SHIFT		16
-#define DPAA2_EQCR_OPRID_MASK		0x3FFF0000
+#define DPAA2_EQCR_OPRID_MASK		0x1FFF0000
 /* Sequence number shift and mask */
 #define DPAA2_EQCR_SEQNUM_SHIFT		0
 #define DPAA2_EQCR_SEQNUM_MASK		0x0000FFFF
@@ -158,13 +166,6 @@ dpaa2_orp_config_helper(struct opr_cfg *ocfg, bool strict, uint32_t svr_family)
 	ocfg->oloe = strict ? 0 : 1;
 }
 
-struct dpaa2_queue;
-
-struct eqresp_metadata {
-	struct dpaa2_queue *dpaa2_q;
-	struct rte_mempool *mp;
-};
-
 #define DPAA2_PORTAL_DEQUEUE_DEPTH	32
 struct dpaa2_portal_dqrr {
 	struct rte_mbuf *mbuf[DPAA2_PORTAL_DEQUEUE_DEPTH];
@@ -179,10 +180,6 @@ struct dpaa2_dpio_dev {
 	uint16_t index; /**< Index of a instance in the list */
 	RTE_ATOMIC(uint16_t) ref_count;
 		/**< How many thread contexts are sharing this.*/
-	uint16_t eqresp_ci;
-	uint16_t eqresp_pi;
-	struct qbman_result *eqresp;
-	struct eqresp_metadata *eqresp_meta;
 	struct fsl_mc_io *dpio; /** handle to DPIO portal object */
 	uint16_t token;
 	struct qbman_swp *sw_portal; /** SW portal object */
@@ -226,6 +223,38 @@ dpaa2_dq_atomic_save(const struct qbman_result *dq, struct rte_mbuf *mbuf,
 	held->mbuf[index] = mbuf;
 	held->dqrr_held |= UINT64_C(1) << index;
 	held->dqrr_size++;
+}
+
+#define DPAA2_SEQN_SET_ORP(seqn, orpid, seqnum) do { \
+	(seqn) = DPAA2_ENQUEUE_FLAG_ORP; \
+	(seqn) |= (uint32_t)(orpid) << DPAA2_EQCR_OPRID_SHIFT; \
+	(seqn) |= (uint32_t)(seqnum) << DPAA2_EQCR_SEQNUM_SHIFT; \
+} while (0)
+
+#define DPAA2_SEQN_GET_ORP(seqn, orpid, seqnum) do { \
+	(orpid) = ((seqn) & DPAA2_EQCR_OPRID_MASK) >> DPAA2_EQCR_OPRID_SHIFT; \
+	(seqnum) = ((seqn) & DPAA2_EQCR_SEQNUM_MASK) >> DPAA2_EQCR_SEQNUM_SHIFT; \
+} while (0)
+
+static __rte_always_inline void
+dpaa2_mbuf_seq_order_set(struct rte_mbuf *mbuf, uint32_t orpid, uint32_t seqnum,
+	bool strict)
+{
+	struct dpaa2_seq_t *seq = dpaa2_seq(mbuf);
+
+	DPAA2_SEQN_SET_ORP(seq->seqn, orpid, seqnum);
+	if (strict)
+		seq->seqn |= DPAA2_EQCR_STRICT_MASK;
+	seq->seq_dpio_dq = NULL;
+	seq->generation = 0;
+}
+
+static __rte_always_inline void
+dpaa2_dq_order_save(const struct qbman_result *dq, struct rte_mbuf *mbuf,
+	enum dpaa2_queue_order_type order_type)
+{
+	dpaa2_mbuf_seq_order_set(mbuf, qbman_result_DQ_odpid(dq),
+		qbman_result_DQ_seqnum(dq), order_type == DPAA2_QUEUE_STRICT_ORP_ORDER);
 }
 
 static __rte_always_inline uint32_t
@@ -323,10 +352,18 @@ struct queue_storage_info_t {
 	uint8_t last_num_pkts;
 };
 
-struct dpaa2_queue;
+typedef struct rte_mbuf *dpaa2_eqresp_cb(const struct qbman_fd *fd, void *txq);
 
-typedef void (dpaa2_queue_cb_eqresp_free_t)(uint16_t eqresp_ci,
-					struct dpaa2_queue *dpaa2_q);
+/* Supply the logger at the call site rather than storing it in shared queue state. */
+typedef void dpaa2_eqresp_log_error_t(const char *ring_name, int ret);
+
+struct dpaa2_queue_eq_resp {
+	struct qbman_result *pool;
+	uint16_t pool_len;
+	struct rte_ring *free_ring;
+	struct rte_ring *pending_ring;
+	dpaa2_eqresp_cb *cb;
+};
 
 struct dpaa2_queue_napi {
 	struct dpaa2_dpcon_dev *dpcon;		/*!< notif channel, NULL = napi off */
@@ -406,7 +443,7 @@ struct __rte_cache_aligned dpaa2_queue {
 		struct qbman_result *cscn;
 	};
 	struct dpaa2_event_ctx event_ctx;
-	dpaa2_queue_cb_eqresp_free_t *cb_eqresp_free;
+	struct dpaa2_queue_eq_resp eq_resp;
 	struct dpaa2_bp_info *bp_array;
 	/*to store tx_conf_queue corresponding to tx_queue*/
 	struct dpaa2_queue *tx_conf_queue;
@@ -710,6 +747,192 @@ dpaa2_mem_va_to_iova_check(void *va, uint64_t size)
 	dpaa2_mem_va_to_iova_check(_vaddr, size)
 #define DPAA2_IOVA_TO_VADDR_AND_CHECK(_iova, size) \
 	rte_fslmc_cold_mem_iova_to_vaddr(_iova, size)
+
+static __rte_always_inline int
+dpaa2_queue_eqresp_create(struct dpaa2_queue *queue, dpaa2_eqresp_cb *cb)
+{
+	struct dpaa2_queue_eq_resp *eq_resp = &queue->eq_resp;
+	struct rte_ring *free_ring, *pending_ring;
+	struct qbman_result *pool;
+	ssize_t ring_size;
+	size_t pool_size;
+	uint16_t i;
+	int ret;
+
+	ring_size = rte_ring_get_memsize(DPAA2_EQRESP_MAX_ENTRIES);
+	if (ring_size < 0)
+		return (int)ring_size;
+	pool_size = RTE_ALIGN_CEIL(DPAA2_EQRESP_MAX_ENTRIES * sizeof(*pool),
+		RTE_CACHE_LINE_SIZE);
+	pool = rte_zmalloc(NULL, pool_size + 2 * (size_t)ring_size, RTE_CACHE_LINE_SIZE);
+	if (!pool)
+		return -ENOMEM;
+	free_ring = (void *)((char *)pool + pool_size);
+	pending_ring = (void *)((char *)free_ring + ring_size);
+	ret = rte_ring_init(free_ring, "dpaa2_eqresp_free", DPAA2_EQRESP_MAX_ENTRIES, 0);
+	if (ret)
+		goto err;
+	ret = rte_ring_init(pending_ring, "dpaa2_eqresp_pending", DPAA2_EQRESP_MAX_ENTRIES, 0);
+	if (ret)
+		goto err;
+	for (i = 0; i < rte_ring_get_capacity(free_ring); i++) {
+		ret = rte_ring_enqueue(free_ring, &pool[i]);
+		if (ret)
+			goto err;
+	}
+	eq_resp->pool = pool;
+	eq_resp->pool_len = DPAA2_EQRESP_MAX_ENTRIES;
+	eq_resp->free_ring = free_ring;
+	eq_resp->pending_ring = pending_ring;
+	eq_resp->cb = cb;
+	return 0;
+err:
+	rte_free(pool);
+	return ret;
+}
+
+/* One locally owned slot leaves room in either ring. */
+static __rte_always_inline void
+dpaa2_eqresp_put(struct dpaa2_queue_eq_resp *eq_resp,
+	struct qbman_result *eqresp, bool pending, dpaa2_eqresp_log_error_t *log_error)
+{
+	struct rte_ring *ring = pending ? eq_resp->pending_ring : eq_resp->free_ring;
+	int ret;
+
+	ret = rte_ring_enqueue(ring, eqresp);
+	if (unlikely(ret && log_error))
+		log_error(ring->name, ret);
+}
+
+/* Publish after the caller has finished its FD/mbuf bookkeeping. */
+static __rte_always_inline void
+dpaa2_eqresp_finish(struct dpaa2_queue *queue, uint16_t slot, bool submitted,
+	dpaa2_eqresp_log_error_t *log_error)
+{
+	if (slot != DPAA2_EQRESP_NO_SLOT)
+		dpaa2_eqresp_put(&queue->eq_resp, &queue->eq_resp.pool[slot], submitted, log_error);
+}
+
+static __rte_always_inline void
+dpaa2_enq_rsp_process(struct dpaa2_queue *queue, uint16_t max_entries,
+	dpaa2_eqresp_log_error_t *log_error)
+{
+	struct dpaa2_queue_eq_resp *eq_resp = &queue->eq_resp;
+	struct qbman_result *eqresp;
+	struct rte_mbuf *to_free[MAX_TX_RING_SLOTS], *m;
+	struct qbman_fd fd;
+	dpaa2_eqresp_cb *cb;
+	uint16_t free_count = 0;
+	void *entry;
+
+	if (!eq_resp->pool_len)
+		return;
+	max_entries = RTE_MIN(max_entries, rte_ring_count(eq_resp->pending_ring));
+	while (max_entries) {
+		entry = NULL;
+		if (rte_ring_dequeue(eq_resp->pending_ring, &entry) || !entry)
+			break;
+		eqresp = entry;
+		max_entries--;
+		if (!qbman_result_eqresp_rspid(eqresp)) {
+			dpaa2_eqresp_put(eq_resp, eqresp, true, log_error);
+			continue;
+		}
+		cb = NULL;
+		if (qbman_result_eqresp_rc(eqresp) && eq_resp->cb) {
+			fd = *qbman_result_eqresp_fd(eqresp);
+			cb = eq_resp->cb;
+		}
+		qbman_result_eqresp_set_rspid(eqresp, 0);
+		dpaa2_eqresp_put(eq_resp, eqresp, false, log_error);
+		if (cb) {
+			m = cb(&fd, queue);
+			if (m) {
+				to_free[free_count++] = m;
+				if (free_count == MAX_TX_RING_SLOTS) {
+					rte_pktmbuf_free_bulk(to_free, free_count);
+					free_count = 0;
+				}
+			}
+		}
+	}
+	if (free_count)
+		rte_pktmbuf_free_bulk(to_free, free_count);
+}
+
+/* Producers must be quiesced; a timeout retains DMA-targeted storage. */
+static __rte_always_inline int
+dpaa2_queue_eqresp_free(struct dpaa2_queue *queue, dpaa2_eqresp_log_error_t *log_error)
+{
+	struct dpaa2_queue_eq_resp *eq_resp = &queue->eq_resp;
+	uint32_t retry;
+
+	if (!eq_resp->pool)
+		return 0;
+	for (retry = 0; retry < DPAA2_MAX_TX_RETRY_COUNT; retry++) {
+		dpaa2_enq_rsp_process(queue, eq_resp->pool_len, log_error);
+		if (rte_ring_count(eq_resp->free_ring) == eq_resp->pool_len - 1U) {
+			rte_free(eq_resp->pool);
+			eq_resp->pool = NULL;
+			eq_resp->pool_len = 0;
+			eq_resp->free_ring = NULL;
+			eq_resp->pending_ring = NULL;
+			return 0;
+		}
+		rte_pause();
+	}
+	return -ETIMEDOUT;
+}
+
+static __rte_always_inline int
+dpaa2_eq_set_order_desc(struct dpaa2_queue *txq, uint32_t seqn,
+	struct qbman_eq_desc *eqdesc, uint16_t *response_slot)
+{
+	struct dpaa2_queue_eq_resp *eq_resp = &txq->eq_resp;
+	struct qbman_result *eqresp;
+	uint16_t orpid, seqnum;
+	bool strict = !!(seqn & DPAA2_EQCR_STRICT_MASK);
+	void *entry;
+
+	DPAA2_SEQN_GET_ORP(seqn, orpid, seqnum);
+	qbman_eq_desc_set_fq(eqdesc, txq->fqid);
+	qbman_eq_desc_set_orp(eqdesc, strict ? 1 : 0, orpid, seqnum, 0);
+	if (!strict) {
+		qbman_eq_desc_set_response(eqdesc, 0, 0);
+		return 0;
+	}
+	if (!response_slot || !eq_resp->pool_len)
+		return -EINVAL;
+	if (rte_ring_dequeue(eq_resp->free_ring, &entry))
+		return -EBUSY;
+	eqresp = entry;
+	*response_slot = eqresp - eq_resp->pool;
+	qbman_eq_desc_set_response(eqdesc, DPAA2_VADDR_TO_IOVA(eqresp), 1);
+	qbman_eq_desc_set_token(eqdesc, 1);
+	return 0;
+}
+
+static __rte_always_inline int
+dpaa2_set_enqueue_desc(struct dpaa2_queue *txq, uint32_t seqn,
+	struct qbman_eq_desc *eqdesc, uint32_t dca_flags, uint16_t *response_slot)
+{
+	int ret;
+
+	qbman_eq_desc_clear(eqdesc);
+	if (response_slot)
+		*response_slot = DPAA2_EQRESP_NO_SLOT;
+	if (seqn & DPAA2_ENQUEUE_FLAG_ORP) {
+		ret = dpaa2_eq_set_order_desc(txq, seqn, eqdesc, response_slot);
+		if (ret)
+			return ret;
+	} else {
+		qbman_eq_desc_set_no_orp(eqdesc, DPAA2_EQ_RESP_ERR_FQ);
+		qbman_eq_desc_set_fq(eqdesc, txq->fqid);
+	}
+	if (dca_flags)
+		qbman_eq_desc_set_dca(eqdesc, 1, dca_flags & QBMAN_EQCR_DCA_IDXMASK, 0);
+	return 0;
+}
 
 static __rte_always_inline
 bool check_swp_active_dqs(struct dpaa2_dpio_dev *dpio)

@@ -2182,7 +2182,7 @@ dpaa2_eventdev_txa_enqueue_common(void *port,
 				done = fp_ops->tx_pkt_burst(fp_ops->txq.data[qid], m, burst);
 			}
 		} else {
-			done = dpaa2_dev_tx_multi_txq_ordered(txq, m, burst);
+			done = dpaa2_dev_tx_multi_txq_ordered(txq, m, burst, false);
 		}
 		for (i = 0; i < done; i++)
 			dpaa2_eventdev_release_context(dpio, held_index[i]);
