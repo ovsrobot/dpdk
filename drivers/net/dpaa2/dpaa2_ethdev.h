@@ -21,6 +21,11 @@
 #include <mc/fsl_dpmac.h>
 
 #include "base/dpaa2_hw_dpni_annot.h"
+#include "dpaa2_parser_decode.h"
+#include "dpaa2_parse_dump.h"
+
+#define DPAA2_RX_MBUF_MIN_HEADROOM \
+	(sizeof(struct dpaa2_annot_hdr) + DPAA2_FD_PTA_SIZE)
 
 #define DPAA2_MIN_RX_BUF_SIZE 512
 #define DPAA2_MAX_RX_PKT_LEN  10240 /*WRIOP support*/
@@ -287,30 +292,6 @@ enum dpaa2_ecpri_fafe_type {
 #define DPAA2_PR_L5_OFF_OFFSET 31
 #define DPAA2_PR_NXTHDR_OFF_OFFSET 34
 
-/* Set by SP for vxlan distribution start*/
-#define DPAA2_VXLAN_IN_TCI_OFFSET 16
-
-#define DPAA2_VXLAN_IN_DADDR0_OFFSET 20
-#define DPAA2_VXLAN_IN_DADDR1_OFFSET 22
-#define DPAA2_VXLAN_IN_DADDR2_OFFSET 24
-#define DPAA2_VXLAN_IN_DADDR3_OFFSET 25
-#define DPAA2_VXLAN_IN_DADDR4_OFFSET 26
-#define DPAA2_VXLAN_IN_DADDR5_OFFSET 28
-
-#define DPAA2_VXLAN_IN_SADDR0_OFFSET 29
-#define DPAA2_VXLAN_IN_SADDR1_OFFSET 32
-#define DPAA2_VXLAN_IN_SADDR2_OFFSET 33
-#define DPAA2_VXLAN_IN_SADDR3_OFFSET 35
-#define DPAA2_VXLAN_IN_SADDR4_OFFSET 41
-#define DPAA2_VXLAN_IN_SADDR5_OFFSET 42
-
-#define DPAA2_VXLAN_VNI_OFFSET 43
-#define DPAA2_VXLAN_IN_TYPE_OFFSET 46
-/* Set by SP for vxlan distribution end*/
-
-/* ECPRI shares SP context with VXLAN*/
-#define DPAA2_ECPRI_MSG_OFFSET DPAA2_VXLAN_VNI_OFFSET
-
 #define DPAA2_FS_FLC_FS_MARK_OFFSET \
 	(DPAA2_FLC_DATA_STASHING + DPAA2_FLC_STASHING_MAX_BIT_SIZE)
 
@@ -513,6 +494,57 @@ static inline int dpaa2_dev_cmp_dpni_ver(struct dpaa2_dev_priv *priv,
 		return priv->dpni_ver_minor - ver_minor;
 	return priv->dpni_ver_major - ver_major;
 }
+
+static inline void
+dpaa2_dev_rx_print_parser_result(const struct dpaa2_dev_priv *priv,
+	const struct qbman_fd *fd)
+{
+	size_t fd_addr;
+	void *hw_annot_addr;
+
+	if (likely(!dpaa2_print_parser_result))
+		return;
+
+	if (priv->svr_family == SVR_LX2160A)
+		dpaa2_print_fd_frc(fd);
+
+	fd_addr = (size_t)DPAA2_IOVA_TO_VADDR(DPAA2_GET_FD_ADDR(fd));
+	hw_annot_addr = (void *)(fd_addr + DPAA2_FD_PTA_SIZE);
+	dpaa2_print_parse_result(hw_annot_addr, priv->sp_protocol);
+}
+
+static inline void
+dpaa2_dev_rx_print_mbuf_result(const struct dpaa2_dev_priv *priv,
+	const struct rte_mbuf *m, struct dpaa2_queue *rxq)
+{
+	uint32_t i;
+
+	if (likely(!dpaa2_print_parser_result))
+		return;
+
+	if (!(m->ol_flags & RTE_MBUF_F_RX_FDIR) &&
+		(m->ol_flags & RTE_MBUF_F_RX_RSS_HASH)) {
+		dpaa2_dump_print("Balanced with hash(0x%08x)\r\n", m->hash.rss);
+	}
+
+	if (rxq == priv->rx_err_vq) {
+		dpaa2_dump_print("Received on error queue\r\n");
+		return;
+	}
+
+	for (i = 0; i < priv->nb_rx_queues; i++) {
+		if (rxq == priv->rx_vq[i])
+			break;
+	}
+	if (i == priv->nb_rx_queues) {
+		dpaa2_dump_print("Received on invalid rxq\r\n");
+		return;
+	}
+
+	dpaa2_dump_print("Received on TC%d-flow%d(rxq%d)\r\n",
+		rxq->tc_index, rxq->flow_id, i);
+}
+
 
 int dpaa2_distset_to_dpkg_profile_cfg(uint64_t req_dist_set,
 				      struct dpkg_profile_cfg *kg_cfg);
