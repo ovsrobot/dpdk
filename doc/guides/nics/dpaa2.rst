@@ -423,6 +423,23 @@ Stop the port before changing pools, and keep each pool alive while any
 configured Rx queue uses it. Tx copies from non-DPAA2 pools use the first
 configured Rx queue's pool and reject packets that do not fit its buffers.
 
+Tx VLAN insertion
+^^^^^^^^^^^^^^^^
+
+The DPAA2 Tx path does not support hardware VLAN insertion.
+The former PMD implementation inserted VLAN headers in software, providing
+no hardware acceleration while adding a per-packet VLAN flag check to the
+Tx hot paths, even for packets that did not require insertion.
+Moving insertion to applications removes this driver-side check and lets
+applications perform the software work only where needed.
+
+The PMD does not advertise ``RTE_ETH_TX_OFFLOAD_VLAN_INSERT`` and does not
+insert VLAN tags on transmit. Applications must insert VLAN headers into
+packet data before transmission, for example with ``rte_vlan_insert()``,
+and handle any insertion failure. Do not enable the VLAN insertion offload
+or submit packets with ``RTE_MBUF_F_TX_VLAN`` set.
+Rx VLAN filtering remains supported.
+
 Tx scatter-gather pool
 ^^^^^^^^^^^^^^^^^^^^^
 

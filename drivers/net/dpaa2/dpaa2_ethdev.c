@@ -88,7 +88,6 @@ dpaa2_dev_rx_offloads_nodis(const struct dpaa2_dev_priv *priv)
 
 /* Supported Tx offloads */
 static uint64_t dev_tx_offloads_sup =
-		RTE_ETH_TX_OFFLOAD_VLAN_INSERT |
 		RTE_ETH_TX_OFFLOAD_IPV4_CKSUM |
 		RTE_ETH_TX_OFFLOAD_UDP_CKSUM |
 		RTE_ETH_TX_OFFLOAD_TCP_CKSUM |

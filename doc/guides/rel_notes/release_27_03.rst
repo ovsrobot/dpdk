@@ -66,6 +66,14 @@ New Features
   Added per-Rx-traffic-class mempool selection. Queues in the same traffic
   class must share a mempool; hardware pool configuration is applied at port start.
 
+  Removed the advertised ``RTE_ETH_TX_OFFLOAD_VLAN_INSERT`` capability
+  and software VLAN insertion from the Tx paths.
+  The implementation provided no hardware acceleration and added
+  per-packet VLAN flag checks even for packets not requiring insertion.
+  Removing it avoids this driver-side overhead. Applications must
+  insert VLAN headers before transmission and stop requesting this offload.
+  Rx VLAN filtering is unchanged.
+
   Added ``drv_rx_rss_hash`` to control RSS hash reporting in mbufs.
   It defaults to enabled on LX2160A and disabled on other platforms;
   zero disables reporting and a nonzero integer enables it.
