@@ -713,6 +713,11 @@ enum iavf_rx_prog_status_desc_error_bits {
 #define IAVF_FOUR_BIT_MASK	0xF
 #define IAVF_EIGHTEEN_BIT_MASK	0x3FFFF
 
+/* Tx time stamp descriptor */
+struct iavf_ts_desc {
+	__le32 tx_desc_idx_tstamp;
+};
+
 /* TX Descriptor */
 struct iavf_tx_desc {
 	__le64 buffer_addr; /* Address of descriptor's data buf */
