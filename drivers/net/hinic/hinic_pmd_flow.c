@@ -175,33 +175,6 @@ static int hinic_check_ethertype_attr_ele(const struct rte_flow_attr *attr,
 	return 0;
 }
 
-static int hinic_check_filter_arg(const struct rte_flow_attr *attr,
-				const struct rte_flow_item *pattern,
-				const struct rte_flow_action *actions,
-				struct rte_flow_error *error)
-{
-	if (!pattern) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-				NULL, "NULL pattern.");
-		return -rte_errno;
-	}
-
-	if (!actions) {
-		rte_flow_error_set(error, EINVAL,
-				RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-				NULL, "NULL action.");
-		return -rte_errno;
-	}
-
-	if (!attr) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ATTR,
-				   NULL, "NULL attribute.");
-		return -rte_errno;
-	}
-
-	return 0;
-}
-
 static int hinic_check_ethertype_first_item(const struct rte_flow_item *item,
 					struct rte_flow_error *error)
 {
@@ -294,9 +267,6 @@ static int cons_parse_ethertype_filter(const struct rte_flow_attr *attr,
 	const struct rte_flow_item_eth *eth_spec;
 	const struct rte_flow_item_eth *eth_mask;
 	const struct rte_flow_action_queue *act_q = NULL;
-
-	if (hinic_check_filter_arg(attr, pattern, actions, error))
-		return -rte_errno;
 
 	item = next_no_void_pattern(pattern, NULL);
 	if (hinic_check_ethertype_first_item(item, error))
@@ -747,9 +717,6 @@ static int cons_parse_ntuple_filter(const struct rte_flow_attr *attr,
 			struct rte_flow_error *error)
 {
 	const struct rte_flow_item *item = NULL;
-
-	if (hinic_check_filter_arg(attr, pattern, actions, error))
-		return -rte_errno;
 
 	if (hinic_check_ntuple_item_ele(item, pattern, filter, error))
 		return -rte_errno;
@@ -1482,9 +1449,6 @@ hinic_parse_fdir_filter_normal(const struct rte_flow_attr *attr,
 {
 	const struct rte_flow_item *item = NULL;
 
-	if (hinic_check_filter_arg(attr, pattern, actions, error))
-		return -rte_errno;
-
 	if (hinic_check_normal_item_ele(item, pattern, rule, error))
 		return -rte_errno;
 
@@ -1528,9 +1492,6 @@ hinic_parse_fdir_filter_tcam_normal(const struct rte_flow_attr *attr,
 			       struct rte_flow_error *error)
 {
 	const struct rte_flow_item *item = NULL;
-
-	if (hinic_check_filter_arg(attr, pattern, actions, error))
-		return -rte_errno;
 
 	if (hinic_check_tcam_normal_item_ele(item, pattern, rule, error))
 		return -rte_errno;
@@ -1581,9 +1542,6 @@ hinic_parse_fdir_filter_tacm_tunnel(const struct rte_flow_attr *attr,
 			       struct rte_flow_error *error)
 {
 	const struct rte_flow_item *item = NULL;
-
-	if (hinic_check_filter_arg(attr, pattern, actions, error))
-		return -rte_errno;
 
 	if (hinic_check_tcam_tunnel_item_ele(item, pattern, rule, error))
 		return -rte_errno;
