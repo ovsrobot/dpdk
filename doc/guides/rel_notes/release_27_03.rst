@@ -84,6 +84,17 @@ API Changes
    Also, make sure to start the actual text at the margin.
    =======================================================
 
+* **ethdev: added validation of rte_flow parameters**
+
+  * The ``attr``, ``pattern`` or ``actions`` are now validated.
+  * A rule must contain at least one direction ``transfer``, ``ingress``
+    or ``egress``.
+  * Reserved field bits are checked for zero.
+  * The pattern and action lists now have maximum size to
+    allow for checking for missing ``END``.
+    The upper bounds are configurable as
+    ``RTE_FLOW_MAX_PATTERN`` and ``RTE_FLOW_MAX_ACTION``.
+
 
 ABI Changes
 -----------
