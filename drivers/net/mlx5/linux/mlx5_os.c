@@ -3056,6 +3056,7 @@ mlx5_os_parse_eth_devargs(struct rte_device *dev,
 	if (ret < 0) {
 		DRV_LOG(ERR, "failed to parse device arguments: %s",
 			dev->devargs->cls_str);
+		rte_errno = EINVAL;
 		return -rte_errno;
 	}
 	if (eth_da->type == RTE_ETH_REPRESENTOR_NONE && dev->devargs->args) {
@@ -3064,6 +3065,7 @@ mlx5_os_parse_eth_devargs(struct rte_device *dev,
 		if (ret < 0) {
 			DRV_LOG(ERR, "failed to parse device arguments: %s",
 				dev->devargs->args);
+			rte_errno = EINVAL;
 			return -rte_errno;
 		}
 	}
