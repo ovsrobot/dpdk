@@ -913,21 +913,21 @@ err:
 }
 
 static inline int
-parse_u16_arg(const char *key, const char *value, void *extra_args)
+parse_u8_arg(const char *key, const char *value, void *extra_args)
 {
-	uint16_t *u16 = extra_args;
+	uint8_t *u8 = extra_args;
 
 	uint64_t result;
 	if ((value == NULL) || (extra_args == NULL))
 		return -EINVAL;
 	errno = 0;
 	result = strtoul(value, NULL, 0);
-	if ((result >= (1 << 16)) || (errno != 0)) {
+	if ((result > UINT8_MAX) || (errno != 0)) {
 		rte_bbdev_log(ERR, "Invalid value %" PRIu64 " for %s",
 			      result, key);
 		return -ERANGE;
 	}
-	*u16 = (uint16_t)result;
+	*u8 = (uint8_t)result;
 	return 0;
 }
 
@@ -948,7 +948,7 @@ parse_integer_arg(const char *key __rte_unused,
 		return -EINVAL;
 	}
 
-	*((uint32_t *)extra_args) = i;
+	*((int8_t *)extra_args) = i;
 
 	return 0;
 }
@@ -970,7 +970,7 @@ parse_bbdev_la12xx_params(struct bbdev_la12xx_params *params,
 			return -EFAULT;
 
 		ret = rte_kvargs_process(kvlist, bbdev_la12xx_valid_params[0],
-					&parse_u16_arg, &params->queues_num);
+					&parse_u8_arg, &params->queues_num);
 		if (ret < 0)
 			goto exit;
 
