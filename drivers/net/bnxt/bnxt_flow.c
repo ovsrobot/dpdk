@@ -22,42 +22,6 @@
 #include "bnxt_vnic.h"
 #include "hsi_struct_def_dpdk.h"
 
-static int
-bnxt_flow_args_validate(const struct rte_flow_attr *attr,
-			const struct rte_flow_item pattern[],
-			const struct rte_flow_action actions[],
-			struct rte_flow_error *error)
-{
-	if (!pattern) {
-		rte_flow_error_set(error,
-				   EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-				   NULL,
-				   "NULL pattern.");
-		return -rte_errno;
-	}
-
-	if (!actions) {
-		rte_flow_error_set(error,
-				   EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-				   NULL,
-				   "NULL action.");
-		return -rte_errno;
-	}
-
-	if (!attr) {
-		rte_flow_error_set(error,
-				   EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ATTR,
-				   NULL,
-				   "NULL attribute.");
-		return -rte_errno;
-	}
-
-	return 0;
-}
-
 static const struct rte_flow_item *
 bnxt_flow_non_void_item(const struct rte_flow_item *cur)
 {
@@ -1758,11 +1722,6 @@ bnxt_flow_validate(struct rte_eth_dev *dev,
 	int ret = 0;
 
 	bnxt_acquire_flow_lock(bp);
-	ret = bnxt_flow_args_validate(attr, pattern, actions, error);
-	if (ret != 0) {
-		bnxt_release_flow_lock(bp);
-		return ret;
-	}
 
 	filter = bnxt_get_unused_filter(bp);
 	if (filter == NULL) {
@@ -2037,12 +1996,6 @@ bnxt_flow_create(struct rte_eth_dev *dev,
 	}
 
 	bnxt_acquire_flow_lock(bp);
-	ret = bnxt_flow_args_validate(attr, pattern, actions, error);
-	if (ret != 0) {
-		PMD_DRV_LOG_LINE(ERR, "Not a validate flow.");
-		goto free_flow;
-	}
-
 	filter = bnxt_get_unused_filter(bp);
 	if (filter == NULL) {
 		rte_flow_error_set(error, ENOSPC,
