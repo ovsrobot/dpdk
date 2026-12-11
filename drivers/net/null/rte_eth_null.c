@@ -4,6 +4,7 @@
  */
 
 #include <stdlib.h>
+#include <sys/queue.h>
 
 #include <rte_mbuf.h>
 #include <ethdev_driver.h>
@@ -12,6 +13,7 @@
 #include <rte_memcpy.h>
 #include <bus_vdev_driver.h>
 #include <rte_kvargs.h>
+#include <rte_flow_driver.h>
 #include <rte_spinlock.h>
 
 #define ETH_NULL_PACKET_SIZE_ARG	"size"
@@ -30,6 +32,13 @@ static const char *valid_arguments[] = {
 };
 
 struct pmd_internals;
+
+/* This is dummy handle returned on flow create */
+struct null_flow {
+	TAILQ_ENTRY(null_flow) next;
+};
+
+TAILQ_HEAD(null_flow_list, null_flow);
 
 struct null_queue {
 	struct pmd_internals *internals;
@@ -70,6 +79,10 @@ struct pmd_internals {
 			RTE_ETH_RETA_GROUP_SIZE];
 
 	uint8_t rss_key[40];                /**< 40-byte hash key. */
+
+	/* Accepted flow rules, protected by flow_lock. */
+	struct null_flow_list flow_list;
+	rte_spinlock_t flow_lock;
 };
 static struct rte_eth_link pmd_link = {
 	.link_speed = RTE_ETH_SPEED_NUM_10G,
@@ -496,6 +509,130 @@ eth_mac_address_set(__rte_unused struct rte_eth_dev *dev,
 	return 0;
 }
 
+/*
+ * Only accept an empty rules for testing.
+ */
+static int
+eth_flow_parse(const struct rte_flow_attr *attr,
+	       const struct rte_flow_item pattern[],
+	       const struct rte_flow_action actions[],
+	       struct rte_flow_error *error)
+{
+	const struct rte_flow_action *action;
+	const struct rte_flow_item *item;
+
+	if (attr->transfer)
+		return rte_flow_error_set(error, ENOTSUP,
+					  RTE_FLOW_ERROR_TYPE_ATTR_TRANSFER, attr,
+					  "transfer is not supported");
+
+	for (item = pattern; item->type != RTE_FLOW_ITEM_TYPE_END; item++) {
+		if (item->type != RTE_FLOW_ITEM_TYPE_VOID)
+			return rte_flow_error_set(error, ENOTSUP,
+						  RTE_FLOW_ERROR_TYPE_ITEM, item,
+						  "null device cannot match traffic");
+	}
+
+	for (action = actions; action->type != RTE_FLOW_ACTION_TYPE_END; action++) {
+		if (action->type != RTE_FLOW_ACTION_TYPE_VOID)
+			return rte_flow_error_set(error, ENOTSUP,
+						  RTE_FLOW_ERROR_TYPE_ACTION, action,
+						  "null device cannot act on traffic");
+	}
+
+	return 0;
+}
+
+static int
+eth_flow_validate(struct rte_eth_dev *dev __rte_unused,
+		  const struct rte_flow_attr *attr,
+		  const struct rte_flow_item pattern[],
+		  const struct rte_flow_action actions[],
+		  struct rte_flow_error *error)
+{
+	return eth_flow_parse(attr, pattern, actions, error);
+}
+
+static struct rte_flow *
+eth_flow_create(struct rte_eth_dev *dev,
+		const struct rte_flow_attr *attr,
+		const struct rte_flow_item pattern[],
+		const struct rte_flow_action actions[],
+		struct rte_flow_error *error)
+{
+	struct pmd_internals *internals = dev->data->dev_private;
+	struct null_flow *rule;
+
+	if (eth_flow_parse(attr, pattern, actions, error) != 0)
+		return NULL;
+
+	rule = rte_zmalloc_socket(NULL, sizeof(*rule), 0, dev->data->numa_node);
+	if (rule == NULL) {
+		rte_flow_error_set(error, ENOMEM,
+				   RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+				   "cannot allocate flow rule");
+		return NULL;
+	}
+
+	rte_spinlock_lock(&internals->flow_lock);
+	TAILQ_INSERT_TAIL(&internals->flow_list, rule, next);
+	rte_spinlock_unlock(&internals->flow_lock);
+
+	return (struct rte_flow *)rule;
+}
+
+static int
+eth_flow_destroy(struct rte_eth_dev *dev, struct rte_flow *flow,
+		 struct rte_flow_error *error)
+{
+	struct pmd_internals *internals = dev->data->dev_private;
+	struct null_flow *rule;
+
+	rte_spinlock_lock(&internals->flow_lock);
+	TAILQ_FOREACH(rule, &internals->flow_list, next) {
+		if (rule == (struct null_flow *)flow) {
+			TAILQ_REMOVE(&internals->flow_list, rule, next);
+			rte_spinlock_unlock(&internals->flow_lock);
+			rte_free(rule);
+			return 0;
+		}
+	}
+	rte_spinlock_unlock(&internals->flow_lock);
+
+	return rte_flow_error_set(error, EINVAL,
+				  RTE_FLOW_ERROR_TYPE_HANDLE, flow,
+				  "unknown flow rule");
+}
+
+static void
+eth_flow_free_all(struct pmd_internals *internals)
+{
+	struct null_flow *rule;
+
+	rte_spinlock_lock(&internals->flow_lock);
+	while ((rule = TAILQ_FIRST(&internals->flow_list)) != NULL) {
+		TAILQ_REMOVE(&internals->flow_list, rule, next);
+		rte_free(rule);
+	}
+	rte_spinlock_unlock(&internals->flow_lock);
+}
+
+static int
+eth_flow_flush(struct rte_eth_dev *dev,
+	       struct rte_flow_error *error __rte_unused)
+{
+	eth_flow_free_all(dev->data->dev_private);
+
+	return 0;
+}
+
+static const struct rte_flow_ops eth_flow_ops = {
+	.validate = eth_flow_validate,
+	.create = eth_flow_create,
+	.destroy = eth_flow_destroy,
+	.flush = eth_flow_flush,
+};
+
 static int
 eth_dev_close(struct rte_eth_dev *dev)
 {
@@ -505,9 +642,20 @@ eth_dev_close(struct rte_eth_dev *dev)
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
 
+	eth_flow_free_all(dev->data->dev_private);
+
 	/* mac_addrs must not be freed alone because part of dev_private */
 	dev->data->mac_addrs = NULL;
 
+	return 0;
+}
+
+
+static int
+eth_flow_ops_get(struct rte_eth_dev *dev __rte_unused,
+		 const struct rte_flow_ops **ops)
+{
+	*ops = &eth_flow_ops;
 	return 0;
 }
 
@@ -529,7 +677,8 @@ static const struct eth_dev_ops ops = {
 	.reta_update = eth_rss_reta_update,
 	.reta_query = eth_rss_reta_query,
 	.rss_hash_update = eth_rss_hash_update,
-	.rss_hash_conf_get = eth_rss_hash_conf_get
+	.rss_hash_conf_get = eth_rss_hash_conf_get,
+	.flow_ops_get = eth_flow_ops_get,
 };
 
 static int
@@ -578,6 +727,9 @@ eth_dev_null_create(struct rte_vdev_device *dev, struct pmd_options *args)
 	internals->reta_size = RTE_DIM(internals->reta_conf) * RTE_ETH_RETA_GROUP_SIZE;
 
 	rte_memcpy(internals->rss_key, default_rss_key, 40);
+
+	TAILQ_INIT(&internals->flow_list);
+	rte_spinlock_init(&internals->flow_lock);
 
 	data = eth_dev->data;
 	data->nb_rx_queues = (uint16_t)nb_rx_queues;
