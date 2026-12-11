@@ -572,21 +572,21 @@ eth_mbuf_to_sg_fd(struct rte_mbuf *mbuf,
 	return 0;
 }
 
-static inline void
-dpaa2_dev_prefetch_next_psr(const struct qbman_result *dq)
+static __rte_always_inline void
+dpaa2_annotation_prefetch(const struct qbman_fd *fd)
 {
-	const struct qbman_fd *fd;
 	const struct dpaa2_annot_hdr *annotation;
 	uint64_t annot_iova;
 
-	dq++;
-
-	fd = qbman_result_DQ_fd(dq);
 	annot_iova = DPAA2_GET_FD_ADDR(fd) + DPAA2_FD_PTA_SIZE;
 	annotation = DPAA2_IOVA_TO_VADDR(annot_iova);
-
-	/** Prefetch from word3 to parse next header.*/
 	rte_prefetch0(&annotation->word3);
+}
+
+static __rte_always_inline void
+dpaa2_dev_prefetch_next_psr(const struct qbman_result *dq)
+{
+	dpaa2_annotation_prefetch(qbman_result_DQ_fd(dq + 1));
 }
 
 static void
@@ -1007,8 +1007,8 @@ dpaa2_dev_process_parallel_event(struct qbman_swp *swp,
 				 struct dpaa2_queue *rxq,
 				 struct rte_event *ev)
 {
-	rte_prefetch0((void *)(size_t)(DPAA2_GET_FD_ADDR(fd) +
-		DPAA2_FD_PTA_SIZE + 16));
+	if (dpaa2_svr_family != SVR_LX2160A)
+		dpaa2_annotation_prefetch(fd);
 
 	ev->flow_id = rxq->ev.flow_id;
 	ev->sub_event_type = rxq->ev.sub_event_type;
@@ -1032,8 +1032,8 @@ dpaa2_dev_process_atomic_event(struct qbman_swp *swp __rte_unused,
 {
 	uint8_t dqrr_index;
 
-	rte_prefetch0((void *)(size_t)(DPAA2_GET_FD_ADDR(fd) +
-		DPAA2_FD_PTA_SIZE + 16));
+	if (dpaa2_svr_family != SVR_LX2160A)
+		dpaa2_annotation_prefetch(fd);
 
 	ev->flow_id = rxq->ev.flow_id;
 	ev->sub_event_type = rxq->ev.sub_event_type;
@@ -1059,8 +1059,8 @@ dpaa2_dev_process_ordered_event(struct qbman_swp *swp,
 				struct dpaa2_queue *rxq,
 				struct rte_event *ev)
 {
-	rte_prefetch0((void *)(size_t)(DPAA2_GET_FD_ADDR(fd) +
-		DPAA2_FD_PTA_SIZE + 16));
+	if (dpaa2_svr_family != SVR_LX2160A)
+		dpaa2_annotation_prefetch(fd);
 
 	ev->flow_id = rxq->ev.flow_id;
 	ev->sub_event_type = rxq->ev.sub_event_type;
