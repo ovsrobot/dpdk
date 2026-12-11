@@ -1341,13 +1341,18 @@ mlx5_dev_spawn(struct rte_device *dpdk_dev,
 	int own_domain_id = 0;
 	uint16_t port_id;
 	struct mlx5_port_info vport_info = { .query_flags = 0 };
+	enum rte_eth_representor_type hpf_type;
 	int nl_rdma;
 	int i;
 	struct mlx5_indexed_pool_config icfg[RTE_DIM(default_icfg)];
 
 	memcpy(icfg, default_icfg, sizeof(icfg));
-	/* Determine if this port representor is supposed to be spawned. */
+	/*
+	 * Determine if this port representor is supposed to be spawned.
+	 * Port selected by network interface name is chosen by the caller.
+	 */
 	if (switch_info->representor && dpdk_dev->devargs &&
+	    eth_da->kernel_ifname[0] == '\0' &&
 	    !mlx5_representor_match(spawn, eth_da))
 		return NULL;
 	/* Build device name. */
@@ -1566,8 +1571,10 @@ err_secondary:
 		priv->vport_id = switch_info->representor ?
 				 switch_info->port_name + 1 : -1;
 	}
-	priv->representor_id = mlx5_representor_id_encode(switch_info,
-							  eth_da->type);
+	/* Host PF representor is recognized by VF type, see mlx5_is_hpf(). */
+	hpf_type = eth_da->kernel_ifname[0] != '\0' ?
+		   RTE_ETH_REPRESENTOR_VF : eth_da->type;
+	priv->representor_id = mlx5_representor_id_encode(switch_info, hpf_type);
 	/*
 	 * Look for sibling devices in order to reuse their switch domain
 	 * if any, otherwise allocate one.
@@ -2765,8 +2772,12 @@ mlx5_os_pci_probe_pf(struct mlx5_common_device *cdev,
 				case MLX5_PHYS_PORT_NAME_TYPE_PFVF:
 					/* Fallthrough */
 				case MLX5_PHYS_PORT_NAME_TYPE_PFSF:
-					if (list[ns].info.pf_num == bd)
+					if (eth_da.kernel_ifname[0] != '\0') {
+						list[ns].pf_bond = list[ns].info.pf_num;
 						ns++;
+					} else if (list[ns].info.pf_num == bd) {
+						ns++;
+					}
 					break;
 				default:
 					break;
@@ -2944,7 +2955,24 @@ mlx5_os_pci_probe_pf(struct mlx5_common_device *cdev,
 	 * (i.e. master first, then representors from lowest to highest ID).
 	 */
 	qsort(list, ns, sizeof(*list), mlx5_dev_spawn_data_cmp);
-	if (eth_da.type != RTE_ETH_REPRESENTOR_NONE) {
+	if (eth_da.kernel_ifname[0] != '\0') {
+		unsigned int ifindex = if_nametoindex(eth_da.kernel_ifname);
+
+		for (i = 0; i != ns; ++i)
+			if (list[i].ifindex == ifindex)
+				break;
+		if (i == ns) {
+			DRV_LOG(ERR, "network interface %s is not a port of PCI device "
+				PCI_PRI_FMT, eth_da.kernel_ifname,
+				owner_pci.domain, owner_pci.bus,
+				owner_pci.devid, owner_pci.function);
+			rte_errno = ENODEV;
+			ret = -rte_errno;
+			goto exit;
+		}
+		list[0] = list[i];
+		ns = 1;
+	} else if (eth_da.type != RTE_ETH_REPRESENTOR_NONE) {
 		/* Set devargs default values. */
 		if (eth_da.nb_ports == 0 && ns > 0) {
 			if (list[0].pf_bond >= 0 && list[0].info.representor)
@@ -3069,6 +3097,12 @@ mlx5_os_parse_eth_devargs(struct rte_device *dev,
 			return -rte_errno;
 		}
 	}
+	if (rte_eth_devargs_parse_kernel_ifname(dev->devargs, eth_da) < 0) {
+		DRV_LOG(ERR, "failed to parse device arguments: %s",
+			dev->devargs->cls_str);
+		rte_errno = EINVAL;
+		return -rte_errno;
+	}
 	return 0;
 }
 
@@ -3149,6 +3183,13 @@ mlx5_os_auxiliary_probe(struct mlx5_common_device *cdev,
 		return ret;
 	}
 	spawn.ifindex = ret;
+	if (eth_da.kernel_ifname[0] != '\0' &&
+	    if_nametoindex(eth_da.kernel_ifname) != spawn.ifindex) {
+		DRV_LOG(ERR, "network interface %s is not a port of device %s",
+			eth_da.kernel_ifname, dev->name);
+		rte_errno = ENODEV;
+		return -rte_errno;
+	}
 	spawn.cdev = cdev;
 	/* Spawn device. */
 	eth_dev = mlx5_dev_spawn(dev, &spawn, &eth_da, mkvlist);

@@ -790,6 +790,31 @@ for an additional list of options shared with other mlx5 drivers.
 
     <Primary_PCI_BDF>,representor=pf[0,2]vf[0-2]
 
+- ``kernel_ifname`` parameter [string]
+
+  This parameter can be used to probe a single port,
+  selected by the name of its kernel network interface.
+  The port can be an uplink, a PF, VF or SF representor, an SF or a bonding device.
+  It is supported on Linux only.
+
+  It is a standard parameter of the ``class`` layer, described in
+  :ref:`ethernet_device_standard_device_arguments`.
+  It cannot be combined with the ``representor`` parameter.
+  The driver finds the PCI device or the SF of the network interface.
+  For a bonding device, it is the PCI device of the bond owner.
+  Other driver arguments are given in the ``driver`` layer.
+
+  For instance, to probe the representor with network interface ``pf0vf0``::
+
+    class=eth,kernel_ifname=pf0vf0/driver=mlx5_pci,dv_flow_en=2
+
+  Only the port with the given network interface is probed.
+  Unlike with the ``representor`` parameter, the uplink port is not probed implicitly.
+  When using HW steering (``dv_flow_en=2``), the transfer proxy port
+  must be probed and started before representor ports can be started.
+  More ports of an already probed device can be added with hotplug,
+  for example with testpmd command ``port attach class=eth,kernel_ifname=<name>``.
+
 - ``max_dump_files_num`` parameter [int]
 
   The maximum number of files per PMD entity that may be created for debug information.

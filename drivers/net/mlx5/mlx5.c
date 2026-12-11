@@ -3956,6 +3956,10 @@ static struct mlx5_class_driver mlx5_net_driver = {
 	.intr_rmv = 1,
 };
 
+static struct rte_eth_kernel_ifname_resolver mlx5_kernel_ifname_resolver = {
+	.resolve = mlx5_os_kernel_ifname_resolve,
+};
+
 /* Initialize driver log type. */
 RTE_LOG_REGISTER_DEFAULT(mlx5_logtype, NOTICE)
 
@@ -3970,8 +3974,10 @@ RTE_INIT(rte_mlx5_pmd_init)
 	mlx5_set_ptype_table();
 	mlx5_set_cksum_table();
 	mlx5_set_swp_types_table();
-	if (mlx5_glue)
+	if (mlx5_glue) {
 		mlx5_class_driver_register(&mlx5_net_driver);
+		rte_eth_kernel_ifname_resolver_register(&mlx5_kernel_ifname_resolver);
+	}
 }
 
 RTE_PMD_EXPORT_NAME(MLX5_ETH_DRIVER_NAME);
