@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  *   Copyright (c) 2016 Freescale Semiconductor, Inc. All rights reserved.
- *   Copyright 2016-2024 NXP
+ *   Copyright 2016-2024,2026 NXP
  *
  */
 
@@ -305,8 +305,9 @@ dpaa2_dev_rx_parse(struct rte_mbuf *mbuf, void *hw_annot_addr)
 				*dpaa2_timestamp_dynfield(mbuf));
 	}
 
-	/* Check detailed parsing requirement */
-	if (annotation->word3 & 0x7FFFFC3FFFF)
+	/* Only ordinary Ethernet flags are handled by the fast path. */
+	if (unlikely(!(annotation->word3 & L2_ETH_MAC_PRESENT) ||
+		(annotation->word3 & DPAA2_ANNOT_WORD3_SLOW_PARSE_MASK)))
 		return dpaa2_dev_rx_parse_slow(mbuf, annotation);
 
 	/* Return some common types from parse processing */
