@@ -2205,44 +2205,23 @@ enic_fm_flow_parse(struct enic_flowman *fm,
 
 	ENICPMD_FUNC_TRACE();
 	ret = 0;
-	if (!pattern) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-				   NULL, "no pattern specified");
+	if (attrs->group != FM_TCAM_RTE_GROUP && attrs->priority) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_PRIORITY,
+				   NULL,
+				   "priorities are not supported for non-default (0) groups");
 		return -rte_errno;
-	}
-
-	if (!actions) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-				   NULL, "no action specified");
+	} else if (!fm->owner_enic->switchdev_mode && attrs->transfer) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_TRANSFER,
+				   NULL,
+				   "transfer is not supported");
 		return -rte_errno;
-	}
-
-	if (attrs) {
-		if (attrs->group != FM_TCAM_RTE_GROUP && attrs->priority) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_PRIORITY,
-					   NULL,
-					   "priorities are not supported for non-default (0) groups");
-			return -rte_errno;
-		} else if (!fm->owner_enic->switchdev_mode && attrs->transfer) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_TRANSFER,
-					   NULL,
-					   "transfer is not supported");
-			return -rte_errno;
-		} else if (attrs->ingress && attrs->egress) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_INGRESS,
-					   NULL,
-					   "bidirectional rules not supported");
-			return -rte_errno;
-		}
-
-	} else {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ATTR,
-				   NULL, "no attribute specified");
+	} else if (attrs->ingress && attrs->egress) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_INGRESS,
+				   NULL,
+				   "bidirectional rules not supported");
 		return -rte_errno;
 	}
 

@@ -1514,56 +1514,35 @@ enic_flow_parse(struct rte_eth_dev *dev,
 	memset(enic_filter, 0, sizeof(*enic_filter));
 	memset(enic_action, 0, sizeof(*enic_action));
 
-	if (!pattern) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-				   NULL, "No pattern specified");
+	if (attrs->group) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_GROUP,
+				   NULL,
+				   "priority groups are not supported");
 		return -rte_errno;
-	}
-
-	if (!actions) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-				   NULL, "No action specified");
+	} else if (attrs->priority) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_PRIORITY,
+				   NULL,
+				   "priorities are not supported");
 		return -rte_errno;
-	}
-
-	if (attrs) {
-		if (attrs->group) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_GROUP,
-					   NULL,
-					   "priority groups are not supported");
-			return -rte_errno;
-		} else if (attrs->priority) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_PRIORITY,
-					   NULL,
-					   "priorities are not supported");
-			return -rte_errno;
-		} else if (attrs->egress) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_EGRESS,
-					   NULL,
-					   "egress is not supported");
-			return -rte_errno;
-		} else if (attrs->transfer) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_TRANSFER,
-					   NULL,
-					   "transfer is not supported");
-			return -rte_errno;
-		} else if (!attrs->ingress) {
-			rte_flow_error_set(error, ENOTSUP,
-					   RTE_FLOW_ERROR_TYPE_ATTR_INGRESS,
-					   NULL,
-					   "only ingress is supported");
-			return -rte_errno;
-		}
-
-	} else {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ATTR,
-				   NULL, "No attribute specified");
+	} else if (attrs->egress) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_EGRESS,
+				   NULL,
+				   "egress is not supported");
+		return -rte_errno;
+	} else if (attrs->transfer) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_TRANSFER,
+				   NULL,
+				   "transfer is not supported");
+		return -rte_errno;
+	} else if (!attrs->ingress) {
+		rte_flow_error_set(error, ENOTSUP,
+				   RTE_FLOW_ERROR_TYPE_ATTR_INGRESS,
+				   NULL,
+				   "only ingress is supported");
 		return -rte_errno;
 	}
 
