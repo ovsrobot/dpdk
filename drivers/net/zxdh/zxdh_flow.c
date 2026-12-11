@@ -304,25 +304,6 @@ zxdh_flow_validate(struct rte_eth_dev *dev,
 {
 	struct dh_flow_engine *flow_engine = NULL;
 
-	if (!pattern) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-				   NULL, "NULL pattern.");
-		return -rte_errno;
-	}
-
-	if (!actions) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-				   NULL, "NULL action.");
-		return -rte_errno;
-	}
-
-	if (!attr) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ATTR,
-				   NULL, "NULL attribute.");
-		return -rte_errno;
-	}
 	flow_engine = zxdh_get_flow_engine(dev);
 	if (flow_engine == NULL || flow_engine->parse_pattern_action == NULL) {
 		rte_flow_error_set(error, EINVAL,
