@@ -36,6 +36,7 @@ The public API headers are grouped by topics:
   [bitrate](@ref rte_bitrate.h),
   [latency](@ref rte_latencystats.h),
   [devargs](@ref rte_devargs.h),
+  [network interface](@ref rte_if.h),
   [PCI](@ref rte_pci.h),
   [PCI bus](@ref rte_bus_pci.h),
   [vdev](@ref rte_bus_vdev.h)

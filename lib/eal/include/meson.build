@@ -24,6 +24,7 @@ headers += files(
         'rte_fbarray.h',
         'rte_hexdump.h',
         'rte_hypervisor.h',
+        'rte_if.h',
         'rte_interrupts.h',
         'rte_keepalive.h',
         'rte_launch.h',

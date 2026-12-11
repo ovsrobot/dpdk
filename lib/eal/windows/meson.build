@@ -20,6 +20,7 @@ sources += files(
         'getline.c',
         'getopt.c',
         'rte_basename.c',
+        'rte_if.c',
         'rte_thread.c',
 )
 

@@ -10,6 +10,7 @@ sources += files(
         'eal_unix_thread.c',
         'eal_unix_timer.c',
         'rte_basename.c',
+        'rte_if.c',
         'rte_thread.c',
 )
 
