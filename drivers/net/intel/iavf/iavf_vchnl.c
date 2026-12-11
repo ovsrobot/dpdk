@@ -856,6 +856,7 @@ iavf_get_vf_resource(struct iavf_adapter *adapter)
 		VIRTCHNL_VF_LARGE_NUM_QPAIRS |
 		VIRTCHNL_VF_OFFLOAD_QOS |
 		VIRTCHNL_VF_OFFLOAD_INLINE_IPSEC_CRYPTO |
+		VIRTCHNL_VF_CAPS2 |
 		VIRTCHNL_VF_CAP_PTP;
 
 	args.in_args = (uint8_t *)&caps;
@@ -1489,6 +1490,15 @@ iavf_configure_queue_pair(struct iavf_adapter *adapter,
 	if (q_idx < adapter->dev_data->nb_tx_queues) {
 		vc_qp->txq.ring_len = txq[q_idx]->nb_tx_desc;
 		vc_qp->txq.dma_ring_addr = txq[q_idx]->tx_ring_dma;
+
+		/* Tx Time (SO_TXTIME / ETF) offload: pass the timestamp ring
+		 * address and request the PF to enable TXTIME on this queue.
+		 */
+		if (txq[q_idx]->iavf_tsq != NULL) {
+			vc_qp->txq.flags |= VIRTCHNL_TXQ_FLAG_TXTIME_ENABLED;
+			vc_qp->txq.dma_txtime_addr =
+				txq[q_idx]->iavf_tsq->ts_mz->iova;
+		}
 	}
 
 	/* is this rxq active? */
@@ -2569,12 +2579,55 @@ iavf_get_ptp_cap(struct iavf_adapter *adapter)
 }
 
 int
+iavf_get_vf_caps2(struct iavf_adapter *adapter)
+{
+	struct iavf_info *vf = IAVF_DEV_PRIVATE_TO_VF(adapter);
+	uint8_t msg_buf[IAVF_AQ_BUF_SZ] = {0};
+	/* u32 storage keeps the request aligned, it ends in a flexible array */
+	uint32_t req_buf[1 + RTE_DIV_ROUND_UP(VIRTCHNL_VF_CAPS_MAX, 32)] = {0};
+	struct virtchnl_vf_caps2 *req = (struct virtchnl_vf_caps2 *)req_buf;
+	struct virtchnl_vf_caps2 *resp;
+	struct iavf_cmd_info args;
+	uint32_t i;
+	int err;
+
+	/* Request the already-granted base caps plus the extended TXTIME bit. */
+	req->flags_len = RTE_DIM(req_buf) - 1;
+	req->vf_cap_flags[0] = vf->vf_res->vf_cap_flags;
+	req->vf_cap_flags[VIRTCHNL_VF_OFFLOAD_TXTIME / 32] |=
+		RTE_BIT32(VIRTCHNL_VF_OFFLOAD_TXTIME % 32);
+
+	args.ops = VIRTCHNL_OP_GET_VF_CAPS2;
+	args.in_args = (uint8_t *)req_buf;
+	args.in_args_size = sizeof(req_buf);
+	args.out_buffer = msg_buf;
+	args.out_size = IAVF_AQ_BUF_SZ;
+
+	err = iavf_execute_vf_cmd_safe(adapter, &args);
+	if (err) {
+		PMD_DRV_LOG(ERR,
+			    "Failed to execute command of VIRTCHNL_OP_GET_VF_CAPS2");
+		return err;
+	}
+
+	/* The PF replies with the bitmap of enabled extended capabilities. */
+	resp = (struct virtchnl_vf_caps2 *)args.out_buffer;
+	vf->vf_cap_flags2 = 0;
+	for (i = 0; i < resp->flags_len &&
+		    i < sizeof(vf->vf_cap_flags2) / sizeof(resp->vf_cap_flags[0]); i++)
+		vf->vf_cap_flags2 |= (uint64_t)resp->vf_cap_flags[i] << (32 * i);
+
+	return 0;
+}
+
+int
 iavf_phc_get_time(struct iavf_adapter *adapter, uint64_t *time)
 {
 	struct iavf_info *vf = IAVF_DEV_PRIVATE_TO_VF(adapter);
 	uint8_t msg_buf[IAVF_AQ_BUF_SZ] = {0};
 	struct virtchnl_phc_time phc_time;
 	struct iavf_cmd_info args;
+	uint64_t tsc_start, rtt;
 	int err = 0;
 
 	args.ops = VIRTCHNL_OP_1588_PTP_GET_TIME;
@@ -2584,6 +2637,7 @@ iavf_phc_get_time(struct iavf_adapter *adapter, uint64_t *time)
 	args.out_size = IAVF_AQ_BUF_SZ;
 
 	rte_spinlock_lock(&vf->phc_time_aq_lock);
+	tsc_start = rte_rdtsc();
 	err = iavf_execute_vf_cmd_safe(adapter, &args);
 	if (err) {
 		PMD_DRV_LOG(ERR,
@@ -2591,6 +2645,15 @@ iavf_phc_get_time(struct iavf_adapter *adapter, uint64_t *time)
 		goto out;
 	}
 	*time = ((struct virtchnl_phc_time *)args.out_buffer)->time;
+
+	/* anchor the Tx time clock estimate to the middle of a fast request */
+	rtt = rte_rdtsc() - tsc_start;
+	if (rtt <= rte_get_tsc_hz() / US_PER_S * IAVF_TXTIME_CLOCK_MAX_RTT_US) {
+		rte_seqlock_write_lock(&adapter->txtime_clk.lock);
+		adapter->txtime_clk.phc = *time;
+		adapter->txtime_clk.tsc = tsc_start + rtt / 2;
+		rte_seqlock_write_unlock(&adapter->txtime_clk.lock);
+	}
 
 out:
 	rte_spinlock_unlock(&vf->phc_time_aq_lock);

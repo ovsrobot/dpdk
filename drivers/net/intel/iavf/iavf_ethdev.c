@@ -169,6 +169,12 @@ static uint64_t iavf_get_restore_flags(struct rte_eth_dev *dev,
 				       enum rte_eth_dev_operation op);
 static int iavf_post_reset_reconfig(struct rte_eth_dev *dev);
 static int iavf_timesync_read_time(struct rte_eth_dev *dev, struct timespec *timestamp);
+static int iavf_read_clock(struct rte_eth_dev *dev, uint64_t *clock);
+static int iavf_timesync_enable(struct rte_eth_dev *dev);
+static int iavf_timesync_disable(struct rte_eth_dev *dev);
+static int iavf_timesync_read_rx_timestamp(struct rte_eth_dev *dev,
+					   struct timespec *timestamp,
+					   uint32_t flags);
 
 static const struct rte_pci_id pci_id_iavf_map[] = {
 	{ RTE_PCI_DEVICE(IAVF_INTEL_VENDOR_ID, IAVF_DEV_ID_ADAPTIVE_VF) },
@@ -270,6 +276,10 @@ static const struct eth_dev_ops iavf_eth_dev_ops = {
 	.tm_ops_get                 = iavf_tm_ops_get,
 	.get_restore_flags          = iavf_get_restore_flags,
 	.timesync_read_time         = iavf_timesync_read_time,
+	.read_clock                 = iavf_read_clock,
+	.timesync_enable            = iavf_timesync_enable,
+	.timesync_disable           = iavf_timesync_disable,
+	.timesync_read_rx_timestamp = iavf_timesync_read_rx_timestamp,
 };
 
 static int
@@ -1027,6 +1037,47 @@ tx_err:
 	return -1;
 }
 
+static bool
+iavf_txtime_queues_used(struct rte_eth_dev *dev)
+{
+	uint16_t i;
+
+	for (i = 0; i < dev->data->nb_tx_queues; i++) {
+		struct ci_tx_queue *txq = dev->data->tx_queues[i];
+
+		if (txq != NULL && txq->iavf_tsq != NULL)
+			return true;
+	}
+	return false;
+}
+
+static void
+iavf_txtime_clock_start(struct rte_eth_dev *dev)
+{
+	struct iavf_adapter *adapter =
+		IAVF_DEV_PRIVATE_TO_ADAPTER(dev->data->dev_private);
+	struct iavf_info *vf = IAVF_DEV_PRIVATE_TO_VF(adapter);
+	bool active = (vf->vf_res->vf_cap_flags & VIRTCHNL_VF_CAP_PTP) &&
+		(vf->ptp_caps & VIRTCHNL_1588_PTP_CAP_READ_PHC) &&
+		iavf_txtime_queues_used(dev);
+
+	rte_spinlock_lock(&adapter->phc_sync_lock);
+	adapter->txtime_clk_active = active;
+	adapter->txtime_clk_next = 0;
+	rte_spinlock_unlock(&adapter->phc_sync_lock);
+}
+
+static void
+iavf_txtime_clock_stop(struct rte_eth_dev *dev)
+{
+	struct iavf_adapter *adapter =
+		IAVF_DEV_PRIVATE_TO_ADAPTER(dev->data->dev_private);
+
+	rte_spinlock_lock(&adapter->phc_sync_lock);
+	adapter->txtime_clk_active = false;
+	rte_spinlock_unlock(&adapter->phc_sync_lock);
+}
+
 static int
 iavf_dev_start(struct rte_eth_dev *dev)
 {
@@ -1116,6 +1167,7 @@ iavf_dev_start(struct rte_eth_dev *dev)
 	}
 
 	iavf_phc_sync_alarm_start(dev);
+	iavf_txtime_clock_start(dev);
 	adapter->stopped = 0;
 
 	/* An explicit start supersedes any pending deferred start */
@@ -1155,13 +1207,17 @@ iavf_dev_stop(struct rte_eth_dev *dev)
 		rte_intr_disable(intr_handle);
 
 	iavf_phc_sync_alarm_stop(dev);
+	iavf_txtime_clock_stop(dev);
 
 	/* Disable the interrupt for Rx */
 	rte_intr_efd_disable(intr_handle);
 	/* Rx interrupt vector mapping free */
 	rte_intr_vec_list_free(intr_handle);
 
+	iavf_txtime_drain(dev, 0, dev->data->nb_tx_queues);
+
 	iavf_stop_queues(dev);
+
 	rte_free(vf->qv_map);
 	vf->qv_map = NULL;
 
@@ -1225,6 +1281,7 @@ iavf_dev_info_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 		 CI_TX_VEC_OFFLOAD_PATH_OFFLOADS | CI_TX_VEC_CTX_OFFLOAD_PATH_OFFLOADS) &
 		~(RTE_ETH_TX_OFFLOAD_OUTER_UDP_CKSUM |
 		  RTE_ETH_TX_OFFLOAD_QINQ_INSERT |
+		  RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP |
 		  RTE_ETH_TX_OFFLOAD_SECURITY);
 
 	/* X710 does not support outer udp checksum */
@@ -1237,6 +1294,9 @@ iavf_dev_info_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 	if (vf->vf_res->vf_cap_flags & VIRTCHNL_VF_CAP_PTP &&
 	    vf->ptp_caps & VIRTCHNL_1588_PTP_CAP_RX_TSTAMP)
 		dev_info->rx_offload_capa |= RTE_ETH_RX_OFFLOAD_TIMESTAMP;
+
+	if (IAVF_VF_CAP2(vf, VIRTCHNL_VF_OFFLOAD_TXTIME))
+		dev_info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP;
 
 	if (vf->vf_res->vf_cap_flags & VIRTCHNL_VF_OFFLOAD_VLAN_V2 &&
 			vf->vlan_v2_caps.offloads.insertion_support.inner &&
@@ -2726,6 +2786,13 @@ iavf_init_vf(struct rte_eth_dev *dev)
 		PMD_INIT_LOG(ERR, "iavf_get_vf_config failed");
 		goto err_alloc;
 	}
+
+	/* Negotiate extended capabilities (e.g. TXTIME) if the PF supports it. */
+	vf->vf_cap_flags2 = 0;
+	if (vf->vf_res->vf_cap_flags & VIRTCHNL_VF_CAPS2) {
+		if (iavf_get_vf_caps2(adapter) != 0)
+			PMD_INIT_LOG(WARNING, "failed to get VF extended capabilities");
+	}
 	/* Allocate memort for RSS info */
 	if (vf->vf_res->vf_cap_flags & VIRTCHNL_VF_OFFLOAD_RSS_PF) {
 		vf->rss_key = rte_zmalloc("rss_key",
@@ -2921,6 +2988,25 @@ unlock:
 	rte_spinlock_unlock(&adapter->phc_sync_lock);
 }
 
+/* Keep the Tx time clock estimate fresh while Tx time queues are started */
+static void
+iavf_txtime_clock_tick(struct rte_eth_dev *dev)
+{
+	struct iavf_adapter *adapter =
+		IAVF_DEV_PRIVATE_TO_ADAPTER(dev->data->dev_private);
+	uint64_t now = rte_rdtsc();
+	uint64_t phc;
+
+	rte_spinlock_lock(&adapter->phc_sync_lock);
+	if (adapter->txtime_clk_active && now >= adapter->txtime_clk_next) {
+		/* a failed read is retried a full period later, not every tick */
+		adapter->txtime_clk_next = now +
+			rte_get_tsc_hz() / US_PER_S * IAVF_TXTIME_CLOCK_REFRESH_US;
+		iavf_phc_get_time(adapter, &phc);
+	}
+	rte_spinlock_unlock(&adapter->phc_sync_lock);
+}
+
 void
 iavf_dev_alarm_handler(void *param)
 {
@@ -2948,6 +3034,7 @@ iavf_dev_alarm_handler(void *param)
 	}
 
 	iavf_phc_sync_tick(dev);
+	iavf_txtime_clock_tick(dev);
 
 	rte_eal_alarm_set(IAVF_ALARM_INTERVAL,
 			  iavf_dev_alarm_handler, dev);
@@ -3084,6 +3171,7 @@ iavf_dev_init(struct rte_eth_dev *eth_dev)
 	adapter->tpid = RTE_ETHER_TYPE_VLAN; /* VLAN TPID set to 0x8100 by default */
 	rte_spinlock_init(&adapter->phc_sync_lock);
 	rte_spinlock_init(&vf->watchdog_lock);
+	rte_seqlock_init(&adapter->txtime_clk.lock);
 
 	if (!rte_atomic_load_explicit(&vf->in_reset_recovery, rte_memory_order_relaxed) &&
 	    iavf_dev_event_handler_init())
@@ -3795,6 +3883,92 @@ iavf_timesync_read_time(struct rte_eth_dev *dev, struct timespec *timestamp)
 		return ret;
 
 	*timestamp = rte_ns_to_timespec(time);
+
+	return 0;
+}
+
+static int
+iavf_read_clock(struct rte_eth_dev *dev, uint64_t *clock)
+{
+	struct timespec ts;
+	int ret;
+
+	ret = iavf_timesync_read_time(dev, &ts);
+	if (ret)
+		return ret;
+
+	*clock = (uint64_t)ts.tv_sec * NSEC_PER_SEC + ts.tv_nsec;
+
+	return 0;
+}
+
+static int
+iavf_timesync_enable(struct rte_eth_dev *dev)
+{
+	struct iavf_adapter *adapter =
+		IAVF_DEV_PRIVATE_TO_ADAPTER(dev->data->dev_private);
+	struct iavf_info *vf = IAVF_DEV_PRIVATE_TO_VF(adapter);
+
+	if (adapter->closed)
+		return -EIO;
+
+	if (!(vf->vf_res->vf_cap_flags & VIRTCHNL_VF_CAP_PTP) ||
+	    !(vf->ptp_caps & VIRTCHNL_1588_PTP_CAP_RX_TSTAMP))
+		return -ENOTSUP;
+
+	/* Rx timestamping is driven by the RTE_ETH_RX_OFFLOAD_TIMESTAMP offload
+	 * programmed at queue setup; there is nothing else to enable on the VF.
+	 */
+	if (dev->data->dev_started &&
+	    !(dev->data->dev_conf.rxmode.offloads & RTE_ETH_RX_OFFLOAD_TIMESTAMP)) {
+		PMD_DRV_LOG(ERR, "Rx timestamp offload not configured");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static int
+iavf_timesync_disable(struct rte_eth_dev *dev)
+{
+	struct iavf_adapter *adapter =
+		IAVF_DEV_PRIVATE_TO_ADAPTER(dev->data->dev_private);
+
+	if (adapter->closed)
+		return -EIO;
+
+	/* Nothing VF-specific to tear down; disabling the Rx timestamp offload
+	 * is handled through the normal queue reconfiguration path.
+	 */
+	return 0;
+}
+
+static int
+iavf_timesync_read_rx_timestamp(struct rte_eth_dev *dev,
+				struct timespec *timestamp, uint32_t flags)
+{
+	struct iavf_adapter *adapter =
+		IAVF_DEV_PRIVATE_TO_ADAPTER(dev->data->dev_private);
+	struct iavf_info *vf = IAVF_DEV_PRIVATE_TO_VF(adapter);
+	struct ci_rx_queue *rxq;
+
+	if (adapter->closed)
+		return -EIO;
+
+	if (!(vf->vf_res->vf_cap_flags & VIRTCHNL_VF_CAP_PTP) ||
+	    !(vf->ptp_caps & VIRTCHNL_1588_PTP_CAP_RX_TSTAMP))
+		return -ENOTSUP;
+
+	/* The 'flags' argument carries the Rx queue index to read from. */
+	if (flags >= dev->data->nb_rx_queues)
+		return -EINVAL;
+
+	rxq = dev->data->rx_queues[flags];
+	if (rxq == NULL)
+		return -EINVAL;
+
+	/* Last Rx timestamp of the queue, or the PHC time of the last resync */
+	*timestamp = rte_ns_to_timespec(rxq->phc_time);
 
 	return 0;
 }
