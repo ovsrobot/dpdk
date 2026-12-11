@@ -633,6 +633,10 @@ __rte_internal
 void *
 mlx5_os_get_physical_device_ctx(struct mlx5_common_device *cdev);
 
+__rte_internal
+int
+mlx5_os_kernel_ifname_resolve(const char *kernel_ifname, struct rte_devargs *da);
+
 int mlx5_os_open_device(struct mlx5_common_device *cdev, uint32_t classes);
 int mlx5_os_pd_prepare(struct mlx5_common_device *cdev);
 int mlx5_os_pd_release(struct mlx5_common_device *cdev);

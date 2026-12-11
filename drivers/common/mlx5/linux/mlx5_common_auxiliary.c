@@ -137,7 +137,7 @@ out:
 	return ibv_match;
 }
 
-static bool
+bool
 mlx5_common_auxiliary_match(const char *name)
 {
 	return strncmp(name, MLX5_AUXILIARY_PREFIX,

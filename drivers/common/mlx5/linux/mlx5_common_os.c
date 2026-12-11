@@ -10,6 +10,8 @@
 #include <dlfcn.h>
 #endif
 #include <dirent.h>
+#include <libgen.h>
+#include <limits.h>
 #include <net/if.h>
 #include <fcntl.h>
 
@@ -728,6 +730,107 @@ mlx5_os_get_ibv_dev(const struct rte_device *dev)
 		DRV_LOG(ERR, "Verbs device not found: %s", dev->name);
 	}
 	return ibv;
+}
+
+/* Get the name of the mlx5 device a Verbs device belongs to. */
+static int
+mlx5_ibv_parent_name(const struct ibv_device *ibv, char *name, size_t size)
+{
+	char path[PATH_MAX];
+	MKSTR(drv_link, "%s/device/driver", ibv->ibdev_path);
+	MKSTR(dev_link, "%s/device", ibv->ibdev_path);
+
+	if (realpath(drv_link, path) == NULL ||
+	    strncmp(basename(path), "mlx5_core", strlen("mlx5_core")) != 0)
+		return -ENODEV;
+	if (realpath(dev_link, path) == NULL ||
+	    rte_strscpy(name, basename(path), size) < 0)
+		return -ENODEV;
+	return 0;
+}
+
+static bool
+mlx5_ibv_has_ifindex(int nl_rdma, const struct ibv_device *ibv, unsigned int ifindex)
+{
+	struct mlx5_dev_info info = { .probe_opt = 0 };
+	unsigned int np = mlx5_nl_portnum(nl_rdma, ibv->name, &info);
+	unsigned int i;
+
+	for (i = 1; i <= np; i++)
+		if (mlx5_nl_ifindex(nl_rdma, ibv->name, i, &info) == ifindex)
+			return true;
+	return false;
+}
+
+/* Get the name of the parent of the Verbs device with a port of the network interface. */
+static int
+mlx5_kernel_ifname_dev_name(const char *kernel_ifname, char *devname, size_t size)
+{
+	struct ibv_device **ibv_list;
+	unsigned int ifindex;
+	int ret = -ENODEV;
+	int nl_rdma;
+	int n;
+	int i;
+
+	ifindex = if_nametoindex(kernel_ifname);
+	if (ifindex == 0 || mlx5_glue == NULL)
+		return -ENODEV;
+	nl_rdma = mlx5_nl_init(NETLINK_RDMA, 0);
+	if (nl_rdma < 0)
+		return -ENODEV;
+	ibv_list = mlx5_glue->get_device_list(&n);
+	if (ibv_list != NULL) {
+		for (i = 0; i < n; i++) {
+			if (mlx5_ibv_parent_name(ibv_list[i], devname, size) == 0 &&
+			    mlx5_ibv_has_ifindex(nl_rdma, ibv_list[i], ifindex)) {
+				ret = 0;
+				break;
+			}
+		}
+		mlx5_glue->free_device_list(ibv_list);
+	}
+	close(nl_rdma);
+	return ret;
+}
+
+/**
+ * Find the mlx5 device related to a network interface.
+ *
+ * The device is the parent of the Verbs device with a port
+ * related to the network interface: a PCI function or an SF.
+ * For a bonding device, it is the PCI function of the bond owner.
+ *
+ * @param[in] kernel_ifname
+ *   Network interface name.
+ * @param[out] da
+ *   Device arguments, in which the bus and the device name are set on success.
+ *
+ * @return
+ *   0 on success, -ENODEV otherwise.
+ */
+RTE_EXPORT_INTERNAL_SYMBOL(mlx5_os_kernel_ifname_resolve)
+int
+mlx5_os_kernel_ifname_resolve(const char *kernel_ifname, struct rte_devargs *da)
+{
+	char name[RTE_DEV_NAME_MAX_LEN];
+	struct rte_pci_addr addr;
+	struct rte_bus *bus;
+
+	if (mlx5_kernel_ifname_dev_name(kernel_ifname, name, sizeof(name)) != 0)
+		return -ENODEV;
+	if (rte_pci_addr_parse(name, &addr) == 0) {
+		bus = rte_bus_find_by_name("pci");
+		rte_pci_device_name(&addr, name, sizeof(name));
+	} else if (mlx5_common_auxiliary_match(name)) {
+		bus = rte_bus_find_by_name("auxiliary");
+	} else {
+		return -ENODEV;
+	}
+	if (bus == NULL || rte_strscpy(da->name, name, sizeof(da->name)) < 0)
+		return -ENODEV;
+	da->bus = bus;
+	return 0;
 }
 
 static struct ibv_device *

@@ -36,6 +36,7 @@ struct ibv_device *mlx5_get_aux_ibv_device(
 		const struct rte_auxiliary_device *dev);
 int mlx5_auxiliary_get_pci_str(const struct rte_auxiliary_device *dev,
 			       char *addr, size_t size);
+bool mlx5_common_auxiliary_match(const char *name);
 
 #ifdef __cplusplus
 }

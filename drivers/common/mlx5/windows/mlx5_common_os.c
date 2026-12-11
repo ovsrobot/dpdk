@@ -268,6 +268,22 @@ error:
 }
 
 /**
+ * Find the mlx5 device related to a network interface.
+ *
+ * Not supported on Windows.
+ *
+ * @return
+ *   -ENODEV.
+ */
+RTE_EXPORT_INTERNAL_SYMBOL(mlx5_os_kernel_ifname_resolve)
+int
+mlx5_os_kernel_ifname_resolve(const char *kernel_ifname __rte_unused,
+			      struct rte_devargs *da __rte_unused)
+{
+	return -ENODEV;
+}
+
+/**
  * API function to obtain a new MLX5 context for a given common device.
  *
  * This function provides a port-agnostic context for a physical device, enabling the
