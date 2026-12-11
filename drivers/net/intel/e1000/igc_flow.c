@@ -68,9 +68,6 @@ static int
 igc_parse_attribute(const struct rte_flow_attr *attr,
 	struct igc_all_filter *filter, struct rte_flow_error *error)
 {
-	if (!attr)
-		return 0;
-
 	if (attr->group)
 		return rte_flow_error_set(error, EINVAL,
 				RTE_FLOW_ERROR_TYPE_ATTR_GROUP, attr,
