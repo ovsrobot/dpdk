@@ -255,9 +255,11 @@ conversion handlers provided by kvargs, which do the range checking:
 
    uint16_t queues = 1;
    bool scalar = false;
+   int socket_id = SOCKET_ID_ANY;
 
    rte_kvargs_process(kvlist, "queues", rte_kvargs_handle_u16, &queues);
    rte_kvargs_process_opt(kvlist, "scalar", rte_kvargs_handle_bool, &scalar);
+   rte_kvargs_process(kvlist, "socket_id", rte_kvargs_handle_socket_id, &socket_id);
 
 A numeric value is decimal, or hexadecimal with a ``0x`` or ``0X``
 prefix. A leading zero does not select octal, so ``010`` is ten rather
@@ -272,6 +274,9 @@ with no value means true, but reaches the handler only through
 rte_kvargs_process_opt(); rte_kvargs_process() rejects a missing value
 first. An empty ``scalar=`` is rejected, since that is what an unset
 shell variable expands to.
+
+An argument naming a NUMA socket uses ``rte_kvargs_handle_socket_id()``,
+which accepts ``SOCKET_ID_ANY`` through ``RTE_MAX_NUMA_NODES - 1``.
 
 For Ethernet devices, use ``rte_eth_devargs_parse()``
 to parse standard Ethernet arguments like representors:
