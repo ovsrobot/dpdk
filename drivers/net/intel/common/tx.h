@@ -244,6 +244,7 @@ struct ci_tx_queue {
 			uint8_t vlan_flag;
 			uint8_t tc;
 			bool lldp_enabled;
+			struct iavf_txtime *iavf_tsq; /* Tx Time based queue */
 		};
 		struct { /* ixgbe specific values */
 			const struct ixgbe_txq_ops *ops;
