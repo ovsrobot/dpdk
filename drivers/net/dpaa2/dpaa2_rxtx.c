@@ -9,6 +9,7 @@
 #include <net/if.h>
 
 #include <eal_export.h>
+#include <rte_ether.h>
 #include <rte_mbuf.h>
 #include <ethdev_driver.h>
 #include <rte_malloc.h>
@@ -175,12 +176,73 @@ dpaa2_dev_rx_parse_new(struct rte_mbuf *m, const struct qbman_fd *fd,
 		frc, m->packet_type, m->ol_flags);
 }
 
+static __rte_noinline uint32_t
+dpaa2_dev_rx_parse_vlan(struct rte_mbuf *mbuf, const struct dpaa2_annot_hdr *annotation)
+{
+	uint32_t outer_offset = VLAN_TCI_OFFSET_1(annotation->word5) >> 16;
+	bool qinq = annotation->word3 & L2_VLAN_N_PRESENT;
+	const struct rte_mbuf *seg = mbuf;
+	rte_be16_t outer_tci, inner_tci;
+	uint32_t tci_end, remaining;
+	const void *tci;
+
+	if (qinq) {
+		/* The VXLAN soft parser stores inner MAC data in the last TCI offset. */
+		if (annotation->word3 & FAF_SP_VXLAN_PRESENT)
+			tci_end = LAST_ETYPE_OFFSET(annotation->word5);
+		else
+			tci_end = (VLAN_TCI_OFFSET_N(annotation->word5) >> 8) + sizeof(inner_tci);
+
+		if (tci_end < outer_offset + RTE_VLAN_HLEN + sizeof(inner_tci))
+			goto invalid_vlan;
+	} else {
+		tci_end = outer_offset + sizeof(outer_tci);
+	}
+	if (tci_end > mbuf->pkt_len)
+		goto invalid_vlan;
+
+	/* The descriptor length can exceed the assembled scatter/gather chain. */
+	remaining = tci_end;
+	while (seg && remaining > seg->data_len) {
+		remaining -= seg->data_len;
+		seg = seg->next;
+	}
+	if (!seg)
+		goto invalid_vlan;
+
+	tci = rte_pktmbuf_read(mbuf, outer_offset, sizeof(outer_tci), &outer_tci);
+	if (!tci)
+		goto invalid_vlan;
+	if (tci != &outer_tci)
+		memcpy(&outer_tci, tci, sizeof(outer_tci));
+
+	if (qinq) {
+		tci = rte_pktmbuf_read(mbuf, tci_end - sizeof(inner_tci), sizeof(inner_tci),
+			&inner_tci);
+		if (!tci)
+			goto invalid_vlan;
+		if (tci != &inner_tci)
+			memcpy(&inner_tci, tci, sizeof(inner_tci));
+		mbuf->vlan_tci_outer = rte_be_to_cpu_16(outer_tci);
+		mbuf->vlan_tci = rte_be_to_cpu_16(inner_tci);
+		mbuf->ol_flags |= RTE_MBUF_F_RX_VLAN | RTE_MBUF_F_RX_QINQ;
+		return RTE_PTYPE_L2_ETHER_QINQ;
+	}
+
+	mbuf->vlan_tci = rte_be_to_cpu_16(outer_tci);
+	mbuf->ol_flags |= RTE_MBUF_F_RX_VLAN;
+	return RTE_PTYPE_L2_ETHER_VLAN;
+
+invalid_vlan:
+	DPAA2_PMD_DP_DEBUG("Invalid Rx VLAN header or parser offset");
+	return RTE_PTYPE_UNKNOWN;
+}
+
 static inline uint32_t __rte_hot
 dpaa2_dev_rx_parse_slow(struct rte_mbuf *mbuf,
 			struct dpaa2_annot_hdr *annotation)
 {
 	uint32_t pkt_type = RTE_PTYPE_UNKNOWN;
-	uint16_t *vlan_tci;
 
 	DPAA2_PMD_DP_DEBUG("(slow parse)annotation(3)=0x%" PRIx64 "\t"
 			"(4)=0x%" PRIx64 "\t",
@@ -193,32 +255,22 @@ dpaa2_dev_rx_parse_slow(struct rte_mbuf *mbuf,
 	}
 #endif
 
-	if (BIT_ISSET_AT_POS(annotation->word3, L2_VLAN_1_PRESENT)) {
-		vlan_tci = rte_pktmbuf_mtod_offset(mbuf, uint16_t *,
-			(VLAN_TCI_OFFSET_1(annotation->word5) >> 16));
-		mbuf->vlan_tci = rte_be_to_cpu_16(*vlan_tci);
-		mbuf->ol_flags |= RTE_MBUF_F_RX_VLAN;
-		pkt_type |= RTE_PTYPE_L2_ETHER_VLAN;
-	} else if (BIT_ISSET_AT_POS(annotation->word3, L2_VLAN_N_PRESENT)) {
-		vlan_tci = rte_pktmbuf_mtod_offset(mbuf, uint16_t *,
-			(VLAN_TCI_OFFSET_1(annotation->word5) >> 16));
-		mbuf->vlan_tci = rte_be_to_cpu_16(*vlan_tci);
-		mbuf->ol_flags |= RTE_MBUF_F_RX_VLAN | RTE_MBUF_F_RX_QINQ;
-		pkt_type |= RTE_PTYPE_L2_ETHER_QINQ;
-	}
+	if (annotation->word3 & (L2_VLAN_1_PRESENT | L2_VLAN_N_PRESENT))
+		pkt_type = dpaa2_dev_rx_parse_vlan(mbuf, annotation);
 
 	if (BIT_ISSET_AT_POS(annotation->word3, L2_ARP_PRESENT)) {
-		pkt_type |= RTE_PTYPE_L2_ETHER_ARP;
+		pkt_type = RTE_PTYPE_L2_ETHER_ARP;
 		goto parse_done;
 	} else if (BIT_ISSET_AT_POS(annotation->word3, L2_ETH_MAC_PRESENT)) {
-		pkt_type |= RTE_PTYPE_L2_ETHER;
+		if (!pkt_type)
+			pkt_type = RTE_PTYPE_L2_ETHER;
 	} else {
 		goto parse_done;
 	}
 
 	if (BIT_ISSET_AT_POS(annotation->word3, L2_MPLS_1_PRESENT |
 				L2_MPLS_N_PRESENT))
-		pkt_type |= RTE_PTYPE_L2_ETHER_MPLS;
+		pkt_type = RTE_PTYPE_L2_ETHER_MPLS;
 
 	if (BIT_ISSET_AT_POS(annotation->word4, L3_IPV4_1_PRESENT |
 			     L3_IPV4_N_PRESENT)) {
@@ -366,12 +418,6 @@ eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
 	first_seg->nb_segs = 1;
 	first_seg->next = NULL;
 	first_seg->port = port_id;
-	if (dpaa2_svr_family == SVR_LX2160A)
-		dpaa2_dev_rx_parse_new(first_seg, fd, hw_annot_addr);
-	else
-		first_seg->packet_type =
-			dpaa2_dev_rx_parse(first_seg, hw_annot_addr);
-
 	rte_mbuf_refcnt_set(first_seg, 1);
 #ifdef RTE_LIBRTE_MEMPOOL_DEBUG
 	rte_mempool_check_cookies(rte_mempool_from_obj((void *)first_seg),
@@ -397,6 +443,13 @@ eth_sg_fd_to_mbuf(const struct qbman_fd *fd,
 		next_seg->next = NULL;
 		cur_seg = next_seg;
 	}
+
+	/* VLAN TCI reads may span two mbuf segments. */
+	if (dpaa2_svr_family == SVR_LX2160A)
+		dpaa2_dev_rx_parse_new(first_seg, fd, hw_annot_addr);
+	else
+		first_seg->packet_type = dpaa2_dev_rx_parse(first_seg, hw_annot_addr);
+
 	temp = DPAA2_INLINE_MBUF_FROM_BUF(fd_addr,
 		rte_dpaa2_bpid_info[DPAA2_GET_FD_BPID(fd)].meta_data_size);
 	rte_mbuf_refcnt_set(temp, 1);
