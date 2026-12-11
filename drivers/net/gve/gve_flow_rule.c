@@ -11,12 +11,6 @@ static int
 gve_validate_flow_attr(const struct rte_flow_attr *attr,
 		       struct rte_flow_error *error)
 {
-	if (attr == NULL) {
-		rte_flow_error_set(error, EINVAL,
-				RTE_FLOW_ERROR_TYPE_ATTR, NULL,
-				"Invalid flow attribute");
-		return -EINVAL;
-	}
 	if (attr->egress || attr->transfer) {
 		rte_flow_error_set(error, EINVAL,
 				RTE_FLOW_ERROR_TYPE_ATTR, attr,
@@ -166,13 +160,6 @@ gve_validate_and_parse_flow_pattern(const struct rte_flow_item pattern[],
 	const struct rte_flow_item *item = pattern;
 	enum rte_flow_item_type l3_type = RTE_FLOW_ITEM_TYPE_VOID;
 	enum rte_flow_item_type l4_type = RTE_FLOW_ITEM_TYPE_VOID;
-
-	if (pattern == NULL) {
-		rte_flow_error_set(error, EINVAL,
-				RTE_FLOW_ERROR_TYPE_ITEM_NUM, NULL,
-				"Invalid flow pattern");
-		return -EINVAL;
-	}
 
 	for (; item->type != RTE_FLOW_ITEM_TYPE_END; item++) {
 		if (item->last) {
@@ -335,13 +322,6 @@ gve_validate_and_parse_flow_actions(struct rte_eth_dev *dev,
 	const struct rte_flow_action_queue *action_queue;
 	const struct rte_flow_action *action = actions;
 	int num_queue_actions = 0;
-
-	if (actions == NULL) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ACTION_NUM, NULL,
-				   "Invalid flow actions");
-		return -EINVAL;
-	}
 
 	while (action->type != RTE_FLOW_ACTION_TYPE_END) {
 		switch (action->type) {
