@@ -684,13 +684,6 @@ qede_flow_validate_attr(__rte_unused struct rte_eth_dev *dev,
 			const struct rte_flow_attr *attr,
 			struct rte_flow_error *error)
 {
-	if (attr == NULL) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ATTR, NULL,
-				   "NULL attribute");
-		return -rte_errno;
-	}
-
 	if (attr->group != 0) {
 		rte_flow_error_set(error, ENOTSUP,
 				   RTE_FLOW_ERROR_TYPE_ATTR_GROUP, attr,
@@ -736,13 +729,6 @@ qede_flow_parse_pattern(__rte_unused struct rte_eth_dev *dev,
 			struct rte_flow *flow)
 {
 	bool l3 = false, l4 = false;
-
-	if (pattern == NULL) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ITEM_NUM, NULL,
-				   "NULL pattern");
-		return -rte_errno;
-	}
 
 	for (; pattern->type != RTE_FLOW_ITEM_TYPE_END; pattern++) {
 		if (!pattern->spec) {
@@ -863,13 +849,6 @@ qede_flow_parse_actions(struct rte_eth_dev *dev,
 			struct rte_flow *flow)
 {
 	const struct rte_flow_action_queue *queue;
-
-	if (actions == NULL) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ACTION_NUM, NULL,
-				   "NULL actions");
-		return -rte_errno;
-	}
 
 	for (; actions->type != RTE_FLOW_ACTION_TYPE_END; actions++) {
 		switch (actions->type) {
