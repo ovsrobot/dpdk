@@ -1149,13 +1149,6 @@ hinic3_flow_parse(struct rte_eth_dev *dev, const struct rte_flow_attr *attr,
 	hinic3_parse_filter_t parse_filter;
 	uint32_t pattern_num = 0;
 	int ret = 0;
-	/* Check whether the parameter is valid. */
-	if (!pattern || !actions || !attr) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
-				   "NULL param.");
-		return -rte_errno;
-	}
 
 	while ((pattern + pattern_num)->type != RTE_FLOW_ITEM_TYPE_END) {
 		pattern_num++;
