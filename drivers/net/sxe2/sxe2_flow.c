@@ -13,37 +13,6 @@
 #include "sxe2_flow_public.h"
 #include "sxe2_common_log.h"
 
-static int32_t sxe2_check_para(const struct rte_flow_attr *attr,
-			   const struct rte_flow_item pattern[],
-			   const struct rte_flow_action actions[],
-			   struct rte_flow_error *error)
-{
-	int32_t ret = 0;
-	if (!pattern) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-				NULL, "NULL pattern.");
-		ret = -rte_errno;
-		goto l_end;
-	}
-
-	if (!actions) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-				NULL, "NULL action.");
-		ret = -rte_errno;
-		goto l_end;
-	}
-
-	if (!attr) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ATTR,
-				NULL, "NULL attribute.");
-		ret = -rte_errno;
-		goto l_end;
-	}
-
-l_end:
-	return ret;
-}
-
 static int32_t sxe2_flow_valid_attr(const struct rte_flow_attr *attr, struct rte_flow_error *error)
 {
 	int32_t ret = 0;
@@ -876,10 +845,6 @@ static int32_t sxe2_flow_validate_with_flow(struct rte_eth_dev *dev,
 {
 	int32_t ret = 0;
 	struct sxe2_flow *flow = NULL;
-
-	ret = sxe2_check_para(attr, pattern, actions, error);
-	if (ret != 0)
-		goto l_end;
 
 	ret = sxe2_flow_valid_attr(attr, error);
 	if (ret != 0)
