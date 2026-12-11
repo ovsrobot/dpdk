@@ -111,6 +111,10 @@ struct rte_devargs {
  *     05.00.0,arg=val
  *     vdev:net_ring0
  *
+ * With the multi-layer syntax, the class layer is given to the class
+ * (see rte_class_devargs_parse_t). Without bus layer,
+ * the class may designate the device from the class arguments.
+ *
  * @param da
  *   The devargs structure holding the device information.
  *

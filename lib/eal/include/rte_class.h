@@ -28,12 +28,28 @@ extern "C" {
 RTE_TAILQ_HEAD(rte_class_list, rte_class);
 
 /**
+ * Parse the class layer of device arguments.
+ *
+ * Called by rte_devargs_parse() for a device string with a class layer.
+ * If the device string has no bus layer, the class may designate
+ * the device by setting the bus and the device name.
+ *
+ * @param da
+ *   Device arguments, with the class layer in cls_str.
+ *
+ * @return
+ *   0 on success, negative errno value otherwise.
+ */
+typedef int (*rte_class_devargs_parse_t)(struct rte_devargs *da);
+
+/**
  * A structure describing a generic device class.
  */
 struct rte_class {
 	RTE_TAILQ_ENTRY(rte_class) next; /**< Next device class in linked list */
 	const char *name; /**< Name of the class */
 	rte_dev_iterate_t dev_iterate; /**< Device iterator. */
+	rte_class_devargs_parse_t devargs_parse; /**< Parse class devargs, optional. */
 };
 
 /**

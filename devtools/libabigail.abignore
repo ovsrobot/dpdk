@@ -33,3 +33,10 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ; Temporary exceptions till next major ABI version ;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+; Ignore new member at the end of rte_class,
+; because device classes are defined only by DPDK libraries
+[suppress_type]
+        name = rte_class
+        type_kind = struct
+        has_data_member_inserted_at = end

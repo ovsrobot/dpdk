@@ -189,6 +189,7 @@ rte_devargs_parse(struct rte_devargs *da, const char *dev)
 	const char *devname;
 	const size_t maxlen = sizeof(da->name);
 	size_t i;
+	int ret;
 
 	if (da == NULL)
 		return -EINVAL;
@@ -196,6 +197,13 @@ rte_devargs_parse(struct rte_devargs *da, const char *dev)
 
 	/* First parse according global device syntax. */
 	if (rte_devargs_layers_parse(da, dev) == 0) {
+		if (da->cls != NULL && da->cls->devargs_parse != NULL) {
+			ret = da->cls->devargs_parse(da);
+			if (ret != 0) {
+				rte_devargs_reset(da);
+				return ret;
+			}
+		}
 		if (da->bus != NULL || da->cls != NULL)
 			return 0;
 		rte_devargs_reset(da);

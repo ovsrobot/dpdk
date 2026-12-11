@@ -82,6 +82,10 @@ The above example will pass ``representor=[0-3]`` devarg
 only to device corresponding to PCI address ``0000:02:00.0``,
 and only if it is managed by ``ice`` driver.
 
+Without ``bus`` layer, a device class may designate the device
+from the arguments of the ``class`` layer.
+The supported arguments are documented by each device class.
+
 
 Simplified syntax
 ~~~~~~~~~~~~~~~~~
