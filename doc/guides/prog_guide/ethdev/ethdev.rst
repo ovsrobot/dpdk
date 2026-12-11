@@ -511,6 +511,18 @@ and pass common configuration parameters to those ports.
   Note: PMDs may have additional extensions for the representor parameter.
   Consult the relevant PMD documentation for supported devargs.
 
+* Use ``kernel_ifname`` in the ``class`` layer to select a single port
+  by the name of its kernel network interface::
+
+   -a class=eth,kernel_ifname=eth1
+   -a class=eth,kernel_ifname=eth1/driver=<drvname>,<driver_args>
+
+  The PMD finds the device of the network interface,
+  so the ``bus`` layer cannot be given.
+  ``kernel_ifname`` cannot be combined with ``representor``.
+  Interface names containing ``,``, ``[``, ``]`` or ``=`` are not supported.
+  Consult the relevant PMD documentation for support of this argument.
+
 
 Extended Statistics API
 ~~~~~~~~~~~~~~~~~~~~~~~

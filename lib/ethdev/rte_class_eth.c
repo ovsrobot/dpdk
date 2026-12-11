@@ -5,10 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <eal_export.h>
 #include <rte_class.h>
+#include <rte_devargs.h>
 #include <rte_errno.h>
+#include <rte_if.h>
 #include <rte_kvargs.h>
 #include <rte_log.h>
+#include <rte_string_fns.h>
 
 #include "rte_ethdev.h"
 #include "ethdev_driver.h"
@@ -17,12 +21,14 @@
 enum eth_params {
 	RTE_ETH_PARAM_MAC,
 	RTE_ETH_PARAM_REPRESENTOR,
+	RTE_ETH_PARAM_KERNEL_IFNAME,
 	RTE_ETH_PARAM_MAX,
 };
 
 static const char * const eth_params_keys[] = {
 	[RTE_ETH_PARAM_MAC] = "mac",
 	[RTE_ETH_PARAM_REPRESENTOR] = "representor",
+	[RTE_ETH_PARAM_KERNEL_IFNAME] = "kernel_ifname",
 	[RTE_ETH_PARAM_MAX] = NULL,
 };
 
@@ -112,6 +118,22 @@ eth_representor_cmp(const char *key __rte_unused,
 }
 
 static int
+eth_kernel_ifname_cmp(const char *key __rte_unused,
+		const char *value, void *opaque)
+{
+	const struct rte_eth_dev_data *data = opaque;
+	struct rte_eth_dev_info dev_info;
+	unsigned int ifindex;
+
+	ifindex = rte_if_nametoindex(value);
+	if (ifindex == 0)
+		return -1;
+	if (rte_eth_dev_info_get(data->port_id, &dev_info) != 0)
+		return -1;
+	return dev_info.if_index == ifindex ? 0 : -1;
+}
+
+static int
 eth_dev_match(const struct rte_eth_dev *edev,
 	      const void *_arg)
 {
@@ -136,6 +158,15 @@ eth_dev_match(const struct rte_eth_dev *edev,
 			eth_representor_cmp, (void *)(uintptr_t)edev);
 	if (ret != 0)
 		return -1;
+
+	ret = rte_kvargs_process(kvlist,
+			eth_params_keys[RTE_ETH_PARAM_KERNEL_IFNAME],
+			eth_kernel_ifname_cmp, edev->data);
+	if (ret != 0)
+		return -1;
+	/* kernel_ifname selects a port of any kind, including representors */
+	if (rte_kvargs_count(kvlist, eth_params_keys[RTE_ETH_PARAM_KERNEL_IFNAME]) != 0)
+		return 0;
 	/* search for representor key */
 	for (pair = 0; pair < kvlist->count; pair++) {
 		ret = strcmp(kvlist->pairs[pair].key,
@@ -178,8 +209,108 @@ eth_dev_iterate(const void *start,
 	return edev;
 }
 
+static TAILQ_HEAD(, rte_eth_kernel_ifname_resolver) eth_kernel_ifname_resolvers =
+	TAILQ_HEAD_INITIALIZER(eth_kernel_ifname_resolvers);
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_eth_kernel_ifname_resolver_register)
+void
+rte_eth_kernel_ifname_resolver_register(struct rte_eth_kernel_ifname_resolver *resolver)
+{
+	TAILQ_INSERT_TAIL(&eth_kernel_ifname_resolvers, resolver, next);
+}
+
+/* Return 1 and set kernel_ifname if present, 0 if absent, negative errno if invalid. */
+static int
+eth_kernel_ifname_get(const struct rte_kvargs *kvlist, const char **kernel_ifname)
+{
+	const char *key = eth_params_keys[RTE_ETH_PARAM_KERNEL_IFNAME];
+	unsigned int count;
+	const char *value;
+
+	count = rte_kvargs_count(kvlist, key);
+	if (count == 0)
+		return 0;
+	value = rte_kvargs_get(kvlist, key);
+	if (count > 1 || value == NULL || value[0] == '\0' ||
+	    strlen(value) >= RTE_ETH_DEVARG_KERNEL_IFNAME_NAMESIZE) {
+		RTE_ETHDEV_LOG_LINE(ERR, "Invalid %s argument", key);
+		return -EINVAL;
+	}
+	if (rte_kvargs_count(kvlist, eth_params_keys[RTE_ETH_PARAM_REPRESENTOR]) != 0) {
+		RTE_ETHDEV_LOG_LINE(ERR, "%s cannot be combined with representor", key);
+		return -EINVAL;
+	}
+	*kernel_ifname = value;
+	return 1;
+}
+
+/* Find the device of the network interface given in the class layer. */
+static int
+eth_devargs_parse(struct rte_devargs *da)
+{
+	struct rte_eth_kernel_ifname_resolver *resolver;
+	const char *kernel_ifname;
+	struct rte_kvargs *kvlist;
+	int ret;
+
+	kvlist = rte_kvargs_parse(da->cls_str, NULL);
+	if (kvlist == NULL)
+		return -EINVAL;
+	ret = eth_kernel_ifname_get(kvlist, &kernel_ifname);
+	if (ret <= 0)
+		goto out;
+	if (da->bus != NULL) {
+		RTE_ETHDEV_LOG_LINE(ERR, "kernel_ifname cannot be used with a bus layer");
+		ret = -EINVAL;
+		goto out;
+	}
+	TAILQ_FOREACH(resolver, &eth_kernel_ifname_resolvers, next)
+		if (resolver->resolve(kernel_ifname, da) == 0)
+			break;
+	if (resolver == NULL) {
+		RTE_ETHDEV_LOG_LINE(ERR, "No device found for network interface %s",
+				    kernel_ifname);
+		ret = -ENODEV;
+		goto out;
+	}
+	ret = 0;
+out:
+	rte_kvargs_free(kvlist);
+	return ret;
+}
+
+RTE_EXPORT_INTERNAL_SYMBOL(rte_eth_devargs_parse_kernel_ifname)
+int
+rte_eth_devargs_parse_kernel_ifname(const struct rte_devargs *devargs,
+				    struct rte_eth_devargs *eth_devargs)
+{
+	const char *kernel_ifname;
+	struct rte_kvargs *kvlist;
+	int ret;
+
+	eth_devargs->kernel_ifname[0] = '\0';
+	if (devargs == NULL || devargs->cls_str == NULL)
+		return 0;
+	kvlist = rte_kvargs_parse(devargs->cls_str, NULL);
+	if (kvlist == NULL)
+		return -EINVAL;
+	ret = eth_kernel_ifname_get(kvlist, &kernel_ifname);
+	if (ret > 0 && eth_devargs->type != RTE_ETH_REPRESENTOR_NONE) {
+		RTE_ETHDEV_LOG_LINE(ERR, "kernel_ifname cannot be combined with representor");
+		ret = -EINVAL;
+	}
+	if (ret > 0) {
+		strlcpy(eth_devargs->kernel_ifname, kernel_ifname,
+			sizeof(eth_devargs->kernel_ifname));
+		ret = 0;
+	}
+	rte_kvargs_free(kvlist);
+	return ret;
+}
+
 static struct rte_class rte_class_eth = {
 	.dev_iterate = eth_dev_iterate,
+	.devargs_parse = eth_devargs_parse,
 };
 
 RTE_REGISTER_CLASS(eth, rte_class_eth);

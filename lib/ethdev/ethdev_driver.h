@@ -2013,6 +2013,9 @@ rte_eth_switch_domain_free(uint16_t domain_id);
 /* When enclosed in parentheses, the PF representor is not required. */
 #define RTE_ETH_DEVARG_REPRESENTOR_IGNORE_PF RTE_BIT32(0)
 
+/* Size of rte_eth_devargs::kernel_ifname, including the terminating NUL. */
+#define RTE_ETH_DEVARG_KERNEL_IFNAME_NAMESIZE 16
+
 /**
  * Generic Ethernet device arguments
  *
@@ -2033,6 +2036,8 @@ struct rte_eth_devargs {
 	uint16_t nb_representor_ports;
 	/** number of ports in representor port field */
 	enum rte_eth_representor_type type; /* type of representor */
+	/** network interface name of the port to enable, empty if none */
+	char kernel_ifname[RTE_ETH_DEVARG_KERNEL_IFNAME_NAMESIZE];
 };
 
 /**
@@ -2101,6 +2106,59 @@ __rte_internal
 int
 rte_eth_devargs_parse(const char *devargs, struct rte_eth_devargs *eth_devargs,
 		      unsigned int nb_da);
+
+/**
+ * PMD helper function to get the network interface name
+ * from the class layer of device arguments.
+ *
+ * Call it after rte_eth_devargs_parse(), which clears eth_devargs.
+ *
+ * @param devargs
+ *  device arguments
+ * @param eth_devargs
+ *  parsed ethdev specific arguments, in which kernel_ifname is set.
+ *
+ * @return
+ *   Negative errno value on error, 0 on success.
+ */
+__rte_internal
+int
+rte_eth_devargs_parse_kernel_ifname(const struct rte_devargs *devargs,
+				    struct rte_eth_devargs *eth_devargs);
+
+/**
+ * Find the device related to a network interface.
+ *
+ * @param kernel_ifname
+ *   Network interface name.
+ * @param da
+ *   Device arguments, in which the bus and the device name are set on success.
+ *
+ * @return
+ *   0 on success, -ENODEV if the network interface is not related
+ *   to a device of the driver.
+ */
+typedef int (*rte_eth_kernel_ifname_resolve_t)(const char *kernel_ifname,
+					       struct rte_devargs *da);
+
+/**
+ * Driver callback finding the device of a network interface,
+ * for device arguments "class=eth,kernel_ifname=<name>" without bus layer.
+ */
+struct rte_eth_kernel_ifname_resolver {
+	RTE_TAILQ_ENTRY(rte_eth_kernel_ifname_resolver) next;
+	rte_eth_kernel_ifname_resolve_t resolve;
+};
+
+/**
+ * Register a driver callback finding the device of a network interface.
+ *
+ * @param resolver
+ *   Callback structure, which must stay valid.
+ */
+__rte_internal
+void
+rte_eth_kernel_ifname_resolver_register(struct rte_eth_kernel_ifname_resolver *resolver);
 
 
 typedef int (*ethdev_init_t)(struct rte_eth_dev *ethdev, void *init_params);
