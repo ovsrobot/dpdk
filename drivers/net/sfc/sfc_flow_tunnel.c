@@ -71,13 +71,6 @@ sfc_ft_tunnel_rule_detect(struct sfc_adapter *sa,
 		return 0;
 	}
 
-	if (actions == NULL) {
-		rte_flow_error_set(error, EINVAL,
-				   RTE_FLOW_ERROR_TYPE_ACTION_NUM, NULL,
-				   "NULL actions");
-		return -rte_errno;
-	}
-
 	for (; actions->type != RTE_FLOW_ACTION_TYPE_END; ++actions) {
 		if (actions->type == RTE_FLOW_ACTION_TYPE_VOID)
 			continue;

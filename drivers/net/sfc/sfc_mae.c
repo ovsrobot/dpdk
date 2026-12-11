@@ -5215,12 +5215,6 @@ sfc_mae_rule_parse_actions(struct sfc_adapter *sa,
 
 	rte_errno = 0;
 
-	if (actions == NULL) {
-		return rte_flow_error_set(error, EINVAL,
-				RTE_FLOW_ERROR_TYPE_ACTION_NUM, NULL,
-				"NULL actions");
-	}
-
 	/*
 	 * Cleanup after action parsing of the previous flow.
 	 *
