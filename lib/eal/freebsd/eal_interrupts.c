@@ -633,6 +633,7 @@ rte_eal_intr_init(void)
 
 	kq = kqueue();
 	if (kq < 0) {
+		rte_errno = errno;
 		EAL_LOG(ERR, "Cannot create kqueue instance");
 		return -1;
 	}
