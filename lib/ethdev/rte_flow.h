@@ -4745,7 +4745,8 @@ rte_flow_error_set(struct rte_flow_error *error,
 		   int code,
 		   enum rte_flow_error_type type,
 		   const void *cause,
-		   const char *message);
+		   const char *message)
+	__rte_cold;
 
 /**
  * @deprecated
