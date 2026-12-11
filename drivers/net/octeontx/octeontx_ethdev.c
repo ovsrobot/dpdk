@@ -70,13 +70,16 @@ static int
 parse_integer_arg(const char *key __rte_unused,
 		const char *value, void *extra_args)
 {
-	int *i = (int *)extra_args;
+	uint8_t *u8 = extra_args;
+	int i;
 
-	*i = atoi(value);
-	if (*i < 0) {
-		octeontx_log_err("argument has to be positive.");
+	i = atoi(value);
+	if (i < 0 || i > UINT8_MAX) {
+		octeontx_log_err("argument has to be positive and fit in a byte.");
 		return -1;
 	}
+
+	*u8 = (uint8_t)i;
 
 	return 0;
 }
