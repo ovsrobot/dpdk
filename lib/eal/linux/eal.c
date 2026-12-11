@@ -92,6 +92,7 @@ eal_clean_runtime_dir(void)
 	/* open directory */
 	dir = opendir(runtime_dir);
 	if (!dir) {
+		rte_errno = errno;
 		EAL_LOG(ERR, "Unable to open runtime directory %s",
 				runtime_dir);
 		goto error;
@@ -100,13 +101,17 @@ eal_clean_runtime_dir(void)
 
 	/* lock the directory before doing anything, to avoid races */
 	if (flock(dir_fd, LOCK_EX) < 0) {
+		rte_errno = errno;
 		EAL_LOG(ERR, "Unable to lock runtime directory %s",
 			runtime_dir);
 		goto error;
 	}
 
+	errno = 0;
 	dirent = readdir(dir);
 	if (!dirent) {
+		/* readdir() sets no errno at end of directory */
+		rte_errno = errno ? errno : EIO;
 		EAL_LOG(ERR, "Unable to read runtime directory %s",
 				runtime_dir);
 		goto error;
