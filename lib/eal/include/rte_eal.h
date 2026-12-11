@@ -88,11 +88,17 @@ int rte_eal_iopl_init(void);
  *   Error codes returned via rte_errno:
  *     EACCES indicates a permissions issue.
  *
+ *     EADDRNOTAVAIL indicates a secondary process could not map the
+ *                   shared configuration at the address of the primary.
+ *
  *     EAGAIN indicates either a bus or system resource was not available,
  *            setup may be attempted again.
  *
  *     EALREADY indicates that the rte_eal_init function has already been
  *              called, and cannot be called again.
+ *
+ *     EBUSY indicates another primary process holds the shared
+ *           configuration lock.
  *
  *     EFAULT indicates the tailq configuration name was not found in
  *            memory configuration.
@@ -106,9 +112,12 @@ int rte_eal_iopl_init(void);
  *     ENOTSUP indicates that the EAL cannot initialize on this system.
  *
  *     EPROTO indicates that the PCI bus is either not present, or is not
- *            readable by the eal.
+ *            readable by the eal, or that a secondary process was built
+ *            from a different DPDK version than its primary.
  *
  *     ENOEXEC indicates that a service core failed to launch successfully.
+ *
+ *     Other values are the errno of the system call that failed.
  */
 int rte_eal_init(int argc, char **argv);
 
