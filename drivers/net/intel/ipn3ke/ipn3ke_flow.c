@@ -669,15 +669,6 @@ static int
 ipn3ke_flow_convert_attributes(const struct rte_flow_attr *attr,
 				struct rte_flow_error *error)
 {
-	if (!attr) {
-		rte_flow_error_set(error,
-				EINVAL,
-				RTE_FLOW_ERROR_TYPE_ATTR,
-				NULL,
-				"NULL attribute.");
-		return -rte_errno;
-	}
-
 	if (attr->group) {
 		rte_flow_error_set(error,
 				ENOTSUP,
@@ -722,15 +713,6 @@ ipn3ke_flow_convert_actions(const struct rte_flow_action actions[],
 	struct rte_flow_error *error, struct ipn3ke_flow_parse *parser)
 {
 	const struct rte_flow_action_mark *mark = NULL;
-
-	if (!actions) {
-		rte_flow_error_set(error,
-				EINVAL,
-				RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-				NULL,
-				"NULL action.");
-		return -rte_errno;
-	}
 
 	for (; actions->type != RTE_FLOW_ACTION_TYPE_END; ++actions) {
 		switch (actions->type) {
@@ -835,15 +817,6 @@ ipn3ke_flow_convert_items(const struct rte_flow_item items[],
 {
 	pattern_filter_t filter = NULL;
 	uint32_t idx;
-
-	if (!items) {
-		rte_flow_error_set(error,
-				EINVAL,
-				RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-				NULL,
-				"NULL pattern.");
-		return -rte_errno;
-	}
 
 	filter = ipn3ke_find_filter_func(items, &idx);
 
