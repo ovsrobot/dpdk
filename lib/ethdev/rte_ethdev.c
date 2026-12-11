@@ -210,7 +210,17 @@ rte_eth_iterator_init(struct rte_dev_iterator *iter, const char *devargs_str)
 #define iter_anybus_str "class=eth,"
 	if (strncmp(devargs_str, iter_anybus_str,
 			strlen(iter_anybus_str)) == 0) {
-		iter->cls_str = devargs_str + strlen(iter_anybus_str);
+		const char *cls_args = devargs_str + strlen(iter_anybus_str);
+
+		/* Keep only the class layer. */
+		str_size = strcspn(cls_args, "/") + 1;
+		cls_str = malloc(str_size);
+		if (cls_str == NULL) {
+			ret = -ENOMEM;
+			goto error;
+		}
+		strlcpy(cls_str, cls_args, str_size);
+		iter->cls_str = cls_str;
 		goto end;
 	}
 
@@ -282,6 +292,7 @@ error:
 	rte_devargs_reset(&devargs);
 	free(bus_str);
 	free(cls_str);
+	iter->cls_str = NULL;
 	return ret;
 }
 
@@ -335,8 +346,8 @@ rte_eth_iterator_cleanup(struct rte_dev_iterator *iter)
 		return;
 	}
 
-	if (iter->bus_str == NULL)
-		return; /* nothing to free in pure class filter */
+	if (iter->bus_str == NULL && iter->cls_str == NULL)
+		return; /* nothing to free */
 
 	rte_eth_trace_iterator_cleanup(iter);
 
