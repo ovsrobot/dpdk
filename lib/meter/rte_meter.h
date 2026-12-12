@@ -46,7 +46,7 @@ struct rte_meter_srtcm_params {
 
 /** trTCM parameters per metered traffic flow. The CIR, PIR, CBS and PBS parameters
 only count bytes of IP packets and do not include link specific headers. PIR has to
-be greater than or equal to CIR. Both CBS or EBS have to be greater than zero. */
+be greater than or equal to CIR. Both CBS and PBS have to be greater than zero. */
 struct rte_meter_trtcm_params {
 	uint64_t cir; /**< Committed Information Rate (CIR). Measured in bytes per second. */
 	uint64_t pir; /**< Peak Information Rate (PIR). Measured in bytes per second. */
