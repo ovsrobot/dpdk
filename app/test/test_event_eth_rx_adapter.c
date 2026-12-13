@@ -1516,6 +1516,30 @@ skip:
 	return rc;
 }
 
+static int
+adapter_vector_limits_get(void)
+{
+	struct rte_event_eth_rx_adapter_vector_limits limits;
+	int ret;
+
+	if (default_params.caps &
+		RTE_EVENT_ETH_RX_ADAPTER_CAP_INTERNAL_PORT)
+		return TEST_SKIPPED;
+
+	memset(&limits, 0xA5, sizeof(limits));
+
+	ret = rte_event_eth_rx_adapter_vector_limits_get(
+			TEST_DEV_ID, TEST_ETHDEV_ID, &limits);
+
+	TEST_ASSERT(ret == 0, "Expected 0 got %d", ret);
+
+	TEST_ASSERT(limits.log2_sz == 0,
+			"Expected log2_sz 0, got %u",
+			(unsigned int)limits.log2_sz);
+
+	return TEST_SUCCESS;
+}
+
 static struct unit_test_suite event_eth_rx_tests = {
 	.suite_name = "rx event eth adapter test suite",
 	.setup = testsuite_setup,
@@ -1540,6 +1564,7 @@ static struct unit_test_suite event_eth_rx_tests = {
 			     adapter_pollq_instance_get),
 		TEST_CASE_ST(adapter_create, adapter_free,
 			     adapter_get_set_params),
+		TEST_CASE_ST(NULL, NULL, adapter_vector_limits_get),
 		TEST_CASE_ST(adapter_create_ext_with_params, adapter_free,
 			     adapter_start_stop),
 		TEST_CASES_END() /**< NULL terminate unit test array */
