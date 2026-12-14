@@ -222,6 +222,9 @@ rte_eth_dev_callback_process(struct rte_eth_dev *dev,
 				dev_cb.cb_arg, dev_cb.ret_param);
 		rte_spinlock_lock(&eth_dev_cb_lock);
 		cb_lst->active = 0;
+		/* the callback may have released the port */
+		if (dev->data == NULL)
+			break;
 	}
 	rte_spinlock_unlock(&eth_dev_cb_lock);
 	return rc;
