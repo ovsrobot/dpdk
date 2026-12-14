@@ -6,8 +6,14 @@
 #include <rte_cycles.h>
 #include <rte_ethdev.h>
 #include <rte_flow.h>
+#include <rte_mbuf_dyn.h>
+#include <rte_time.h>
 
 #include "testpmd.h"
+
+/* Rx timestamp mbuf dynamic field, registered by PMDs with timestamp offload. */
+static int rx_tstamp_offset = -1;
+static uint64_t rx_tstamp_flag;
 
 /**
  * The structure of a PTP V2 packet.
@@ -34,7 +40,7 @@ struct ptpv2_msg {
 /*
  * Forwarding of IEEE1588 Precise Time Protocol (PTP) packets.
  *
- * In this mode, packets are received one by one and are expected to be
+ * In this mode, packets are received in bursts and are expected to be
  * PTP V2 L2 Ethernet frames (with the specific Ethernet type "0x88F7")
  * containing PTP "sync" messages (version 2 at offset 1, and message ID
  * 0 at offset 0).
@@ -52,14 +58,20 @@ struct ptpv2_msg {
  */
 
 static void
-port_ieee1588_rx_timestamp_check(portid_t pi, uint32_t index)
+port_ieee1588_rx_timestamp_check(portid_t pi, const struct rte_mbuf *mb)
 {
 	struct timespec timestamp = {0, 0};
+	/* For i40e we need the timesync register index, ignored by other PMDs. */
+	uint32_t index = mb->timesync & 0x3;
 
 	if (rte_eth_timesync_read_rx_timestamp(pi, &timestamp, index) < 0) {
 		printf("Port %u RX timestamp registers not valid\n", pi);
 		return;
 	}
+	/* The per-queue value may belong to a later PTP packet of the burst. */
+	if (rx_tstamp_offset >= 0 && (mb->ol_flags & rx_tstamp_flag) != 0)
+		timestamp = rte_ns_to_timespec(*RTE_MBUF_DYNFIELD(mb,
+				rx_tstamp_offset, const rte_mbuf_timestamp_t *));
 	printf("Port %u RX timestamp value %ju s %lu ns\n",
 		pi, (uintmax_t)timestamp.tv_sec, timestamp.tv_nsec);
 }
@@ -90,20 +102,12 @@ port_ieee1588_tx_timestamp_check(portid_t pi)
 }
 
 static bool
-ieee1588_packet_fwd(struct fwd_stream *fs)
+ieee1588_fwd_one(struct fwd_stream *fs, struct rte_mbuf *mb)
 {
-	struct rte_mbuf  *mb;
 	struct rte_ether_hdr *eth_hdr;
 	struct rte_ether_addr addr;
 	struct ptpv2_msg *ptp_hdr;
 	uint16_t eth_type;
-	uint32_t timesync_index;
-
-	/*
-	 * Receive 1 packet at a time.
-	 */
-	if (common_fwd_stream_receive(fs, &mb, 1) == 0)
-		return false;
 
 	/*
 	 * Check that the received packet is a PTP packet that was detected
@@ -169,11 +173,8 @@ ieee1588_packet_fwd(struct fwd_stream *fs)
 		return false;
 	}
 
-	/* For i40e we need the timesync register index. It is ignored for the
-	 * other PMDs. */
-	timesync_index = mb->timesync & 0x3;
 	/* Read and check the RX timestamp. */
-	port_ieee1588_rx_timestamp_check(fs->rx_port, timesync_index);
+	port_ieee1588_rx_timestamp_check(fs->rx_port, mb);
 
 	/* Swap dest and src mac addresses. */
 	rte_ether_addr_copy(&eth_hdr->dst_addr, &addr);
@@ -194,10 +195,32 @@ ieee1588_packet_fwd(struct fwd_stream *fs)
 	return true;
 }
 
+static bool
+ieee1588_packet_fwd(struct fwd_stream *fs)
+{
+	struct rte_mbuf *pkts_burst[MAX_PKT_BURST];
+	uint16_t nb_rx, i;
+	bool fwd = false;
+
+	/* Vector Rx paths may return nothing for small bursts. */
+	nb_rx = common_fwd_stream_receive(fs, pkts_burst, nb_pkt_per_burst);
+
+	/* Forward one by one so that each Tx timestamp can be checked. */
+	for (i = 0; i < nb_rx; i++)
+		fwd |= ieee1588_fwd_one(fs, pkts_burst[i]);
+
+	return fwd;
+}
+
 static int
 port_ieee1588_fwd_begin(portid_t pi)
 {
 	int ret;
+
+	rx_tstamp_offset = rte_mbuf_dynfield_lookup(
+			RTE_MBUF_DYNFIELD_TIMESTAMP_NAME, NULL);
+	ret = rte_mbuf_dynflag_lookup(RTE_MBUF_DYNFLAG_RX_TIMESTAMP_NAME, NULL);
+	rx_tstamp_flag = ret >= 0 ? RTE_BIT64(ret) : 0;
 
 	ret = rte_eth_timesync_enable(pi);
 	if (ret)
