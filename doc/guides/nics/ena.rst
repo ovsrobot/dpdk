@@ -175,18 +175,24 @@ ENA Configuration Parameters
 Building DPDK
 -------------
 
-See :doc:`/linux_gsg/build_dpdk` for instructions.
+See :doc:`/linux_gsg/build_dpdk` for Linux instructions, or
+:doc:`/freebsd_gsg/build_dpdk` when building on FreeBSD.
 
 By default the ENA PMD library will be built into the DPDK library.
 
-For configuring and using UIO and VFIO frameworks,
-please also refer the :doc:`/linux_gsg/index`.
+For configuring and using UIO and VFIO frameworks on Linux,
+please also refer the :doc:`/linux_gsg/index`. On FreeBSD use ``nic_uio``
+as described in the FreeBSD Getting Started Guide.
 
 Supported Operating Systems
 ---------------------------
 
-Any Linux distribution fulfilling the conditions described in
-:doc:`/linux_gsg/sys_reqs` or refer to :doc:`/rel_notes/index`.
+Primary documentation and CI focus is Linux (see
+:doc:`/linux_gsg/sys_reqs` and :doc:`/rel_notes/index`). The ENA PMD also
+builds on FreeBSD; LLQ with write-combining works via the ``nic_uio``
+tunables described under Prerequisites below (see also the FreeBSD GSG
+and `AWS ENA PMD documentation
+<https://github.com/amzn/amzn-drivers/tree/master/userspace/dpdk/README.md>`_).
 
 Prerequisites
 -------------
@@ -194,20 +200,37 @@ Prerequisites
 #. Prepare the system as recommended by DPDK suite.  This includes environment
    variables, hugepages configuration, tool-chains and configuration.
 
-#. ENA PMD can operate with ``vfio-pci`` (*), ``igb_uio``, or ``uio_pci_generic`` driver.
+#. ENA PMD can operate with ``vfio-pci`` (*), ``igb_uio``, or ``uio_pci_generic``
+   on Linux. On FreeBSD, bind with ``nic_uio`` (see FreeBSD GSG); LLQ WC
+   uses the tunables below.
 
    (*) ENAv2 hardware supports Low Latency Queue v2 (LLQv2). This feature
    reduces the latency of the packets by pushing the header directly through
    the PCI to the device, before the DMA is even triggered. For proper work
    kernel PCI driver must support write-combining (WC).
    In DPDK ``igb_uio`` it must be enabled by loading module with
-   ``wc_activate=1`` flag (example below). However, mainline's vfio-pci
+   ``wc_activate=1`` flag (example below). On FreeBSD, enable WC in
+   ``nic_uio`` with **both**::
+
+      kenv hw.nic_uio.wc_activate=1
+      kenv hw.nic_uio.wc_bar_mask=0x4
+
+   before ``kldload nic_uio``. Both ``wc_activate=1`` and
+   ``wc_bar_mask=0x4`` (BAR 2) are **required** for ENA LLQ. Defaults are
+   fail-closed (mask ``0`` selects no BARs); only prefetchable memory BARs
+   are eligible for WC. However, mainline's vfio-pci
    driver in kernel doesn't have WC support yet (planned to be added).
    If vfio-pci is used user should follow `AWS ENA PMD documentation
    <https://github.com/amzn/amzn-drivers/tree/master/userspace/dpdk/README.md>`_.
 
 #. For ``igb_uio``:
    Insert ``igb_uio`` kernel module using the command ``modprobe uio; insmod igb_uio.ko wc_activate=1``
+
+#. For FreeBSD ``nic_uio``:
+   Set ``kenv hw.nic_uio.wc_activate=1`` and
+   ``kenv hw.nic_uio.wc_bar_mask=0x4`` (ENA LLQ BAR 2), then
+   ``kldload nic_uio``. Both tunables are required. See the FreeBSD
+   Getting Started Guide.
 
 #. For ``vfio-pci``:
    Insert ``vfio-pci`` kernel module using the command ``modprobe vfio-pci``

@@ -163,6 +163,34 @@ running kernel prior to running any DPDK application, e.g. using::
 
     kldload nic_uio
 
+Some devices (notably AWS ENA with Low Latency Queues) need write-combining (WC)
+on a PCI memory BAR so that descriptor/header push uses WC/PAT correctly.
+Enable this **before** loading ``nic_uio``. Defaults are fail-closed: both
+tunables default to ``0``, so WC is off and ``wc_bar_mask=0`` selects **no**
+BARs. Non-prefetchable / I/O BARs are never remapped even if their mask bit
+is set::
+
+    kenv hw.nic_uio.wc_activate=1
+    kenv hw.nic_uio.wc_bar_mask=0x4   # required for ENA LLQ (BAR 2)
+    kldload nic_uio
+
+Semantics:
+
+* ``hw.nic_uio.wc_activate`` defaults to ``0`` (global switch, off by default; no WC).
+* ``hw.nic_uio.wc_bar_mask`` defaults to ``0`` (selects no BARs). WC is
+  attempted only when ``wc_activate != 0``, the bit ``(1 << bar)`` is set in
+  the mask, and the BAR is **prefetchable memory**
+  (``PCIM_BAR_MEM_PREFETCH``).
+* I/O BARs and non-prefetchable memory BARs (control/register space such as
+  ENA BAR0) are always rejected. An explicit mask bit cannot WC a
+  non-prefetchable BAR.
+* For AWS ENA LLQ both ``wc_activate=1`` **and** ``wc_bar_mask=0x4`` (BAR 2)
+  are **required**.
+
+These values may also be placed in ``/boot/loader.conf`` before
+``nic_uio_load``. Supported on ``i386`` / ``amd64`` / ``aarch64`` only
+(same arch gate as FreeBSD ``ena(4)``).
+
 .. note::
 
     If the ports to be used are currently bound to a existing kernel driver

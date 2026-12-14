@@ -55,6 +55,17 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **FreeBSD nic_uio: add optional write-combining for PCI BAR mmap (ENA LLQ).**
+
+  Added ``hw.nic_uio.wc_activate`` and ``hw.nic_uio.wc_bar_mask`` tunables so
+  selected **prefetchable** memory BARs can be mapped with
+  ``VM_MEMATTR_WRITE_COMBINING``, matching FreeBSD ``ena(4)`` and Linux
+  ``igb_uio`` ``wc_activate=1``. Defaults are fail-closed (both default to
+  ``0``; mask ``0`` selects no BARs). WC requires activate, a mask bit, and
+  a prefetchable memory BAR; I/O and non-prefetchable BARs are never
+  remapped. For ENA LLQ both ``wc_activate=1`` and ``wc_bar_mask=0x4`` are
+  required.
+
 
 Removed Items
 -------------
