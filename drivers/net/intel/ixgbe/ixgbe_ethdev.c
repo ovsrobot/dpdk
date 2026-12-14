@@ -5630,8 +5630,9 @@ ixgbevf_dev_close(struct rte_eth_dev *dev)
 	ixgbevf_remove_mac_addr(dev, 0);
 
 	rte_intr_disable(intr_handle);
-	rte_intr_callback_unregister(intr_handle,
-				     ixgbevf_dev_interrupt_handler, dev);
+	/* a running handler may still use the device and set the alarm */
+	rte_intr_callback_unregister_sync(intr_handle,
+					  ixgbevf_dev_interrupt_handler, dev);
 	rte_eal_alarm_cancel(ixgbevf_dev_reset_notify, dev);
 
 	return ret;
