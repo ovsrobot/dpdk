@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause
- * Copyright 2018-2022 NXP
+ * Copyright 2018-2022,2026 NXP
  */
 
 #include <sys/queue.h>
@@ -4735,11 +4735,9 @@ dpaa2_flow_item_convert(const struct rte_flow_item pattern[],
 	struct rte_dpaa2_flow_item *new_pattern;
 	int num = 0, tunnel_start = 0;
 
-	while (1) {
+	while (pattern[num].type != RTE_FLOW_ITEM_TYPE_END)
 		num++;
-		if (pattern[num].type == RTE_FLOW_ITEM_TYPE_END)
-			break;
-	}
+	num++; /* Include the END item. */
 
 	new_pattern = rte_malloc(NULL, sizeof(struct rte_dpaa2_flow_item) * num,
 				 RTE_CACHE_LINE_SIZE);
