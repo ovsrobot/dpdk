@@ -84,6 +84,11 @@ API Changes
    Also, make sure to start the actual text at the margin.
    =======================================================
 
+* eal: Set ``rte_errno`` when ``rte_eal_init()`` fails. Shared configuration
+  failures return ``EBUSY``, ``EADDRNOTAVAIL``, ``EPROTO`` or ``ENOTSUP``,
+  depending on the cause. Runtime directory cleanup and, on FreeBSD, kqueue
+  creation failures report the ``errno`` of the call that failed.
+
 
 ABI Changes
 -----------
