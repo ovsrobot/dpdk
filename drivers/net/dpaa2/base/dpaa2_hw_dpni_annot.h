@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  *
  *   Copyright (c) 2016 Freescale Semiconductor, Inc. All rights reserved.
- *   Copyright 2016,2019,2022,2024 NXP
+ *   Copyright 2016,2019,2022,2024,2026 NXP
  *
  */
 
@@ -13,6 +13,8 @@
 
 #ifndef _DPAA2_HW_DPNI_ANNOT_H_
 #define _DPAA2_HW_DPNI_ANNOT_H_
+
+#include <rte_bitops.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,7 +51,10 @@ struct dpaa2_annot_hdr {
 	/**<	word2: Time Stamp (8 bytes)*/
 	uint64_t word2;
 
-	/**<	word3: Next Hdr + FAF Extension + FAF (2 + 2 + 4 bytes)*/
+	/**<	word3: Next Hdr + FAFE slot + FAF (2 + 2 + 4 bytes).
+	 *	The slot contains FAFE flags in bits 47:40 and a reserved
+	 *	byte in bits 39:32.
+	 */
 	uint64_t word3;
 
 	/**<	word4: Frame Annotation Flags-FAF (8 bytes) */
@@ -98,8 +103,6 @@ struct dpaa2_annot_hdr {
  * Macrso to define bit position in word3
  */
 #define NEXT_HDR(var)			((uint64_t)(var) & 0xFFFF000000000000)
-#define FAF_EXTN_IPV6_ROUTE_HDR_PRESENT(var)	BIT_POS(16)
-#define FAF_EXTN_RESERVED(var)		((uint64_t)(var) & 0x00007FFF00000000)
 #define FAF_USER_DEFINED_RESERVED(var)	((uint64_t)(var) & 0x00000000FF000000)
 #define SHIM_SHELL_SOFT_PARSING_ERRROR		BIT_POS(23)
 #define PARSING_ERROR				BIT_POS(22)
@@ -125,6 +128,18 @@ struct dpaa2_annot_hdr {
 #define L2_MPLS_PARSING_ERROR			BIT_POS(2)
 #define L2_ARP_PRESENT				BIT_POS(1)
 #define L2_ARP_PARSING_ERROR			BIT_POS(0)
+
+#define DPAA2_ANNOT_WORD3_FAF_MASK	RTE_GENMASK64(31, 0)
+#define DPAA2_ANNOT_WORD3_FAFE_MASK	RTE_GENMASK64(47, 40)
+
+#define DPAA2_ANNOT_WORD3_ETH_FLAGS \
+	(L2_ETH_MAC_PRESENT | L2_ETH_MAC_UNICAST | \
+	 L2_ETH_MAC_MULTICAST | L2_ETH_MAC_BROADCAST)
+
+#define DPAA2_ANNOT_WORD3_SLOW_PARSE_MASK \
+	((DPAA2_ANNOT_WORD3_FAF_MASK & ~DPAA2_ANNOT_WORD3_ETH_FLAGS) | \
+	 DPAA2_ANNOT_WORD3_FAFE_MASK)
+
 /**
  * Macrso to define bit position in word4
  */
