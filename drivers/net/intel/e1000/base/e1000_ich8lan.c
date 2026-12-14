@@ -2198,6 +2198,7 @@ e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw, u8 *mc_addr_list,
 				 u32 mc_addr_count)
 {
 	u16 phy_reg = 0;
+	s32 disable_ret_val;
 	int i;
 	s32 ret_val;
 
@@ -2207,26 +2208,32 @@ e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw, u8 *mc_addr_list,
 
 	ret_val = hw->phy.ops.acquire(hw);
 	if (ret_val)
-		return E1000_SUCCESS;
+		return ret_val;
 
 	ret_val = e1000_enable_phy_wakeup_reg_access_bm(hw, &phy_reg);
 	if (ret_val)
 		goto release;
 
 	for (i = 0; i < hw->mac.mta_reg_count; i++) {
-		hw->phy.ops.write_reg_page(hw, BM_MTA(i),
-					   (u16)(hw->mac.mta_shadow[i] &
-						 0xFFFF));
-		hw->phy.ops.write_reg_page(hw, (BM_MTA(i) + 1),
-					   (u16)((hw->mac.mta_shadow[i] >> 16) &
-						 0xFFFF));
+		ret_val = hw->phy.ops.write_reg_page(hw, BM_MTA(i),
+				(u16)(hw->mac.mta_shadow[i] & 0xFFFF));
+		if (ret_val != E1000_SUCCESS)
+			goto disable;
+
+		ret_val = hw->phy.ops.write_reg_page(hw, BM_MTA(i) + 1,
+				(u16)((hw->mac.mta_shadow[i] >> 16) & 0xFFFF));
+		if (ret_val != E1000_SUCCESS)
+			goto disable;
 	}
 
-	e1000_disable_phy_wakeup_reg_access_bm(hw, &phy_reg);
+disable:
+	disable_ret_val = e1000_disable_phy_wakeup_reg_access_bm(hw, &phy_reg);
+	if (ret_val == E1000_SUCCESS)
+		ret_val = disable_ret_val;
 
 release:
 	hw->phy.ops.release(hw);
-	return E1000_SUCCESS;
+	return ret_val;
 }
 
 /**

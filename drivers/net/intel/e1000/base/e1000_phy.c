@@ -3551,13 +3551,21 @@ s32 e1000_enable_phy_wakeup_reg_access_bm(struct e1000_hw *hw, u16 *phy_reg)
 	if (ret_val) {
 		DEBUGOUT2("Could not write PHY register %d.%d\n",
 			  BM_PORT_CTRL_PAGE, BM_WUC_ENABLE_REG);
-		return ret_val;
+		goto restore;
 	}
 
 	/* Select Host Wakeup Registers page - caller now able to write
 	 * registers on the Wakeup registers page
 	 */
-	return e1000_set_page_igp(hw, (BM_WUC_PAGE << IGP_PAGE_SHIFT));
+	ret_val = e1000_set_page_igp(hw, (BM_WUC_PAGE << IGP_PAGE_SHIFT));
+	if (ret_val == E1000_SUCCESS)
+		return E1000_SUCCESS;
+
+restore:
+	if (e1000_disable_phy_wakeup_reg_access_bm(hw, phy_reg) !=
+			E1000_SUCCESS)
+		DEBUGOUT("Could not roll back PHY wakeup register access\n");
+	return ret_val;
 }
 
 /**
