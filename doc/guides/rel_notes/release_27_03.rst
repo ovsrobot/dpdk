@@ -55,6 +55,12 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Updated Intel ice driver.**
+
+  * Added support for the Rx hardware timestamp offload
+    (``RTE_ETH_RX_OFFLOAD_TIMESTAMP``) and IEEE1588 PTP packet marking
+    in the AVX2 and AVX512 vector Rx paths.
+
 
 Removed Items
 -------------
