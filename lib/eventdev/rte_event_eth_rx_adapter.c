@@ -2962,6 +2962,7 @@ rxa_sw_vector_limits(struct rte_event_eth_rx_adapter_vector_limits *limits)
 {
 	limits->max_sz = MAX_VECTOR_SIZE;
 	limits->min_sz = MIN_VECTOR_SIZE;
+	limits->log2_sz = 0;
 	limits->max_timeout_ns = MAX_VECTOR_NS;
 	limits->min_timeout_ns = MIN_VECTOR_NS;
 
