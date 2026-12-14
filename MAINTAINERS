@@ -1788,6 +1788,11 @@ F: app/test/test_lpm*
 F: app/test/test_func_reentrancy.c
 F: app/test/test_xmmt_ops.h
 
+LPM6C - EXPERIMENTAL
+M: Alex Kiselev <alex@bisonrouter.com>
+F: lib/lpm/rte_lpm6c*
+F: app/test/test_lpm6c*
+
 Membership - EXPERIMENTAL
 M: Yipeng Wang <yipeng1.wang@intel.com>
 M: Sameh Gobriel <sameh.gobriel@intel.com>

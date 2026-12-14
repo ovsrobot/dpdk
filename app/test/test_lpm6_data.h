@@ -1058,6 +1058,7 @@ static inline void mask_ip6_prefix(uint8_t *ip_out,
 			mask_out = ~mask_in;
 			ip_out[k] = (ip_in[k] & mask_in)
 					| (ip_out[k] & mask_out);
+			return;
 		} else
 			return;
 

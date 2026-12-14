@@ -55,6 +55,14 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added path-compressed IPv6 LPM (LPM6C) library API.**
+
+  Added an experimental path-compressed DIR24-8 IPv6 Longest Prefix Match
+  implementation (``rte_lpm6c``) to the LPM library.
+  It reduces tbl8 memory usage and accelerates lookups on sparse deep IPv6
+  prefixes, providing scalar and 4-way bulk lookup routines with x86-64
+  inline assembly paths.
+
 
 Removed Items
 -------------
