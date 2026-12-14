@@ -339,6 +339,7 @@ static int ixgbe_timesync_read_time(struct rte_eth_dev *dev,
 static int ixgbe_timesync_write_time(struct rte_eth_dev *dev,
 				   const struct timespec *timestamp);
 static void ixgbevf_dev_interrupt_handler(void *param);
+static void ixgbevf_dev_reset_notify(void *param);
 
 static int ixgbe_dev_udp_tunnel_port_add(struct rte_eth_dev *dev,
 					 struct rte_eth_udp_tunnel *udp_tunnel);
@@ -5631,6 +5632,7 @@ ixgbevf_dev_close(struct rte_eth_dev *dev)
 	rte_intr_disable(intr_handle);
 	rte_intr_callback_unregister(intr_handle,
 				     ixgbevf_dev_interrupt_handler, dev);
+	rte_eal_alarm_cancel(ixgbevf_dev_reset_notify, dev);
 
 	return ret;
 }
@@ -7695,6 +7697,14 @@ ixgbevf_dev_allmulticast_disable(struct rte_eth_dev *dev)
 	return ret;
 }
 
+static void
+ixgbevf_dev_reset_notify(void *param)
+{
+	struct rte_eth_dev *dev = param;
+
+	rte_eth_dev_callback_process(dev, RTE_ETH_EVENT_INTR_RESET, NULL);
+}
+
 static void ixgbevf_mbx_process(struct rte_eth_dev *dev)
 {
 	struct ixgbe_hw *hw = IXGBE_DEV_PRIVATE_TO_HW(dev->data->dev_private);
@@ -7708,8 +7718,9 @@ static void ixgbevf_mbx_process(struct rte_eth_dev *dev)
 		/* dummy mbx read to ack pf */
 		if (ixgbe_read_mbx(hw, &in_msg, 1, 0))
 			return;
-		rte_eth_dev_callback_process(dev, RTE_ETH_EVENT_INTR_RESET,
-					     NULL);
+		/* the application may close the port, so notify from an alarm */
+		if (rte_eal_alarm_set(1, ixgbevf_dev_reset_notify, dev) < 0)
+			PMD_DRV_LOG(ERR, "Error setting alarm");
 	}
 }
 
