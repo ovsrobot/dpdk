@@ -51,9 +51,8 @@ STATIC bool e1000_check_mng_mode_pchlan(struct e1000_hw *hw);
 STATIC int  e1000_rar_set_pch2lan(struct e1000_hw *hw, u8 *addr, u32 index);
 STATIC int  e1000_rar_set_pch_lpt(struct e1000_hw *hw, u8 *addr, u32 index);
 STATIC s32 e1000_sw_lcd_config_ich8lan(struct e1000_hw *hw);
-STATIC void e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw,
-					      u8 *mc_addr_list,
-					      u32 mc_addr_count);
+static s32 e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw,
+					   u8 *mc_addr_list, u32 mc_addr_count);
 STATIC s32  e1000_check_reset_block_ich8lan(struct e1000_hw *hw);
 STATIC s32  e1000_phy_hw_reset_ich8lan(struct e1000_hw *hw);
 STATIC s32  e1000_set_lplu_state_pchlan(struct e1000_hw *hw, bool active);
@@ -2194,9 +2193,9 @@ out:
  *  Updates entire Multicast Table Array of the PCH2 MAC and PHY.
  *  The caller must have a packed mc_addr_list of multicast addresses.
  **/
-STATIC void e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw,
-					      u8 *mc_addr_list,
-					      u32 mc_addr_count)
+static s32
+e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw, u8 *mc_addr_list,
+				 u32 mc_addr_count)
 {
 	u16 phy_reg = 0;
 	int i;
@@ -2208,7 +2207,7 @@ STATIC void e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw,
 
 	ret_val = hw->phy.ops.acquire(hw);
 	if (ret_val)
-		return;
+		return E1000_SUCCESS;
 
 	ret_val = e1000_enable_phy_wakeup_reg_access_bm(hw, &phy_reg);
 	if (ret_val)
@@ -2227,6 +2226,7 @@ STATIC void e1000_update_mc_addr_list_pch2lan(struct e1000_hw *hw,
 
 release:
 	hw->phy.ops.release(hw);
+	return E1000_SUCCESS;
 }
 
 /**

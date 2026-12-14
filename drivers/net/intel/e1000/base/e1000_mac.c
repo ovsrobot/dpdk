@@ -97,17 +97,17 @@ bool e1000_null_mng_mode(struct e1000_hw E1000_UNUSEDARG *hw)
 }
 
 /**
- *  e1000_null_update_mc - No-op function, return void
+ *  e1000_null_update_mc - No-op function, returns 0
  *  @hw: pointer to the HW structure
  *  @h: dummy variable
  *  @a: dummy variable
  **/
-void e1000_null_update_mc(struct e1000_hw E1000_UNUSEDARG *hw,
-			  u8 E1000_UNUSEDARG *h, u32 E1000_UNUSEDARG a)
+s32
+e1000_null_update_mc(struct e1000_hw *hw, u8 *h, u32 a)
 {
 	DEBUGFUNC("e1000_null_update_mc");
 	UNREFERENCED_3PARAMETER(hw, h, a);
-	return;
+	return E1000_SUCCESS;
 }
 
 /**
@@ -590,8 +590,9 @@ static void e1000_i21x_mta_workaround(struct e1000_hw *hw)
  *  Updates entire Multicast Table Array.
  *  The caller must have a packed mc_addr_list of multicast addresses.
  **/
-void e1000_update_mc_addr_list_generic(struct e1000_hw *hw,
-				       u8 *mc_addr_list, u32 mc_addr_count)
+s32
+e1000_update_mc_addr_list_generic(struct e1000_hw *hw, u8 *mc_addr_list,
+				  u32 mc_addr_count)
 {
 	u32 hash_value, hash_bit, hash_reg;
 	int i;
@@ -618,6 +619,8 @@ void e1000_update_mc_addr_list_generic(struct e1000_hw *hw,
 	E1000_WRITE_FLUSH(hw);
 	if (hw->mac.type == e1000_i210 || hw->mac.type == e1000_i211)
 		e1000_i21x_mta_workaround(hw);
+
+	return E1000_SUCCESS;
 }
 
 /**
