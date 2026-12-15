@@ -21,7 +21,8 @@ static inline void nbl_mbx_wr32(void *priv, u64 reg, u32 value)
 	struct nbl_hw_mgt *hw_mgt = (struct nbl_hw_mgt *)priv;
 
 	rte_write32(rte_cpu_to_le_32(value), ((hw_mgt)->mailbox_bar_hw_addr + (reg)));
-	rte_delay_us(NBL_DELAY_MIN_TIME_FOR_REGS);
+	/* Flush the posted mailbox write. */
+	rte_read32(hw_mgt->mailbox_bar_hw_addr + reg);
 }
 
 static void nbl_hw_read_mbx_regs(struct nbl_hw_mgt *hw_mgt, u64 reg,
