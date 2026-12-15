@@ -239,7 +239,8 @@ test_interrupt_close(void)
 }
 
 /**
- * Tests for rte_intr_rx_ctl() with two epoll instances.
+ * Tests for rte_intr_rx_ctl() with two epoll instances and with two
+ * vectors that share their fd.
  */
 static int
 test_interrupt_rx_ctl(void)
@@ -259,8 +260,9 @@ test_interrupt_rx_ctl(void)
 	fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
 	if (epfd < 0 || fd < 0 ||
 			rte_intr_type_set(intr_handle, RTE_INTR_HANDLE_EXT) ||
-			rte_intr_nb_efd_set(intr_handle, 1) ||
-			rte_intr_efds_index_set(intr_handle, 0, fd))
+			rte_intr_nb_efd_set(intr_handle, 2) ||
+			rte_intr_efds_index_set(intr_handle, 0, fd) ||
+			rte_intr_efds_index_set(intr_handle, 1, fd))
 		goto out;
 
 	if (rte_intr_rx_ctl(intr_handle, RTE_EPOLL_PER_THREAD,
@@ -280,10 +282,22 @@ test_interrupt_rx_ctl(void)
 	}
 
 	if (rte_intr_rx_ctl(intr_handle, RTE_EPOLL_PER_THREAD,
+			RTE_INTR_EVENT_ADD, vec + 1, NULL) != 0) {
+		printf("fail to add a vector that shares its fd\n");
+		goto out;
+	}
+	if (rte_intr_rx_ctl(intr_handle, RTE_EPOLL_PER_THREAD,
 			RTE_INTR_EVENT_DEL, vec, NULL) != 0) {
 		printf("fail to delete a vector\n");
 		goto out;
 	}
+	if (write(fd, &count, sizeof(count)) != sizeof(count) ||
+			rte_epoll_wait(RTE_EPOLL_PER_THREAD, &event, 1,
+				TEST_INTERRUPT_CHECK_INTERVAL) != 1) {
+		printf("a vector lost the fd that it shares\n");
+		goto out;
+	}
+
 	if (rte_intr_rx_ctl(intr_handle, epfd, RTE_INTR_EVENT_ADD, vec,
 			NULL) != 0) {
 		printf("fail to add a vector to another epoll instance\n");
@@ -300,6 +314,7 @@ test_interrupt_rx_ctl(void)
 out:
 	rte_intr_free_epoll_fd(intr_handle);
 	rte_intr_efds_index_set(intr_handle, 0, -1);
+	rte_intr_efds_index_set(intr_handle, 1, -1);
 	if (fd >= 0)
 		close(fd);
 	if (epfd >= 0)

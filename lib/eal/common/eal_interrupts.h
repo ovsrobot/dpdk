@@ -22,6 +22,7 @@ struct rte_intr_handle {
 		/**< Max vector count, default RTE_MAX_RXTX_INTR_VEC_ID */
 	int *efds;  /**< intr vectors/efds mapping */
 	struct rte_epoll_event *elist; /**< intr vector epoll event */
+	bool *elist_dup; /**< elist fd is a dup that EAL closes */
 	uint16_t vec_list_size;
 	int *intr_vec;                 /**< intr vector number array */
 };

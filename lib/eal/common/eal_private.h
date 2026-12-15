@@ -185,6 +185,24 @@ int rte_eal_tailqs_init(void);
  */
 int rte_eal_intr_init(void);
 
+struct rte_intr_handle;
+
+/**
+ * Tell whether the fd of an Rx interrupt event is a dup that EAL closes.
+ *
+ * This function is private to EAL.
+ */
+bool eal_intr_elist_dup_get(const struct rte_intr_handle *intr_handle,
+	int index);
+
+/**
+ * Record whether the fd of an Rx interrupt event is a dup that EAL closes.
+ *
+ * This function is private to EAL.
+ */
+void eal_intr_elist_dup_set(struct rte_intr_handle *intr_handle, int index,
+	bool dup);
+
 /**
  * Init alarm mechanism. This is to allow a callback be called after
  * specific time.

@@ -86,6 +86,19 @@ struct rte_intr_handle *rte_intr_instance_alloc(uint32_t flags)
 		goto fail;
 	}
 
+	if (uses_rte_memory) {
+		intr_handle->elist_dup = rte_zmalloc(NULL,
+			RTE_MAX_RXTX_INTR_VEC_ID * sizeof(bool), 0);
+	} else {
+		intr_handle->elist_dup = calloc(RTE_MAX_RXTX_INTR_VEC_ID,
+			sizeof(bool));
+	}
+	if (intr_handle->elist_dup == NULL) {
+		EAL_LOG(ERR, "fail to allocate event dup list");
+		rte_errno = ENOMEM;
+		goto fail;
+	}
+
 	intr_handle->fd = -1;
 	intr_handle->dev_fd = -1;
 	intr_handle->alloc_flags = flags;
@@ -95,9 +108,11 @@ struct rte_intr_handle *rte_intr_instance_alloc(uint32_t flags)
 fail:
 	if (uses_rte_memory) {
 		rte_free(intr_handle->efds);
+		rte_free(intr_handle->elist);
 		rte_free(intr_handle);
 	} else {
 		free(intr_handle->efds);
+		free(intr_handle->elist);
 		free(intr_handle);
 	}
 	return NULL;
@@ -108,6 +123,7 @@ int rte_intr_event_list_update(struct rte_intr_handle *intr_handle, int size)
 {
 	struct rte_epoll_event *tmp_elist;
 	bool uses_rte_memory;
+	bool *tmp_dup;
 	int *tmp_efds;
 
 	CHECK_VALID_INTR_HANDLE(intr_handle);
@@ -149,6 +165,21 @@ int rte_intr_event_list_update(struct rte_intr_handle *intr_handle, int size)
 	}
 	intr_handle->elist = tmp_elist;
 
+	if (uses_rte_memory) {
+		tmp_dup = rte_realloc(intr_handle->elist_dup,
+			size * sizeof(bool), 0);
+	} else {
+		tmp_dup = realloc(intr_handle->elist_dup, size * sizeof(bool));
+	}
+	if (tmp_dup == NULL) {
+		EAL_LOG(ERR, "Failed to realloc the event dup list");
+		rte_errno = ENOMEM;
+		goto fail;
+	}
+	intr_handle->elist_dup = tmp_dup;
+	for (int i = intr_handle->nb_intr; i < size; i++)
+		intr_handle->elist_dup[i] = false;
+
 	intr_handle->nb_intr = size;
 
 	return 0;
@@ -175,10 +206,12 @@ void rte_intr_instance_free(struct rte_intr_handle *intr_handle)
 	if (RTE_INTR_INSTANCE_USES_RTE_MEMORY(intr_handle->alloc_flags)) {
 		rte_free(intr_handle->efds);
 		rte_free(intr_handle->elist);
+		rte_free(intr_handle->elist_dup);
 		rte_free(intr_handle);
 	} else {
 		free(intr_handle->efds);
 		free(intr_handle->elist);
+		free(intr_handle->elist_dup);
 		free(intr_handle);
 	}
 }
@@ -433,6 +466,21 @@ int rte_intr_elist_index_set(struct rte_intr_handle *intr_handle,
 	return 0;
 fail:
 	return -rte_errno;
+}
+
+bool
+eal_intr_elist_dup_get(const struct rte_intr_handle *intr_handle, int index)
+{
+	return intr_handle != NULL && index >= 0 &&
+		index < intr_handle->nb_intr && intr_handle->elist_dup[index];
+}
+
+void
+eal_intr_elist_dup_set(struct rte_intr_handle *intr_handle, int index,
+		bool dup)
+{
+	if (intr_handle != NULL && index >= 0 && index < intr_handle->nb_intr)
+		intr_handle->elist_dup[index] = dup;
 }
 
 RTE_EXPORT_INTERNAL_SYMBOL(rte_intr_vec_list_alloc)
