@@ -101,8 +101,8 @@ int rte_get_tx_ol_flag_list(uint64_t mask, char *buf, size_t buflen);
  * Prefetch the first part of the mbuf
  *
  * The first 64 bytes of the mbuf corresponds to fields that are used early
- * in the receive path. If the cache line of the architecture is higher than
- * 64B, the second part will also be prefetched.
+ * in the receive path. With a 128-byte L1D cache line, one prefetch
+ * targets both parts.
  *
  * @param m
  *   The pointer to the mbuf.
@@ -117,9 +117,8 @@ rte_mbuf_prefetch_part1(struct rte_mbuf *m)
  * Prefetch the second part of the mbuf
  *
  * The next 64 bytes of the mbuf corresponds to fields that are used in the
- * transmit path. If the cache line of the architecture is higher than 64B,
- * this function does nothing as it is expected that the full mbuf is
- * already in cache.
+ * transmit path. Skip the second prefetch if the configured L1D cache
+ * line covers both parts.
  *
  * @param m
  *   The pointer to the mbuf.
@@ -127,7 +126,7 @@ rte_mbuf_prefetch_part1(struct rte_mbuf *m)
 static inline void
 rte_mbuf_prefetch_part2(struct rte_mbuf *m)
 {
-#if RTE_CACHE_LINE_SIZE == 64
+#if RTE_CACHE0_LINE_SIZE == 64
 	rte_prefetch0(RTE_PTR_ADD(m, RTE_CACHE_LINE_MIN_SIZE));
 #else
 	RTE_SET_USED(m);
