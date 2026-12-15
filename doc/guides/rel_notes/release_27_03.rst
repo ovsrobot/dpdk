@@ -55,6 +55,13 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added deferred enqueue API in graph library.**
+
+  Added ``rte_node_deferred_init()``, ``rte_node_deferred_enqueue()`` and
+  ``rte_node_deferred_flush()`` to enqueue objects in runs going to the same
+  next node, with zero-copy stream move when all objects go to the same one.
+  The built-in nodes of the node library use this API.
+
 
 Removed Items
 -------------

@@ -386,6 +386,27 @@ Example of intermediate node implementation with home run:
 
 #. Update the ``node->ctx`` with more probable next node.
 
+Deferred enqueue:
+^^^^^^^^^^^^^^^^^
+
+The ``rte_node_deferred_*()`` functions implement home run without
+speculation. A ``struct rte_node_deferred`` declared on the stack of the
+process function tracks runs of consecutive objects going to the same next
+node:
+
+#. Initialize the state with ``rte_node_deferred_init()``.
+
+#. For each object ``node->objs[i]``, call
+   ``rte_node_deferred_enqueue(graph, node, &d, next, i)``. When ``next``
+   differs from the edge of the current run, the run is enqueued in bulk.
+
+#. Before returning, call ``rte_node_deferred_flush()``. If all objects went
+   to the same next node, the stream is moved with
+   ``rte_node_next_stream_move()``. Otherwise the last run is enqueued.
+
+Every object must be accounted exactly once, by increasing index, and must not
+be enqueued with any other function.
+
 Graph object memory layout
 --------------------------
 

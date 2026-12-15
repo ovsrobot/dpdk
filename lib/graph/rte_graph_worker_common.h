@@ -265,6 +265,7 @@ __rte_node_process(struct rte_graph *graph, struct rte_node *node)
 	} else {
 		node->process(graph, node, objs, node->idx);
 	}
+
 	node->idx = 0;
 }
 
@@ -483,6 +484,8 @@ rte_node_enqueue_x4(struct rte_graph *graph, struct rte_node *node,
 	node->idx = idx;
 }
 
+static inline void rte_node_next_stream_move(struct rte_graph *, struct rte_node *, rte_edge_t);
+
 /**
  * Enqueue objs to multiple next nodes for further processing and
  * set the next nodes to pending state in the scheduling bitmap.
@@ -620,6 +623,114 @@ rte_node_next_stream_move(struct rte_graph *graph, struct rte_node *src,
 	} else { /* Move the objects from src node to dst node */
 		rte_node_enqueue(graph, src, next, src->objs, src->idx);
 	}
+}
+
+/**
+ * Deferred enqueue state.
+ *
+ * Must be declared on the stack of the node process function, initialized
+ * with rte_node_deferred_init() and flushed with rte_node_deferred_flush().
+ */
+struct rte_node_deferred {
+	rte_edge_t last_edge;	/**< Edge of the current run. */
+	uint16_t run_start;	/**< Index in node->objs[] of the run start. */
+};
+
+/**
+ * Initialize a deferred enqueue state.
+ *
+ * @param d
+ *   Deferred enqueue state.
+ */
+__rte_experimental
+static inline void
+rte_node_deferred_init(struct rte_node_deferred *d)
+{
+	d->last_edge = RTE_EDGE_ID_INVALID;
+	d->run_start = 0;
+}
+
+/**
+ * @internal
+ * Enqueue node->objs[start, end) to an edge.
+ */
+static inline void
+__rte_node_deferred_run(struct rte_graph *graph, struct rte_node *node,
+			rte_edge_t edge, uint16_t start, uint16_t end)
+{
+	if (end == start + 1)
+		rte_node_enqueue_x1(graph, node, edge, node->objs[start]);
+	else if (end > start)
+		rte_node_enqueue(graph, node, edge, &node->objs[start],
+				 end - start);
+}
+
+/**
+ * Enqueue node->objs[idx] to a next node in a deferred manner.
+ *
+ * Runs of consecutive objects going to the same edge are tracked in the
+ * deferred state. When the edge changes, the previous run is enqueued in
+ * bulk. rte_node_deferred_flush() enqueues the last run. When all objects
+ * go to the same edge, rte_node_next_stream_move() is used, which swaps
+ * pointers instead of copying.
+ *
+ * Every object in node->objs[] must be accounted exactly once, by increasing
+ * idx, and must not be enqueued with any other function. idx does not need
+ * to be consecutive between calls (e.g. 0, 4, 8, ... to process batches of
+ * 4): all objects from the previous idx up to the current one are part of
+ * the current run until the edge changes.
+ *
+ * @param graph
+ *   Graph pointer passed to the process function.
+ * @param node
+ *   Node pointer passed to the process function.
+ * @param d
+ *   Deferred enqueue state initialized with rte_node_deferred_init().
+ * @param next
+ *   Next node edge index.
+ * @param idx
+ *   Index of the object in node->objs[].
+ *
+ * @see rte_node_deferred_flush().
+ */
+__rte_experimental
+static inline void
+rte_node_deferred_enqueue(struct rte_graph *graph, struct rte_node *node,
+			  struct rte_node_deferred *d, rte_edge_t next,
+			  uint16_t idx)
+{
+	if (next != d->last_edge) {
+		__rte_node_deferred_run(graph, node, d->last_edge,
+					d->run_start, idx);
+		d->run_start = idx;
+		d->last_edge = next;
+	}
+}
+
+/**
+ * Enqueue the last run of objects.
+ *
+ * Must be called once before the process function returns.
+ *
+ * @param graph
+ *   Graph pointer passed to the process function.
+ * @param node
+ *   Node pointer passed to the process function.
+ * @param d
+ *   Deferred enqueue state initialized with rte_node_deferred_init().
+ */
+__rte_experimental
+static inline void
+rte_node_deferred_flush(struct rte_graph *graph, struct rte_node *node,
+			struct rte_node_deferred *d)
+{
+	if (d->last_edge == RTE_EDGE_ID_INVALID)
+		return;
+	if (likely(d->run_start == 0))
+		rte_node_next_stream_move(graph, node, d->last_edge);
+	else
+		__rte_node_deferred_run(graph, node, d->last_edge,
+					d->run_start, node->idx);
 }
 
 /**
