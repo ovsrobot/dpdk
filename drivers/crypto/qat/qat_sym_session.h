@@ -72,6 +72,10 @@
 #define QAT_SM3_BLOCK_SIZE	64
 #define QAT_SHA_CBLOCK 64
 #define QAT_SHA512_CBLOCK 128
+#define QAT_SHA3_224_CBLOCK 144
+#define QAT_SHA3_256_CBLOCK 136
+#define QAT_SHA3_384_CBLOCK 104
+#define QAT_SHA3_512_CBLOCK 72
 #define QAT_MD5_CBLOCK 64
 
 enum qat_sym_proto_flag {
@@ -241,6 +245,8 @@ int
 qat_security_session_destroy(void *dev, struct rte_security_session *sess);
 unsigned int
 qat_security_session_get_size(void *dev __rte_unused);
+int
+qat_hash_get_block_size(enum icp_qat_hw_auth_algo qat_hash_alg);
 
 int
 qat_sym_aes_ipsecmb_job(uint8_t *in, uint8_t *out, IMB_MGR *m,

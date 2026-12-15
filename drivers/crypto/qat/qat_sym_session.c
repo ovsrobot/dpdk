@@ -962,6 +962,18 @@ qat_sym_session_configure_auth(struct rte_cryptodev *dev,
 	case RTE_CRYPTO_AUTH_SHA512_HMAC:
 		session->qat_hash_alg = ICP_QAT_HW_AUTH_ALGO_SHA512;
 		break;
+	case RTE_CRYPTO_AUTH_SHA3_224_HMAC:
+		session->qat_hash_alg = ICP_QAT_HW_AUTH_ALGO_SHA3_224;
+		break;
+	case RTE_CRYPTO_AUTH_SHA3_256_HMAC:
+		session->qat_hash_alg = ICP_QAT_HW_AUTH_ALGO_SHA3_256;
+		break;
+	case RTE_CRYPTO_AUTH_SHA3_384_HMAC:
+		session->qat_hash_alg = ICP_QAT_HW_AUTH_ALGO_SHA3_384;
+		break;
+	case RTE_CRYPTO_AUTH_SHA3_512_HMAC:
+		session->qat_hash_alg = ICP_QAT_HW_AUTH_ALGO_SHA3_512;
+		break;
 	case RTE_CRYPTO_AUTH_AES_XCBC_MAC:
 		session->qat_hash_alg = ICP_QAT_HW_AUTH_ALGO_AES_XCBC_MAC;
 		break;
@@ -1404,7 +1416,7 @@ static int qat_hash_get_digest_size(enum icp_qat_hw_auth_algo qat_hash_alg)
 }
 
 /* returns block size in byes per hash algo */
-static int qat_hash_get_block_size(enum icp_qat_hw_auth_algo qat_hash_alg)
+int qat_hash_get_block_size(enum icp_qat_hw_auth_algo qat_hash_alg)
 {
 	switch (qat_hash_alg) {
 	case ICP_QAT_HW_AUTH_ALGO_SHA1:
@@ -1414,6 +1426,14 @@ static int qat_hash_get_block_size(enum icp_qat_hw_auth_algo qat_hash_alg)
 	case ICP_QAT_HW_AUTH_ALGO_SHA384:
 	case ICP_QAT_HW_AUTH_ALGO_SHA512:
 		return QAT_SHA512_CBLOCK;
+	case ICP_QAT_HW_AUTH_ALGO_SHA3_224:
+		return QAT_SHA3_224_CBLOCK;
+	case ICP_QAT_HW_AUTH_ALGO_SHA3_256:
+		return QAT_SHA3_256_CBLOCK;
+	case ICP_QAT_HW_AUTH_ALGO_SHA3_384:
+		return QAT_SHA3_384_CBLOCK;
+	case ICP_QAT_HW_AUTH_ALGO_SHA3_512:
+		return QAT_SHA3_512_CBLOCK;
 	case ICP_QAT_HW_AUTH_ALGO_GALOIS_128:
 		return 16;
 	case ICP_QAT_HW_AUTH_ALGO_AES_XCBC_MAC:
