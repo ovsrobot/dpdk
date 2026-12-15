@@ -502,13 +502,13 @@ bnxt_pmd_global_reg_hndl_to_data(uint64_t handle, uint16_t *port,
 				 uint8_t *upar_id, uint8_t *type,
 				 uint16_t *udp_port)
 {
-	*type    = (handle >> ULP_GLOBAL_TUNNEL_TYPE_SHIFT) &
+	*type    = ((uint64_t)handle >> ULP_GLOBAL_TUNNEL_TYPE_SHIFT) &
 		   ULP_GLOBAL_TUNNEL_TYPE_MASK;
-	*upar_id = (handle >> ULP_GLOBAL_TUNNEL_UPARID_SHIFT) &
+	*upar_id = ((uint64_t)handle >> ULP_GLOBAL_TUNNEL_UPARID_SHIFT) &
 		   ULP_GLOBAL_TUNNEL_UPARID_MASK;
-	*port    = (handle >> ULP_GLOBAL_TUNNEL_PORT_ID_SHIFT) &
+	*port    = ((uint64_t)handle >> ULP_GLOBAL_TUNNEL_PORT_ID_SHIFT) &
 		   ULP_GLOBAL_TUNNEL_PORT_ID_MASK;
-	*udp_port = (handle >> ULP_GLOBAL_TUNNEL_UDP_PORT_SHIFT) &
+	*udp_port = ((uint64_t)handle >> ULP_GLOBAL_TUNNEL_UDP_PORT_SHIFT) &
 		   ULP_GLOBAL_TUNNEL_UDP_PORT_MASK;
 }
 
@@ -519,13 +519,13 @@ bnxt_pmd_global_reg_data_to_hndl(uint16_t port_id, uint8_t upar_id,
 				 uint64_t *handle)
 {
 	*handle = 0;
-	*handle	|=  (udp_port & ULP_GLOBAL_TUNNEL_UDP_PORT_MASK);
+	*handle	|=  ((uint64_t)udp_port & ULP_GLOBAL_TUNNEL_UDP_PORT_MASK);
 	*handle	<<= ULP_GLOBAL_TUNNEL_UDP_PORT_SHIFT;
-	*handle	|=  (port_id & ULP_GLOBAL_TUNNEL_PORT_ID_MASK) <<
+	*handle	|=  ((uint64_t)port_id & ULP_GLOBAL_TUNNEL_PORT_ID_MASK) <<
 		ULP_GLOBAL_TUNNEL_PORT_ID_SHIFT;
-	*handle	|= (upar_id & ULP_GLOBAL_TUNNEL_UPARID_MASK) <<
+	*handle	|= ((uint64_t)upar_id & ULP_GLOBAL_TUNNEL_UPARID_MASK) <<
 		ULP_GLOBAL_TUNNEL_UPARID_SHIFT;
-	*handle |= (type & ULP_GLOBAL_TUNNEL_TYPE_MASK);
+	*handle |= ((uint64_t)type & ULP_GLOBAL_TUNNEL_TYPE_MASK);
 }
 
 /* Sets or resets the tunnel ports.
