@@ -158,7 +158,11 @@ struct qat_sym_session {
 	alignas(16) uint32_t dust[4 * 15];
 	uint8_t docsis_key_len;
 #endif
+#ifdef RTE_QAT_IPSECMB
+	IMB_MGR *qat_mb_mgr;
+#endif
 };
+
 
 int
 qat_sym_session_configure(struct rte_cryptodev *dev,
@@ -237,5 +241,9 @@ int
 qat_security_session_destroy(void *dev, struct rte_security_session *sess);
 unsigned int
 qat_security_session_get_size(void *dev __rte_unused);
+
+int
+qat_sym_aes_ipsecmb_job(uint8_t *in, uint8_t *out, IMB_MGR *m,
+		const uint8_t *key, uint16_t auth_keylen);
 
 #endif /* _QAT_SYM_SESSION_H_ */

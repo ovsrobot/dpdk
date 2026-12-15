@@ -60,6 +60,12 @@ static struct rte_cryptodev_capabilities qat_sym_crypto_caps_gen6[] = {
 		CAP_SET(block_size, 16),
 		CAP_RNG(key_size, 16, 32, 16), CAP_RNG(digest_size, 8, 16, 4),
 		CAP_RNG(aad_size, 0, 240, 1), CAP_RNG(iv_size, 12, 12, 12)),
+#ifdef RTE_QAT_IPSECMB
+/*IPSec MB required to pre-compute the AES-XTS tweak */
+	QAT_SYM_CIPHER_CAP(AES_XTS,
+		CAP_SET(block_size, 16),
+		CAP_RNG(key_size, 32, 64, 32), CAP_RNG(iv_size, 16, 16, 0)),
+#endif
 	QAT_SYM_AEAD_CAP(CHACHA20_POLY1305,
 		CAP_SET(block_size, 64),
 		CAP_RNG(key_size, 32, 32, 0),

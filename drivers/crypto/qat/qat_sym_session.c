@@ -304,6 +304,10 @@ qat_sym_session_clear(struct rte_cryptodev *dev __rte_unused,
 	if (s->mb_mgr)
 		free_mb_mgr(s->mb_mgr);
 #endif
+#ifdef RTE_QAT_IPSECMB
+	if (s->qat_mb_mgr)
+		free_mb_mgr(s->qat_mb_mgr);
+#endif
 }
 
 static int
@@ -574,6 +578,15 @@ qat_sym_session_configure_cipher(struct rte_cryptodev *dev,
 			goto error_out;
 		}
 		session->qat_mode = ICP_QAT_HW_CIPHER_XTS_MODE;
+		session->is_ucs = qat_check_ucs(qat_dev_gen);
+#ifdef RTE_QAT_IPSECMB
+		if (session->is_ucs) {
+			session->qat_mb_mgr = alloc_mb_mgr(0);
+			if (session->qat_mb_mgr == NULL)
+				return -ENOMEM;
+			init_mb_mgr_auto(session->qat_mb_mgr, NULL);
+		}
+#endif
 		break;
 	case RTE_CRYPTO_CIPHER_SM4_ECB:
 		session->qat_cipher_alg = ICP_QAT_HW_CIPHER_ALGO_SM4;
@@ -639,6 +652,12 @@ error_out:
 		session->mb_mgr = NULL;
 	}
 
+#endif
+#ifdef RTE_QAT_IPSECMB
+	if (session->qat_mb_mgr) {
+		free_mb_mgr(session->qat_mb_mgr);
+		session->qat_mb_mgr = NULL;
+	}
 #endif
 	return ret;
 }
@@ -1425,7 +1444,7 @@ static int qat_hash_get_block_size(enum icp_qat_hw_auth_algo qat_hash_alg)
  * OpenSSL is only used for DOCSIS BPI cipher fallback (via EVP API)
  */
 
-static int aes_ipsecmb_job(uint8_t *in, uint8_t *out, IMB_MGR *m,
+int qat_sym_aes_ipsecmb_job(uint8_t *in, uint8_t *out, IMB_MGR *m,
 		const uint8_t *key, uint16_t auth_keylen)
 {
 	int err;
@@ -1587,7 +1606,7 @@ static int qat_sym_do_precomputes_ipsec_mb(enum icp_qat_hw_auth_algo hash_alg,
 		rte_memcpy(input, qat_aes_xcbc_key_seed,
 				ICP_QAT_HW_AES_XCBC_MAC_STATE2_SZ);
 		for (i = 0; i < HASH_XCBC_PRECOMP_KEY_NUM; i++) {
-			if (aes_ipsecmb_job(input, out, m, auth_key, auth_keylen)) {
+			if (qat_sym_aes_ipsecmb_job(input, out, m, auth_key, auth_keylen)) {
 				memset(input -
 				   (i * ICP_QAT_HW_AES_XCBC_MAC_KEY_SZ),
 				  0, ICP_QAT_HW_AES_XCBC_MAC_STATE2_SZ);
@@ -1608,7 +1627,7 @@ static int qat_sym_do_precomputes_ipsec_mb(enum icp_qat_hw_auth_algo hash_alg,
 		memset(p_state_buf, 0, ICP_QAT_HW_GALOIS_H_SZ +
 				ICP_QAT_HW_GALOIS_LEN_A_SZ +
 				ICP_QAT_HW_GALOIS_E_CTR0_SZ);
-		if (aes_ipsecmb_job(in, out, m, auth_key, auth_keylen)) {
+		if (qat_sym_aes_ipsecmb_job(in, out, m, auth_key, auth_keylen)) {
 			ret = -EFAULT;
 			goto out;
 		}
@@ -1993,6 +2012,12 @@ int qat_sym_cd_cipher_set(struct qat_sym_session *cdesc,
 		if (!cdesc->is_gmac) {
 			req_ucs->spc_aad_sz = cdesc->aad_len;
 			req_ucs->spc_aad_offset = 0;
+		}
+		if (cdesc->qat_mode == ICP_QAT_HW_CIPHER_XTS_MODE) {
+			/* Half the total key size for XTS mode. It was still copied
+			 * in full earlier because the second half is needed later
+			 */
+			total_key_size = total_key_size / 2;
 		}
 	} else if (cdesc->is_single_pass) {
 		req_cipher->spc_aad_sz = cdesc->aad_len;

@@ -248,6 +248,18 @@ qat_sym_build_op_cipher_gen1(void *in_op, struct qat_sym_session *ctx,
 		return -EINVAL;
 	}
 
+#ifdef RTE_QAT_IPSECMB
+	/* Replace the IV with the pre-computed AES-XTS tweak */
+	if (ctx->is_ucs && ctx->qat_mode == ICP_QAT_HW_CIPHER_XTS_MODE)	{
+		struct icp_qat_fw_cipher_cd_ctrl_hdr *cc = (void *)&req->cd_ctrl;
+		uint8_t key_size = cc->cipher_key_sz << 3;
+		uint8_t *key = &((uint8_t *)&ctx->cd)[16 + key_size];
+		if (qat_sym_aes_ipsecmb_job(cipher_iv.va, cipher_iv.va,
+				ctx->qat_mb_mgr, key, key_size))
+			return -EFAULT;
+	}
+#endif
+
 	enqueue_one_cipher_job_gen1(ctx, req, &cipher_iv, ofs, total_len, op_cookie);
 
 	qat_sym_debug_log_dump(req, ctx, in_sgl.vec, in_sgl.num, &cipher_iv,
@@ -516,6 +528,18 @@ qat_sym_dp_enqueue_single_cipher_gen1(void *qp_data, uint8_t *drv_ctx,
 	if (unlikely(data_len < 0))
 		return -1;
 
+#ifdef RTE_QAT_IPSECMB
+	/* Replace the IV with the pre-computed AES-XTS tweak */
+	if (ctx->is_ucs && ctx->qat_mode == ICP_QAT_HW_CIPHER_XTS_MODE)	{
+		struct icp_qat_fw_cipher_cd_ctrl_hdr *cc = (void *)&req->cd_ctrl;
+		uint8_t key_size = cc->cipher_key_sz << 3;
+		uint8_t *key = &((uint8_t *)&ctx->cd)[16 + key_size];
+		if (qat_sym_aes_ipsecmb_job(iv->va, iv->va, ctx->qat_mb_mgr,
+				key, key_size))
+			return -EFAULT;
+	}
+#endif
+
 	enqueue_one_cipher_job_gen1(ctx, req, iv, ofs, (uint32_t)data_len, cookie);
 
 	qat_sym_debug_log_dump(req, ctx, data, n_data_vecs, iv,
@@ -576,6 +600,20 @@ qat_sym_dp_enqueue_cipher_jobs_gen1(void *qp_data, uint8_t *drv_ctx,
 
 		if (unlikely(data_len < 0 || error))
 			break;
+
+#ifdef RTE_QAT_IPSECMB
+		/* Replace the IV with the pre-computed AES-XTS tweak */
+		if (ctx->is_ucs && ctx->qat_mode == ICP_QAT_HW_CIPHER_XTS_MODE)	{
+			struct icp_qat_fw_cipher_cd_ctrl_hdr *cc = (void *)&req->cd_ctrl;
+			uint8_t key_size = cc->cipher_key_sz << 3;
+			uint8_t *key = &((uint8_t *)&ctx->cd)[16 + key_size];
+			if (qat_sym_aes_ipsecmb_job(vec->iv[i].va, vec->iv[i].va, ctx->qat_mb_mgr,
+					key, key_size)) {
+				*status = -EFAULT;
+				return 0;
+			}
+		}
+#endif
 
 		enqueue_one_cipher_job_gen1(ctx, req, &vec->iv[i], ofs,
 			(uint32_t)data_len, cookie);
