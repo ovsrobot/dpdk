@@ -14,11 +14,13 @@ __FBSDID("$FreeBSD$");
 #include <sys/lock.h>
 #include <sys/rwlock.h>
 #include <sys/proc.h>
+#include <sys/sysctl.h>
 
 #include <machine/bus.h>
 #include <dev/pci/pcivar.h> /* For pci_get macros! */
 #include <dev/pci/pcireg.h> /* The softc holds our per-instance data. */
 #include <vm/vm.h>
+#include <vm/pmap.h>
 #include <vm/uma.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
@@ -31,6 +33,25 @@ __FBSDID("$FreeBSD$");
 static device_t detached_devices[MAX_DETACHED_DEVICES] = {};
 static int num_detached = 0;
 
+/*
+ * Write-combining (WC) for PCI memory BARs (ENA LLQ, etc.).
+ * Fail-closed: both tunables default to 0. WC only when
+ * wc_activate != 0, the corresponding wc_bar_mask bit is set, and the
+ * BAR is prefetchable memory (PCIM_BAR_MEM_PREFETCH). Mask 0 selects
+ * no BARs. ENA LLQ requires wc_activate=1 and wc_bar_mask=0x4 (BAR2).
+ * Both are loader tunables, readable at runtime with sysctl.
+ */
+static SYSCTL_NODE(_hw, OID_AUTO, nic_uio, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+	    "nic_uio driver parameters");
+
+static int nic_uio_wc_activate;
+SYSCTL_INT(_hw_nic_uio, OID_AUTO, wc_activate, CTLFLAG_RDTUN,
+	    &nic_uio_wc_activate, 0, "Enable write-combining on selected BARs");
+
+static int nic_uio_wc_bar_mask;
+SYSCTL_INT(_hw_nic_uio, OID_AUTO, wc_bar_mask, CTLFLAG_RDTUN,
+	    &nic_uio_wc_bar_mask, 0, "Bit mask of BARs eligible for write-combining");
+
 struct nic_uio_softc {
 	device_t        dev_t;
 	struct cdev     *my_cdev;
@@ -38,6 +59,7 @@ struct nic_uio_softc {
 	struct resource *bar_res[MAX_BARS];
 	u_long           bar_start[MAX_BARS];
 	u_long           bar_size[MAX_BARS];
+	bool             bar_wc[MAX_BARS];
 };
 
 /* Function prototypes */
@@ -87,11 +109,91 @@ DRIVER_MODULE(nic_uio, pci, nic_uio_driver, nic_uio_devclass, nic_uio_modevent, 
 DRIVER_MODULE(nic_uio, pci, nic_uio_driver, nic_uio_modevent, 0);
 #endif
 
+/*
+ * Compat: FreeBSD 16+ (>= 1600016) takes void *; 14/15 need vm_offset_t.
+ */
+static inline int
+nic_uio_pmap_change_attr(void *va, vm_size_t len, int mode)
+{
+#if __FreeBSD_version >= 1600016
+	return pmap_change_attr(va, len, mode);
+#else
+	return pmap_change_attr((vm_offset_t)va, len, mode);
+#endif
+}
+
+/* True if WC should be attempted for this BAR (config dword given). */
+static bool
+nic_uio_wc_wanted(unsigned int bar, uint32_t bar_val)
+{
+	if (nic_uio_wc_activate == 0)
+		return false;
+	if ((nic_uio_wc_bar_mask & (1U << bar)) == 0)
+		return false;
+	if (PCI_BAR_IO(bar_val) != 0)
+		return false;
+	if ((bar_val & PCIM_BAR_MEM_PREFETCH) == 0)
+		return false;
+	return true;
+}
+
+static void
+nic_uio_try_enable_wc(struct nic_uio_softc *sc, unsigned int bar)
+{
+#if defined(__i386) || defined(__amd64) || defined(__aarch64__)
+	int error;
+
+	error = nic_uio_pmap_change_attr(
+	    rman_get_virtual(sc->bar_res[bar]),
+	    rman_get_size(sc->bar_res[bar]),
+	    VM_MEMATTR_WRITE_COMBINING);
+	if (error == 0) {
+		sc->bar_wc[bar] = true;
+		device_printf(sc->dev_t,
+		    "Enabled write-combining on BAR %u\n", bar);
+	} else {
+		device_printf(sc->dev_t,
+		    "Failed to enable write-combining on BAR %u: %d\n",
+		    bar, error);
+	}
+#else
+	device_printf(sc->dev_t,
+	    "Write-combining not supported on this architecture\n");
+#endif
+}
+
 static int
 nic_uio_mmap(struct cdev *cdev, vm_ooffset_t offset, vm_paddr_t *paddr,
 		int prot, vm_memattr_t *memattr)
 {
+	struct nic_uio_softc *sc = cdev->si_drv1;
+	int i;
+
 	*paddr = offset;
+
+	/*
+	 * Match kernel mapping attribute (PAT aliasing). WC only on arches
+	 * that define VM_MEMATTR_WRITE_COMBINING (ena(4) arch macros).
+	 */
+#if defined(__i386) || defined(__amd64) || defined(__aarch64__)
+	if (sc != NULL) {
+		for (i = 0; i < MAX_BARS; i++) {
+			if (sc->bar_res[i] == NULL || !sc->bar_wc[i])
+				continue;
+			if (offset >= (vm_ooffset_t)sc->bar_start[i] &&
+			    offset < (vm_ooffset_t)(sc->bar_start[i] +
+				sc->bar_size[i])) {
+				*memattr = VM_MEMATTR_WRITE_COMBINING;
+				break;
+			}
+		}
+	}
+#else
+	(void)sc;
+	(void)i;
+	(void)memattr;
+#endif
+
 	return 0;
 }
 
@@ -106,19 +208,27 @@ nic_uio_mmap_single(struct cdev *cdev, vm_ooffset_t *offset, vm_size_t size,
 	 */
 	unsigned bar = *offset/PAGE_SIZE;
 	struct nic_uio_softc *sc = cdev->si_drv1;
+	uint32_t bar_val;
 
 	if (bar >= MAX_BARS)
 		return EINVAL;
 
 	if (sc->bar_res[bar] == NULL) {
 		sc->bar_id[bar] = PCIR_BAR(bar);
+		bar_val = pci_read_config(sc->dev_t, sc->bar_id[bar], 4);
 
-		if (PCI_BAR_IO(pci_read_config(sc->dev_t, sc->bar_id[bar], 4)))
-			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t, SYS_RES_IOPORT,
-					&sc->bar_id[bar], RF_ACTIVE);
-		else
-			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t, SYS_RES_MEMORY,
-					&sc->bar_id[bar], RF_ACTIVE);
+		if (PCI_BAR_IO(bar_val)) {
+			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t,
+					SYS_RES_IOPORT, &sc->bar_id[bar],
+					RF_ACTIVE);
+		} else {
+			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t,
+					SYS_RES_MEMORY, &sc->bar_id[bar],
+					RF_ACTIVE);
+			if (sc->bar_res[bar] != NULL &&
+			    nic_uio_wc_wanted(bar, bar_val))
+				nic_uio_try_enable_wc(sc, bar);
+		}
 	}
 	if (sc->bar_res[bar] == NULL)
 		return ENXIO;
