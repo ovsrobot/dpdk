@@ -1186,9 +1186,10 @@ rte_bbdev_queue_intr_ctl(uint16_t dev_id, uint16_t queue_id, int epfd, int op,
 	vec = rte_intr_vec_list_index_get(intr_handle, queue_id);
 	ret = rte_intr_rx_ctl(intr_handle, epfd, op, vec, data);
 	if (ret && (ret != -EEXIST)) {
-		rte_bbdev_log(ERR,
-				"dev %u q %u int ctl error op %d epfd %d vec %u",
-				dev_id, queue_id, op, epfd, vec);
+		if (ret != -EBUSY)
+			rte_bbdev_log(ERR,
+					"dev %u q %u int ctl error op %d epfd %d vec %u",
+					dev_id, queue_id, op, epfd, vec);
 		return ret;
 	}
 

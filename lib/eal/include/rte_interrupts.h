@@ -348,6 +348,9 @@ rte_intr_tls_epfd(void);
  *   User raw data.
  * @return
  *   - On success, zero.
+ *   - (-EEXIST) if the vector was already added to this epoll instance.
+ *   - (-EBUSY) if the vector was added to another epoll instance:
+ *     RTE_INTR_EVENT_DEL removes it from there.
  *   - On failure, a negative value.
  */
 __rte_internal

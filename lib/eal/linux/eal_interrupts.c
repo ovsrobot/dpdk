@@ -1494,9 +1494,16 @@ rte_intr_rx_ctl(struct rte_intr_handle *intr_handle, int epfd,
 	switch (op) {
 	case RTE_INTR_EVENT_ADD:
 		epfd_op = EPOLL_CTL_ADD;
+		if (epfd == RTE_EPOLL_PER_THREAD)
+			epfd = rte_intr_tls_epfd();
 		rev = rte_intr_elist_index_get(intr_handle, efd_idx);
 		if (rte_atomic_load_explicit(&rev->status,
 				rte_memory_order_relaxed) != RTE_EPOLL_INVALID) {
+			if (rev->epfd != epfd) {
+				EAL_LOG(INFO, "Event already added to epfd %d.",
+					rev->epfd);
+				return -EBUSY;
+			}
 			EAL_LOG(INFO, "Event already been added.");
 			return -EEXIST;
 		}

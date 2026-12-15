@@ -1090,6 +1090,8 @@ rte_bbdev_queue_intr_disable(uint16_t dev_id, uint16_t queue_id);
  * @return
  *   - 0 on success
  *   - ENOTSUP if interrupts are not supported by the identified device
+ *   - (-EBUSY) if the queue was added to another epoll instance:
+ *     RTE_INTR_EVENT_DEL removes it from there.
  *   - negative value on failure - as returned from PMD
  */
 int

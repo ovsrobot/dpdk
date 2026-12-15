@@ -4276,6 +4276,8 @@ int rte_eth_dev_rx_intr_ctl(uint16_t port_id, int epfd, int op, void *data);
  *   User raw data.
  * @return
  *   - On success, zero.
+ *   - (-EBUSY) if the queue was added to another epoll instance:
+ *     RTE_INTR_EVENT_DEL removes it from there.
  *   - On failure, a negative value.
  */
 int rte_eth_dev_rx_intr_ctl_q(uint16_t port_id, uint16_t queue_id,

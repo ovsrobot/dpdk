@@ -84,6 +84,14 @@ API Changes
    Also, make sure to start the actual text at the margin.
    =======================================================
 
+* ethdev: ``rte_eth_dev_rx_intr_ctl_q()`` returns ``-EBUSY`` when adding
+  a queue that was added to another epoll instance.
+  It returned 0 without adding it.
+
+* bbdev: ``rte_bbdev_queue_intr_ctl()`` returns ``-EBUSY`` when adding
+  a queue that was added to another epoll instance.
+  It returned 0 without adding it.
+
 
 ABI Changes
 -----------

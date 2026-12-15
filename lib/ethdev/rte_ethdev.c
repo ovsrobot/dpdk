@@ -6100,9 +6100,10 @@ rte_eth_dev_rx_intr_ctl_q(uint16_t port_id, uint16_t queue_id,
 	rte_ethdev_trace_rx_intr_ctl_q(port_id, queue_id, epfd, op, data, rc);
 
 	if (rc && rc != -EEXIST) {
-		RTE_ETHDEV_LOG_LINE(ERR,
-			"p %u q %u Rx ctl error op %d epfd %d vec %u",
-			port_id, queue_id, op, epfd, vec);
+		if (rc != -EBUSY)
+			RTE_ETHDEV_LOG_LINE(ERR,
+				"p %u q %u Rx ctl error op %d epfd %d vec %u",
+				port_id, queue_id, op, epfd, vec);
 		return rc;
 	}
 
