@@ -232,6 +232,7 @@ implementer_hisilicon = {
             'mcpu': 'tsv110',
             'flags': [
                 ['RTE_MACHINE', '"Kunpeng 920"'],
+                ['RTE_CACHE1_LINE_SIZE', 64],
                 ['RTE_ARM_FEATURE_ATOMICS', true],
                 ['RTE_MAX_LCORE', 256],
                 ['RTE_MAX_NUMA_NODES', 8]
