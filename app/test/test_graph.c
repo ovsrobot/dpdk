@@ -1063,6 +1063,68 @@ test_print_stats(void)
 }
 
 static int
+enqueue_next_check(struct rte_node *dst, const uintptr_t *expect, uint16_t n)
+{
+	uint16_t i;
+
+	TEST_ASSERT_EQUAL(dst->idx, n, "expected %u objs, got %u", n, dst->idx);
+	for (i = 0; i < n; i++)
+		TEST_ASSERT_EQUAL((uintptr_t)dst->objs[i], expect[i],
+				  "obj %u: expected %" PRIuPTR, i, expect[i]);
+	dst->idx = 0;
+	return 0;
+}
+
+static int
+test_enqueue_next(void)
+{
+	static const uintptr_t mixed0[] = {1, 2, 6, 7, 8};
+	static const uintptr_t mixed1[] = {3, 4, 5};
+	static const uintptr_t all[] = {1, 2, 3, 4, 5, 6, 7, 8};
+	rte_edge_t nexts[] = {0, 0, 1, 1, 1, 0, 0, 0};
+	struct rte_node *src, *dst0, *dst1;
+	struct rte_graph *graph;
+	void **src_objs;
+	uint16_t i;
+
+	graph = rte_graph_lookup("worker0");
+	TEST_ASSERT_NOT_NULL(graph, "graph worker0 not found");
+	src = rte_graph_node_get_by_name("worker0", "test_node00");
+	TEST_ASSERT_NOT_NULL(src, "node test_node00 not found");
+	dst0 = __rte_node_next_node_get(src, 0);
+	dst1 = __rte_node_next_node_get(src, 1);
+	TEST_ASSERT(dst0->idx == 0 && dst1->idx == 0, "next nodes not empty");
+
+	for (i = 0; i < RTE_DIM(all); i++)
+		src->objs[i] = (void *)all[i];
+	src->idx = RTE_DIM(all);
+	src_objs = src->objs;
+
+	/* No objects: nothing must be enqueued. */
+	rte_node_enqueue_next(graph, src, nexts, src->objs, 0);
+	TEST_ASSERT(dst0->idx == 0 && dst1->idx == 0, "enqueued from empty array");
+
+	/* Runs to different edges. */
+	rte_node_enqueue_next(graph, src, nexts, src->objs, RTE_DIM(all));
+	TEST_ASSERT_SUCCESS(enqueue_next_check(dst0, mixed0, RTE_DIM(mixed0)), "mixed edge 0");
+	TEST_ASSERT_SUCCESS(enqueue_next_check(dst1, mixed1, RTE_DIM(mixed1)), "mixed edge 1");
+
+	/* Same edge for part of the stream: objects past nb_objs stay. */
+	memset(nexts, 0, sizeof(nexts));
+	rte_node_enqueue_next(graph, src, nexts, src->objs, 4);
+	TEST_ASSERT(src->objs == src_objs, "partial stream was moved");
+	TEST_ASSERT_SUCCESS(enqueue_next_check(dst0, all, 4), "partial");
+
+	/* Same edge for the whole stream: moved without copy. */
+	rte_node_enqueue_next(graph, src, nexts, src->objs, RTE_DIM(all));
+	TEST_ASSERT(dst0->objs == src_objs, "whole stream was not moved");
+	TEST_ASSERT_SUCCESS(enqueue_next_check(dst0, all, RTE_DIM(all)), "whole");
+	src->idx = 0;
+
+	return TEST_SUCCESS;
+}
+
+static int
 graph_setup(void)
 {
 	int i, j;
@@ -1140,6 +1202,7 @@ static struct unit_test_suite graph_testsuite = {
 		TEST_CASE(test_graph_lookup_functions),
 		TEST_CASE(test_graph_walk),
 		TEST_CASE(test_print_stats),
+		TEST_CASE(test_enqueue_next),
 		TEST_CASES_END(), /**< NULL terminate unit test array */
 	},
 };
