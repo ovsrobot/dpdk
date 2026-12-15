@@ -39,6 +39,17 @@
 /****** library defines ********/
 
 /* EAL defines */
+/* Line sizes for L3, L2 and L1 data prefetches, respectively. */
+#ifndef RTE_CACHE2_LINE_SIZE
+#define RTE_CACHE2_LINE_SIZE RTE_CACHE_LINE_SIZE
+#endif
+#ifndef RTE_CACHE1_LINE_SIZE
+#define RTE_CACHE1_LINE_SIZE RTE_CACHE2_LINE_SIZE
+#endif
+#ifndef RTE_CACHE0_LINE_SIZE
+#define RTE_CACHE0_LINE_SIZE RTE_CACHE1_LINE_SIZE
+#endif
+
 #define RTE_CACHE_GUARD_LINES 1
 #define RTE_MAX_HEAPS 32
 #define RTE_MAX_LCORE_VAR 131072
