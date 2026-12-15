@@ -6,6 +6,16 @@
 #include "nbl_include.h"
 #include "nbl_txrx_ops.h"
 
+/* Doorbell bit 31 holds the wrap flag, leaving 15 bits for the tail index. */
+static_assert(NBL_MAX_QUEUE_DESC <= (1U << 15),
+	      "Queue size exceeds the doorbell tail field");
+
+static inline u32 nbl_res_txrx_notify_value(u16 qid, u16 next_to_use, u16 flags)
+{
+	return qid | ((u32)next_to_use << 16) |
+		((u32)!!(flags & NBL_PACKED_DESC_F_AVAIL_BIT) << 31);
+}
+
 static int nbl_res_txrx_alloc_rings(void *priv, u16 tx_num, u16 rx_num, u16 queue_offset)
 {
 	struct nbl_resource_mgt *res_mgt = (struct nbl_resource_mgt *)priv;
@@ -487,6 +497,9 @@ static inline void nbl_fill_rx_ring(struct nbl_res_rx_ring *rxq,
 		rx_desc->flags = flags;
 	}
 
+	rte_write32(nbl_res_txrx_notify_value(rxq->notify_qid, desc_index,
+					    rxq->avail_used_flags), rxq->notify);
+
 	rxq->vq_free_cnt -= fill_num;
 	rxq->next_to_use = desc_index;
 }
@@ -529,6 +542,7 @@ nbl_res_txrx_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, u16 nb_pkts, u
 	u16 required_headroom;
 	u16 tx_extend_len;
 	u16 addr_offset;
+	u32 notify_val;
 
 	txq = tx_queue;
 	tx_ring = txq->desc;
@@ -657,7 +671,9 @@ nbl_res_txrx_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, u16 nb_pkts, u
 
 exit:
 	/* kick hw_notify_addr */
-	rte_write32(txq->notify_qid, txq->notify);
+	notify_val = nbl_res_txrx_notify_value(txq->notify_qid, txq->next_to_use,
+					      txq->avail_used_flags);
+	rte_write32(notify_val, txq->notify);
 	txq->txq_stats.tx_packets += nb_xmit_pkts;
 	return nb_xmit_pkts;
 }
