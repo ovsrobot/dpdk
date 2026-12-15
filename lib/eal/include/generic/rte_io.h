@@ -272,6 +272,7 @@ rte_write32_wc_relaxed(uint32_t value, volatile void *addr);
 
 #ifndef RTE_OVERRIDE_IO_H
 
+#ifndef RTE_NATIVE_IO_RELAXED
 static __rte_always_inline uint8_t
 rte_read8_relaxed(const volatile void *addr)
 {
@@ -319,6 +320,7 @@ rte_write64_relaxed(uint64_t value, volatile void *addr)
 {
 	*(volatile uint64_t *)addr = value;
 }
+#endif /* RTE_NATIVE_IO_RELAXED */
 
 static __rte_always_inline uint8_t
 rte_read8(const volatile void *addr)
