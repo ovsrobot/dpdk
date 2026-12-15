@@ -15,9 +15,17 @@ static struct rte_cryptodev_capabilities qat_sym_crypto_legacy_caps_gen6[] = {
 	QAT_SYM_PLAIN_AUTH_CAP(SHA1,
 		CAP_SET(block_size, 64),
 		CAP_RNG(digest_size, 1, 20, 1)),
+	QAT_SYM_AUTH_CAP(SHA1_HMAC,
+		CAP_SET(block_size, 64),
+		CAP_RNG(key_size, 1, 64, 1), CAP_RNG(digest_size, 1, 20, 1),
+		CAP_RNG_ZERO(aad_size), CAP_RNG_ZERO(iv_size)),
 	QAT_SYM_AUTH_CAP(SHA224,
 		CAP_SET(block_size, 64),
 		CAP_RNG_ZERO(key_size), CAP_RNG(digest_size, 1, 28, 1),
+		CAP_RNG_ZERO(aad_size), CAP_RNG_ZERO(iv_size)),
+	QAT_SYM_AUTH_CAP(SHA224_HMAC,
+		CAP_SET(block_size, 64),
+		CAP_RNG(key_size, 1, 64, 1), CAP_RNG(digest_size, 1, 28, 1),
 		CAP_RNG_ZERO(aad_size), CAP_RNG_ZERO(iv_size)),
 };
 
@@ -192,6 +200,19 @@ qat_sym_cd_auth_set_gen6(struct qat_sym_session *cdesc,
 	switch (cdesc->qat_hash_alg) {
 	case ICP_QAT_HW_AUTH_ALGO_SHA1:
 	case ICP_QAT_HW_AUTH_ALGO_SHA224:
+		/* HMAC */
+		if (cdesc->auth_mode != ICP_QAT_HW_AUTH_MODE0) {
+			struct icp_qat_fw_la_cipher_20_req_params *cipher_param_20 =
+				(void *)&req_tmpl->serv_specif_rqpars;
+			rte_memcpy(cdesc->cd_cur_ptr, authkey, authkeylen);
+			state2_size = 0;
+			state1_size = authkeylen;
+			ICP_QAT_FW_HASH_FLAG_MODE2_SET(
+				hash_cd_ctrl->hash_flags, QAT_FW_LA_MODE2);
+			cipher_param_20->spc_aad_addr = cdesc->cd_paddr +
+				(cdesc->cd_cur_ptr - (uint8_t *)&cdesc->cd);
+			cipher_param_20->hmac_sz = ICP_QAT_HW_SHA224_STATE2_SZ * 2;
+		}
 		break;
 	case ICP_QAT_HW_AUTH_ALGO_SHA256:
 		/* HMAC */
