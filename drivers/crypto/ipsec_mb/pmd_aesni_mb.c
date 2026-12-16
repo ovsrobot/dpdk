@@ -1827,7 +1827,7 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 	struct rte_mbuf *m_src = op->sym->m_src, *m_dst;
 	struct aesni_mb_qp_data *qp_data = ipsec_mb_get_qp_private_data(qp);
 	struct aesni_mb_session *session;
-	uint32_t m_offset;
+	uint32_t m_offset, s_offset = 0;
 	int oop;
 	uint32_t auth_off_in_bytes;
 	uint32_t ciph_off_in_bytes;
@@ -1947,23 +1947,6 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 	else
 		m_offset = op->sym->cipher.data.offset;
 
-#if IMB_VERSION(3, 0, 0) > IMB_VERSION_NUM
-	if (cipher_mode == IMB_CIPHER_ZUC_EEA3)
-		m_offset >>= 3;
-	else if (cipher_mode == IMB_CIPHER_SNOW3G_UEA2)
-		m_offset = 0;
-	else if (cipher_mode == IMB_CIPHER_KASUMI_UEA1)
-		m_offset = 0;
-#else
-	if (cipher_mode == IMB_CIPHER_ZUC_EEA3 ||
-		cipher_mode == IMB_CIPHER_SNOW3G_UEA2 ||
-		cipher_mode == IMB_CIPHER_KASUMI_UEA1 ||
-		cipher_mode == IMB_CIPHER_SNOW5G_NEA4 ||
-		cipher_mode == IMB_CIPHER_AES_NEA5 ||
-		cipher_mode == IMB_CIPHER_ZUC_NEA6)
-		m_offset >>= 3;
-#endif
-
 	/* Set digest output location */
 	if (job->hash_alg != IMB_AUTH_NULL &&
 			session->auth.operation == RTE_CRYPTO_AUTH_OP_VERIFY) {
@@ -1989,15 +1972,6 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 	 * Multi-buffer library current only support returning a truncated
 	 * digest length as specified in the relevant IPsec RFCs
 	 */
-
-	/* Data Parameters */
-	if (sgl) {
-		job->src = NULL;
-		job->dst = NULL;
-	} else {
-		job->src = rte_pktmbuf_mtod(m_src, uint8_t *);
-		job->dst = rte_pktmbuf_mtod_offset(m_dst, uint8_t *, m_offset);
-	}
 
 	switch (job->hash_alg) {
 	case IMB_AUTH_AES_CCM:
@@ -2091,7 +2065,7 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 		 * Adding offset as a bug exists in the IPsec MB library which is
 		 * fixed after v2.0 release.
 		 */
-		job->src += op->sym->aead.data.offset;
+		s_offset = op->sym->aead.data.offset;
 		job->msg_len_to_hash_in_bytes =
 					op->sym->aead.data.length;
 		job->iv = rte_crypto_op_ctod_offset(op, uint8_t *,
@@ -2138,6 +2112,7 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 	switch (job->cipher_mode) {
 	/* ZUC requires length and offset in bytes */
 	case IMB_CIPHER_ZUC_EEA3:
+		m_offset >>= 3;
 		job->cipher_start_src_offset_in_bytes =
 					op->sym->cipher.data.offset >> 3;
 		job->msg_len_to_cipher_in_bytes =
@@ -2147,11 +2122,13 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 	case IMB_CIPHER_SNOW3G_UEA2:
 	case IMB_CIPHER_KASUMI_UEA1:
 #if IMB_VERSION(3, 0, 0) > IMB_VERSION_NUM
+		m_offset = 0;
 		job->cipher_start_src_offset_in_bits =
 					op->sym->cipher.data.offset;
 		job->msg_len_to_cipher_in_bits =
 					op->sym->cipher.data.length;
 #else
+		m_offset >>= 3;
 		job->cipher_start_src_offset_in_bytes =
 					op->sym->cipher.data.offset >> 3;
 		job->msg_len_to_cipher_in_bytes =
@@ -2183,6 +2160,7 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 	case IMB_CIPHER_SNOW5G_NEA4:
 	case IMB_CIPHER_AES_NEA5:
 	case IMB_CIPHER_ZUC_NEA6:
+		m_offset >>= 3;
 		job->cipher_start_src_offset_in_bytes =
 					op->sym->cipher.data.offset >> 3;
 		job->msg_len_to_cipher_in_bytes =
@@ -2202,6 +2180,15 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 		job->cipher_start_src_offset_in_bytes =
 					op->sym->cipher.data.offset;
 		job->msg_len_to_cipher_in_bytes = op->sym->cipher.data.length;
+	}
+
+	/* Data Parameters */
+	if (sgl) {
+		job->src = NULL;
+		job->dst = NULL;
+	} else {
+		job->src = rte_pktmbuf_mtod_offset(m_src, uint8_t *, s_offset);
+		job->dst = rte_pktmbuf_mtod_offset(m_dst, uint8_t *, m_offset);
 	}
 
 	/* NULL cipher OOP SGL case handled by the linear buffer SGL code */
