@@ -39,6 +39,22 @@
 /****** library defines ********/
 
 /* EAL defines */
+/*
+ * Platforms may override the data cache line size at each level.
+ * L3 defaults to RTE_CACHE_LINE_SIZE. L2 inherits from L3 and L1 from L2.
+ * rte_prefetch0(), rte_prefetch1() and rte_prefetch2() correspond to
+ * L1, L2 and L3, respectively.
+ */
+#ifndef RTE_CACHE_L3_LINE_SIZE
+#define RTE_CACHE_L3_LINE_SIZE RTE_CACHE_LINE_SIZE
+#endif
+#ifndef RTE_CACHE_L2_LINE_SIZE
+#define RTE_CACHE_L2_LINE_SIZE RTE_CACHE_L3_LINE_SIZE
+#endif
+#ifndef RTE_CACHE_L1_LINE_SIZE
+#define RTE_CACHE_L1_LINE_SIZE RTE_CACHE_L2_LINE_SIZE
+#endif
+
 #define RTE_CACHE_GUARD_LINES 1
 #define RTE_MAX_HEAPS 32
 #define RTE_MAX_LCORE_VAR 131072
