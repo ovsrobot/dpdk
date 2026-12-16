@@ -608,7 +608,10 @@ cperf_set_ops_cipher(struct rte_crypto_op **ops,
 
 		if (options->cipher_algo == RTE_CRYPTO_CIPHER_SNOW3G_UEA2 ||
 				options->cipher_algo == RTE_CRYPTO_CIPHER_KASUMI_F8 ||
-				options->cipher_algo == RTE_CRYPTO_CIPHER_ZUC_EEA3)
+				options->cipher_algo == RTE_CRYPTO_CIPHER_ZUC_EEA3 ||
+				options->cipher_algo == RTE_CRYPTO_CIPHER_SNOW5G_NEA4 ||
+				options->cipher_algo == RTE_CRYPTO_CIPHER_AES_NEA5 ||
+				options->cipher_algo == RTE_CRYPTO_CIPHER_ZUC_NEA6)
 			sym_op->cipher.data.length <<= 3;
 
 		sym_op->cipher.data.offset = 0;
@@ -707,7 +710,10 @@ cperf_set_ops_auth(struct rte_crypto_op **ops,
 
 		if (options->auth_algo == RTE_CRYPTO_AUTH_SNOW3G_UIA2 ||
 				options->auth_algo == RTE_CRYPTO_AUTH_KASUMI_F9 ||
-				options->auth_algo == RTE_CRYPTO_AUTH_ZUC_EIA3)
+				options->auth_algo == RTE_CRYPTO_AUTH_ZUC_EIA3 ||
+				options->auth_algo == RTE_CRYPTO_AUTH_SNOW5G_NIA4 ||
+				options->auth_algo == RTE_CRYPTO_AUTH_AES_NIA5 ||
+				options->auth_algo == RTE_CRYPTO_AUTH_ZUC_NIA6)
 			sym_op->auth.data.length <<= 3;
 
 		sym_op->auth.data.offset = 0;
@@ -767,7 +773,10 @@ cperf_set_ops_cipher_auth(struct rte_crypto_op **ops,
 
 		if (options->cipher_algo == RTE_CRYPTO_CIPHER_SNOW3G_UEA2 ||
 				options->cipher_algo == RTE_CRYPTO_CIPHER_KASUMI_F8 ||
-				options->cipher_algo == RTE_CRYPTO_CIPHER_ZUC_EEA3)
+				options->cipher_algo == RTE_CRYPTO_CIPHER_ZUC_EEA3 ||
+				options->cipher_algo == RTE_CRYPTO_CIPHER_SNOW5G_NEA4 ||
+				options->cipher_algo == RTE_CRYPTO_CIPHER_AES_NEA5 ||
+				options->cipher_algo == RTE_CRYPTO_CIPHER_ZUC_NEA6)
 			sym_op->cipher.data.length <<= 3;
 
 		sym_op->cipher.data.offset = 0;
@@ -817,7 +826,10 @@ cperf_set_ops_cipher_auth(struct rte_crypto_op **ops,
 
 		if (options->auth_algo == RTE_CRYPTO_AUTH_SNOW3G_UIA2 ||
 				options->auth_algo == RTE_CRYPTO_AUTH_KASUMI_F9 ||
-				options->auth_algo == RTE_CRYPTO_AUTH_ZUC_EIA3)
+				options->auth_algo == RTE_CRYPTO_AUTH_ZUC_EIA3 ||
+				options->auth_algo == RTE_CRYPTO_AUTH_SNOW5G_NIA4 ||
+				options->auth_algo == RTE_CRYPTO_AUTH_AES_NIA5 ||
+				options->auth_algo == RTE_CRYPTO_AUTH_ZUC_NIA6)
 			sym_op->auth.data.length <<= 3;
 
 		sym_op->auth.data.offset = 0;
