@@ -2562,6 +2562,25 @@ mana_dev_uninit(struct rte_eth_dev *dev)
 static int
 mana_pci_remove(struct rte_pci_device *pci_dev)
 {
+	uint16_t port_id;
+	int ret;
+
+	RTE_ETH_FOREACH_DEV_OF(port_id, &pci_dev->device) {
+		struct rte_eth_dev *eth_dev = &rte_eth_devices[port_id];
+
+		if (eth_dev->data->dev_started) {
+			ret = rte_eth_dev_stop(port_id);
+			if (ret)
+				DRV_LOG(ERR, "rte_eth_dev_stop failed port %u: %d",
+					port_id, ret);
+		}
+		ret = mana_dev_uninit(eth_dev);
+		if (ret)
+			DRV_LOG(ERR, "dev_uninit failed port %u: %d",
+				port_id, ret);
+		rte_eth_dev_release_port(eth_dev);
+	}
+
 	rte_spinlock_lock(&mana_shared_data_lock);
 	if (rte_eal_process_type() == RTE_PROC_PRIMARY) {
 		RTE_VERIFY(mana_local_data.primary_cnt > 0);
@@ -2593,7 +2612,7 @@ mana_pci_remove(struct rte_pci_device *pci_dev)
 	}
 	rte_spinlock_unlock(&mana_shared_data_lock);
 
-	return rte_eth_dev_pci_generic_remove(pci_dev, mana_dev_uninit);
+	return 0;
 }
 
 static const struct rte_pci_id mana_pci_id_map[] = {
