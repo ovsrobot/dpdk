@@ -1819,7 +1819,7 @@ aesni_mb_digest_appended_in_src(struct rte_crypto_op *op, IMB_JOB *job,
  * - -1 if invalid session or errors allocating SGL linear buffer,
  *   IMB_JOB will not be filled
  */
-static inline int
+static __rte_always_inline int
 set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 		struct rte_crypto_op *op, uint8_t *digest_idx,
 		IMB_MGR *mb_mgr, pid_t pid)
@@ -2223,7 +2223,7 @@ set_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
  * IMB_JOB job structure for submission to the multi buffer library for
  * processing.
  */
-static inline int
+static __rte_always_inline int
 set_sec_mb_job_params(IMB_JOB *job, struct ipsec_mb_qp *qp,
 			struct rte_crypto_op *op, uint8_t *digest_idx)
 {
@@ -2368,7 +2368,7 @@ post_process_sgl_linear(struct rte_crypto_op *op, IMB_JOB *job,
  * - Returns processed crypto operation.
  * - Returns NULL on invalid job
  */
-static inline struct rte_crypto_op *
+static __rte_always_inline struct rte_crypto_op *
 post_process_mb_job(struct ipsec_mb_qp *qp, IMB_JOB *job)
 {
 	struct rte_crypto_op *op = (struct rte_crypto_op *)job->user_data;
