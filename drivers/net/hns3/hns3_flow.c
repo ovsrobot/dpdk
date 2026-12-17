@@ -2223,30 +2223,6 @@ hns3_restore_filter(struct hns3_adapter *hns)
 	return hns3_reconfig_all_rss_filter(hw);
 }
 
-static int
-hns3_flow_args_check(const struct rte_flow_attr *attr,
-		     const struct rte_flow_item pattern[],
-		     const struct rte_flow_action actions[],
-		     struct rte_flow_error *error)
-{
-	if (pattern == NULL)
-		return rte_flow_error_set(error, EINVAL,
-					  RTE_FLOW_ERROR_TYPE_ITEM_NUM,
-					  NULL, "NULL pattern.");
-
-	if (actions == NULL)
-		return rte_flow_error_set(error, EINVAL,
-					  RTE_FLOW_ERROR_TYPE_ACTION_NUM,
-					  NULL, "NULL action.");
-
-	if (attr == NULL)
-		return rte_flow_error_set(error, EINVAL,
-					  RTE_FLOW_ERROR_TYPE_ATTR,
-					  NULL, "NULL attribute.");
-
-	return hns3_check_attr(attr, error);
-}
-
 /*
  * Check if the flow rule is supported by hns3.
  * It only checks the format. Don't guarantee the rule can be programmed into
@@ -2262,7 +2238,7 @@ hns3_flow_validate(struct rte_eth_dev *dev, const struct rte_flow_attr *attr,
 	union hns3_filter_conf *conf;
 	int ret;
 
-	ret = hns3_flow_args_check(attr, pattern, actions, error);
+	ret = hns3_check_attr(attr, error);
 	if (ret)
 		return ret;
 
