@@ -182,6 +182,12 @@ To load the module during boot place the following into ``/boot/loader.conf``:
 
     ``nic_uio_load="YES"`` must appear after the contigmem_load directive, if it exists.
 
+On amd64, i386 and aarch64, ``nic_uio`` maps a prefetchable memory BAR
+with write-combining when DPDK asks for it, i.e. for drivers which need it,
+such as ENA with Low Latency Queues. No configuration is required.
+This can be disabled by setting the ``hw.nic_uio.wc_enable`` loader tunable
+to ``0`` before loading the module, in which case uncached mappings are used.
+
 By default, the ``nic_uio`` module will take ownership of network ports if they are
 recognized DPDK devices and are not owned by another module. However, since
 the FreeBSD kernel includes support, either built-in, or via a separate driver

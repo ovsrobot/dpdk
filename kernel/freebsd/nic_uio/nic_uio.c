@@ -14,22 +14,42 @@ __FBSDID("$FreeBSD$");
 #include <sys/lock.h>
 #include <sys/rwlock.h>
 #include <sys/proc.h>
+#include <sys/sysctl.h>
 
 #include <machine/bus.h>
 #include <dev/pci/pcivar.h> /* For pci_get macros! */
 #include <dev/pci/pcireg.h> /* The softc holds our per-instance data. */
 #include <vm/vm.h>
+#include <vm/pmap.h>
 #include <vm/uma.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
 #include <vm/vm_pager.h>
 
+#include "nic_uio.h"
 
 #define MAX_BARS (PCIR_MAX_BAR_0 + 1)
 
 #define MAX_DETACHED_DEVICES	128
 static device_t detached_devices[MAX_DETACHED_DEVICES] = {};
 static int num_detached = 0;
+
+/* Same architectures as the write-combining support in FreeBSD ena(4). */
+#if defined(__i386__) || defined(__amd64__) || defined(__aarch64__)
+#define NIC_UIO_HAVE_WC 1
+#endif
+
+static SYSCTL_NODE(_hw, OID_AUTO, nic_uio, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+	    "nic_uio driver parameters");
+
+/*
+ * Kill switch for write-combining BAR mappings requested by userspace
+ * with NIC_UIO_MAP_WC_FLAG. When 0, such requests fail with EINVAL and
+ * DPDK falls back to an uncached mapping.
+ */
+static int nic_uio_wc_enable = 1;
+SYSCTL_INT(_hw_nic_uio, OID_AUTO, wc_enable, CTLFLAG_RDTUN,
+	    &nic_uio_wc_enable, 0, "Allow write-combining BAR mappings");
 
 struct nic_uio_softc {
 	device_t        dev_t;
@@ -38,6 +58,7 @@ struct nic_uio_softc {
 	struct resource *bar_res[MAX_BARS];
 	u_long           bar_start[MAX_BARS];
 	u_long           bar_size[MAX_BARS];
+	bool             bar_wc[MAX_BARS];
 };
 
 /* Function prototypes */
@@ -87,11 +108,89 @@ DRIVER_MODULE(nic_uio, pci, nic_uio_driver, nic_uio_devclass, nic_uio_modevent, 
 DRIVER_MODULE(nic_uio, pci, nic_uio_driver, nic_uio_modevent, 0);
 #endif
 
+#ifdef NIC_UIO_HAVE_WC
+/* FreeBSD 16 (1600016) changed the first argument to void *. */
+static int
+nic_uio_pmap_change_attr(void *va, vm_size_t len, int mode)
+{
+#if __FreeBSD_version >= 1600016
+	return pmap_change_attr(va, len, mode);
+#else
+	return pmap_change_attr((vm_offset_t)va, len, mode);
+#endif
+}
+
+/*
+ * Once a BAR is switched to write-combining, all its pages are mapped
+ * that way, including by later mappings that did not ask for it, so
+ * user and kernel mappings of the BAR never disagree.
+ */
+static bool
+nic_uio_paddr_is_wc(struct nic_uio_softc *sc, vm_ooffset_t paddr)
+{
+	unsigned int i;
+
+	for (i = 0; i < MAX_BARS; i++) {
+		if (!sc->bar_wc[i])
+			continue;
+		if (paddr >= (vm_ooffset_t)sc->bar_start[i] &&
+		    paddr < (vm_ooffset_t)(sc->bar_start[i] +
+				sc->bar_size[i]))
+			return true;
+	}
+	return false;
+}
+#endif
+
+/*
+ * Switch a BAR to write-combining on request of userspace. Only
+ * prefetchable memory BARs are eligible. The kernel mapping of the BAR
+ * is changed too, as ena(4) does, so that user and kernel mappings of
+ * the BAR agree.
+ */
+static int
+nic_uio_set_wc(struct nic_uio_softc *sc, unsigned int bar, uint32_t bar_val)
+{
+	int error = EINVAL;
+#ifdef NIC_UIO_HAVE_WC
+	struct resource *res = sc->bar_res[bar];
+	void *va;
+
+	if (sc->bar_wc[bar])
+		return 0;
+	if (nic_uio_wc_enable == 0 || PCI_BAR_IO(bar_val) != 0 ||
+	    (bar_val & PCIM_BAR_MEM_PREFETCH) == 0)
+		return error;
+
+	error = 0;
+	va = rman_get_virtual(res);
+	if (va != NULL)
+		error = nic_uio_pmap_change_attr(va, rman_get_size(res),
+				VM_MEMATTR_WRITE_COMBINING);
+	if (error != 0) {
+		device_printf(sc->dev_t,
+			"Bar %u: cannot enable write-combining: %d\n",
+			bar, error);
+		return error;
+	}
+	sc->bar_wc[bar] = true;
+#else
+	(void)sc;
+	(void)bar;
+	(void)bar_val;
+#endif
+	return error;
+}
+
 static int
 nic_uio_mmap(struct cdev *cdev, vm_ooffset_t offset, vm_paddr_t *paddr,
 		int prot, vm_memattr_t *memattr)
 {
 	*paddr = offset;
+#ifdef NIC_UIO_HAVE_WC
+	if (nic_uio_paddr_is_wc(cdev->si_drv1, offset))
+		*memattr = VM_MEMATTR_WRITE_COMBINING;
+#endif
 	return 0;
 }
 
@@ -102,23 +201,33 @@ nic_uio_mmap_single(struct cdev *cdev, vm_ooffset_t *offset, vm_size_t size,
 	/*
 	 * The BAR index is encoded in the offset.  Divide the offset by
 	 *  PAGE_SIZE to get the index of the bar requested by the user
-	 *  app.
+	 *  app. NIC_UIO_MAP_WC_FLAG asks for a write-combining mapping,
+	 *  see nic_uio.h.
 	 */
-	unsigned bar = *offset/PAGE_SIZE;
+	bool wc = NIC_UIO_MAP_IS_WC(*offset);
+	uint64_t idx = NIC_UIO_MAP_BAR(*offset);
 	struct nic_uio_softc *sc = cdev->si_drv1;
+	unsigned int bar;
+	uint32_t bar_val;
+	int error;
 
-	if (bar >= MAX_BARS)
+	if (idx >= MAX_BARS)
 		return EINVAL;
+	bar = idx;
+
+	bar_val = pci_read_config(sc->dev_t, PCIR_BAR(bar), 4);
 
 	if (sc->bar_res[bar] == NULL) {
 		sc->bar_id[bar] = PCIR_BAR(bar);
 
-		if (PCI_BAR_IO(pci_read_config(sc->dev_t, sc->bar_id[bar], 4)))
-			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t, SYS_RES_IOPORT,
-					&sc->bar_id[bar], RF_ACTIVE);
+		if (PCI_BAR_IO(bar_val))
+			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t,
+					SYS_RES_IOPORT, &sc->bar_id[bar],
+					RF_ACTIVE);
 		else
-			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t, SYS_RES_MEMORY,
-					&sc->bar_id[bar], RF_ACTIVE);
+			sc->bar_res[bar] = bus_alloc_resource_any(sc->dev_t,
+					SYS_RES_MEMORY, &sc->bar_id[bar],
+					RF_ACTIVE);
 	}
 	if (sc->bar_res[bar] == NULL)
 		return ENXIO;
@@ -126,8 +235,15 @@ nic_uio_mmap_single(struct cdev *cdev, vm_ooffset_t *offset, vm_size_t size,
 	sc->bar_start[bar] = rman_get_start(sc->bar_res[bar]);
 	sc->bar_size[bar] = rman_get_size(sc->bar_res[bar]);
 
-	device_printf(sc->dev_t, "Bar %u @ %lx, size %lx\n", bar,
-			sc->bar_start[bar], sc->bar_size[bar]);
+	if (wc) {
+		error = nic_uio_set_wc(sc, bar, bar_val);
+		if (error != 0)
+			return error;
+	}
+
+	device_printf(sc->dev_t, "Bar %u @ %lx, size %lx%s\n", bar,
+			sc->bar_start[bar], sc->bar_size[bar],
+			sc->bar_wc[bar] ? " (write-combining)" : "");
 
 	*offset = sc->bar_start[bar];
 	*obj = vm_pager_allocate(OBJT_DEVICE, cdev, size, nprot, *offset,
