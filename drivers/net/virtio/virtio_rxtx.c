@@ -40,6 +40,9 @@
 #define  VIRTIO_DUMP_PACKET(m, len) do { } while (0)
 #endif
 
+/* in-order Rx: no batch of used buffers is being consumed */
+#define VIRTIO_INORDER_NO_BATCH UINT32_MAX
+
 static const uint32_t vhdr_hash_report_to_mbuf_pkt_type[] = {
 	RTE_PTYPE_UNKNOWN,
 	RTE_PTYPE_L3_IPV4,
@@ -207,7 +210,8 @@ static uint16_t
 virtqueue_dequeue_rx_inorder(struct virtqueue *vq,
 			struct rte_mbuf **rx_pkts,
 			uint32_t *len,
-			uint16_t num)
+			uint16_t num,
+			struct vring_used_elem *batch_last)
 {
 	struct vring_used_elem *uep;
 	struct rte_mbuf *cookie;
@@ -219,15 +223,29 @@ virtqueue_dequeue_rx_inorder(struct virtqueue *vq,
 
 	for (i = 0; i < num; i++) {
 		used_idx = vq->vq_used_cons_idx & (vq->vq_nentries - 1);
-		/* Desc idx same as used idx */
-		uep = &vq->vq_split.ring.used->ring[used_idx];
-		len[i] = uep->len;
 		cookie = (struct rte_mbuf *)vq->vq_descx[used_idx].cookie;
 
 		if (unlikely(cookie == NULL)) {
 			PMD_DRV_LOG(ERR, "vring descriptor with no mbuf cookie at %u",
 				vq->vq_used_cons_idx);
 			break;
+		}
+
+		/*
+		 * The device may write one used entry for a batch of buffers. It is in
+		 * the slot of the first buffer, and gives the id and len of the last one.
+		 * The previous buffers are full. Desc idx same as used idx.
+		 */
+		if (batch_last->id == VIRTIO_INORDER_NO_BATCH) {
+			uep = &vq->vq_split.ring.used->ring[used_idx];
+			*batch_last = *uep;
+		}
+
+		if (batch_last->id == used_idx) {
+			batch_last->id = VIRTIO_INORDER_NO_BATCH;
+			len[i] = batch_last->len;
+		} else {
+			len[i] = vq->vq_split.ring.desc[used_idx].len;
 		}
 
 		rte_prefetch0(cookie);
@@ -1210,6 +1228,7 @@ virtio_recv_pkts_inorder(void *rx_queue,
 	uint16_t nb_used, num, nb_rx;
 	uint32_t len[VIRTIO_MBUF_BURST_SZ];
 	struct rte_mbuf *rcv_pkts[VIRTIO_MBUF_BURST_SZ];
+	struct vring_used_elem batch_last = { .id = VIRTIO_INORDER_NO_BATCH };
 	int error;
 	uint32_t nb_enqueued;
 	uint32_t seg_num;
@@ -1232,7 +1251,8 @@ virtio_recv_pkts_inorder(void *rx_queue,
 	seg_res = 0;
 	hdr_size = hw->vtnet_hdr_size;
 
-	num = virtqueue_dequeue_rx_inorder(vq, rcv_pkts, len, nb_used);
+	num = virtqueue_dequeue_rx_inorder(vq, rcv_pkts, len, nb_used,
+					   &batch_last);
 
 	for (i = 0; i < num; i++) {
 		struct virtio_net_hdr_mrg_rxbuf *header;
@@ -1315,7 +1335,7 @@ virtio_recv_pkts_inorder(void *rx_queue,
 
 		if (likely(virtqueue_nused(vq) >= rcv_cnt)) {
 			num = virtqueue_dequeue_rx_inorder(vq, rcv_pkts, len,
-							   rcv_cnt);
+							   rcv_cnt, &batch_last);
 			uint16_t extra_idx = 0;
 
 			rcv_cnt = num;

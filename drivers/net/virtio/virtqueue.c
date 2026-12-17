@@ -101,13 +101,12 @@ virtqueue_rxvq_flush_split(struct virtqueue *vq)
 
 	for (i = 0; i < nb_used; i++) {
 		used_idx = vq->vq_used_cons_idx & (vq->vq_nentries - 1);
-		uep = &vq->vq_split.ring.used->ring[used_idx];
 		if (hw->use_vec_rx) {
 			desc_idx = used_idx;
 			rte_pktmbuf_free(vq->rxq.sw_ring[desc_idx]);
 			vq->vq_free_cnt++;
 		} else if (hw->use_inorder_rx) {
-			desc_idx = (uint16_t)uep->id;
+			desc_idx = used_idx;
 			dxp = &vq->vq_descx[desc_idx];
 			if (dxp->cookie != NULL) {
 				rte_pktmbuf_free(dxp->cookie);
@@ -115,6 +114,7 @@ virtqueue_rxvq_flush_split(struct virtqueue *vq)
 			}
 			vq_ring_free_inorder(vq, desc_idx, 1);
 		} else {
+			uep = &vq->vq_split.ring.used->ring[used_idx];
 			desc_idx = (uint16_t)uep->id;
 			dxp = &vq->vq_descx[desc_idx];
 			if (dxp->cookie != NULL) {
