@@ -580,7 +580,7 @@ cnxk_rep_flow_create(struct rte_eth_dev *eth_dev, const struct rte_flow_attr *at
 
 	/* If representor not representing any active VF, return 0 */
 	if (!rep_dev->is_vf_active) {
-		rte_flow_error_set(error, -EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Represented VF not active yet");
 		return 0;
 	}
@@ -592,19 +592,19 @@ cnxk_rep_flow_create(struct rte_eth_dev *eth_dev, const struct rte_flow_attr *at
 	if (!rc || adata.u.sval < 0) {
 		if (adata.u.sval < 0) {
 			rc = (int)adata.u.sval;
-			rte_flow_error_set(error, adata.u.sval, RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
+			rte_flow_error_set(error, -adata.u.sval, RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
 					   NULL, "Failed to validate flow");
 			goto fail;
 		}
 
 		flow = adata.u.data;
 		if (!flow) {
-			rte_flow_error_set(error, adata.u.sval, RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
+			rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
 					   NULL, "Failed to create flow");
 			goto fail;
 		}
 	} else {
-		rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Failed to create flow");
 		goto fail;
 	}
@@ -626,9 +626,9 @@ cnxk_rep_flow_validate(struct rte_eth_dev *eth_dev, const struct rte_flow_attr *
 
 	/* If representor not representing any active VF, return 0 */
 	if (!rep_dev->is_vf_active) {
-		rte_flow_error_set(error, -EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Represented VF not active yet");
-		return 0;
+		return -rte_errno;
 	}
 
 	if (rep_dev->native_repte)
@@ -638,12 +638,12 @@ cnxk_rep_flow_validate(struct rte_eth_dev *eth_dev, const struct rte_flow_attr *
 	if (!rc || adata.u.sval < 0) {
 		if (adata.u.sval < 0) {
 			rc = (int)adata.u.sval;
-			rte_flow_error_set(error, adata.u.sval, RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
+			rte_flow_error_set(error, -adata.u.sval, RTE_FLOW_ERROR_TYPE_UNSPECIFIED,
 					   NULL, "Failed to validate flow");
 			goto fail;
 		}
 	} else {
-		rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Failed to validate flow");
 	}
 
@@ -663,9 +663,9 @@ cnxk_rep_flow_destroy(struct rte_eth_dev *eth_dev, struct rte_flow *flow,
 
 	/* If representor not representing any active VF, return 0 */
 	if (!rep_dev->is_vf_active) {
-		rte_flow_error_set(error, -EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Represented VF not active yet");
-		return 0;
+		return -rte_errno;
 	}
 
 	if (rep_dev->native_repte)
@@ -676,7 +676,7 @@ cnxk_rep_flow_destroy(struct rte_eth_dev *eth_dev, struct rte_flow *flow,
 		if (adata.u.sval < 0)
 			rc = adata.u.sval;
 
-		rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Failed to destroy flow");
 		goto fail;
 	}
@@ -696,14 +696,14 @@ cnxk_rep_flow_query(struct rte_eth_dev *eth_dev, struct rte_flow *flow,
 
 	/* If representor not representing any active VF, return 0 */
 	if (!rep_dev->is_vf_active) {
-		rte_flow_error_set(error, -EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Represented VF not active yet");
-		return 0;
+		return -rte_errno;
 	}
 
 	if (action->type != RTE_FLOW_ACTION_TYPE_COUNT) {
 		rc = -ENOTSUP;
-		rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Only COUNT is supported in query");
 		goto fail;
 	}
@@ -716,7 +716,7 @@ cnxk_rep_flow_query(struct rte_eth_dev *eth_dev, struct rte_flow *flow,
 		if (adata.u.sval < 0)
 			rc = adata.u.sval;
 
-		rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Failed to query the flow");
 		goto fail;
 	}
@@ -737,9 +737,9 @@ cnxk_rep_flow_flush(struct rte_eth_dev *eth_dev, struct rte_flow_error *error)
 
 	/* If representor not representing any active VF, return 0 */
 	if (!rep_dev->is_vf_active) {
-		rte_flow_error_set(error, -EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Represented VF not active yet");
-		return 0;
+		return -rte_errno;
 	}
 
 	if (rep_dev->native_repte)
@@ -750,7 +750,7 @@ cnxk_rep_flow_flush(struct rte_eth_dev *eth_dev, struct rte_flow_error *error)
 		if (adata.u.sval < 0)
 			rc = adata.u.sval;
 
-		rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Failed to destroy flow");
 		goto fail;
 	}
@@ -770,9 +770,9 @@ cnxk_rep_flow_dev_dump(struct rte_eth_dev *eth_dev, struct rte_flow *flow, FILE 
 
 	/* If representor not representing any active VF, return 0 */
 	if (!rep_dev->is_vf_active) {
-		rte_flow_error_set(error, -EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, EAGAIN, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Represented VF not active yet");
-		return 0;
+		return -rte_errno;
 	}
 
 	if (rep_dev->native_repte)
@@ -783,7 +783,7 @@ cnxk_rep_flow_dev_dump(struct rte_eth_dev *eth_dev, struct rte_flow *flow, FILE 
 		if (adata.u.sval < 0)
 			rc = adata.u.sval;
 
-		rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
+		rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_UNSPECIFIED, NULL,
 				   "Failed to destroy flow");
 		goto fail;
 	}

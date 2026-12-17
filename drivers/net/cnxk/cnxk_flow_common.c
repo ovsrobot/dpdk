@@ -166,7 +166,7 @@ cnxk_flow_create(struct rte_eth_dev *eth_dev, const struct rte_flow_attr *attr,
 			mtr = (const struct rte_flow_action_meter *)actions[i].conf;
 			rc = cnxk_mtr_configure(eth_dev, actions);
 			if (rc) {
-				rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_ACTION, NULL,
+				rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_ACTION, NULL,
 						   "Failed to configure mtr ");
 				return NULL;
 			}
@@ -178,7 +178,7 @@ cnxk_flow_create(struct rte_eth_dev *eth_dev, const struct rte_flow_attr *attr,
 	    cnxk_eth_macsec_sess_get_by_sess(dev, actions[0].conf) != NULL) {
 		rc = cnxk_mcs_flow_configure(eth_dev, attr, pattern, actions, error, &mcs_flow);
 		if (rc) {
-			rte_flow_error_set(error, rc, RTE_FLOW_ERROR_TYPE_ACTION, NULL,
+			rte_flow_error_set(error, -rc, RTE_FLOW_ERROR_TYPE_ACTION, NULL,
 					   "Failed to configure mcs flow");
 			return NULL;
 		}
