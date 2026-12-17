@@ -6,6 +6,7 @@ drivers = [
         'amd_pstate',
         'amd_uncore',
         'cppc',
+        'hisi_uncore',
         'intel_pstate',
         'intel_uncore',
         'kvm_vm',
