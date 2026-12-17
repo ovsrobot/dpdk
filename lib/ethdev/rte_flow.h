@@ -4512,8 +4512,10 @@ rte_flow_dynf_metadata_register(void);
  *   Flow rule attributes.
  * @param[in] pattern
  *   Pattern specification (list terminated by the END pattern item).
+ *   At most RTE_FLOW_MAX_PATTERN items, including END.
  * @param[in] actions
  *   Associated actions (list terminated by the END action).
+ *   At most RTE_FLOW_MAX_ACTION actions, including END.
  * @param[out] error
  *   Perform verbose error reporting if not NULL. PMDs initialize this
  *   structure in case of error only.
@@ -4559,8 +4561,10 @@ rte_flow_validate(uint16_t port_id,
  *   Flow rule attributes.
  * @param[in] pattern
  *   Pattern specification (list terminated by the END pattern item).
+ *   At most RTE_FLOW_MAX_PATTERN items, including END.
  * @param[in] actions
  *   Associated actions (list terminated by the END action).
+ *   At most RTE_FLOW_MAX_ACTION actions, including END.
  * @param[out] error
  *   Perform verbose error reporting if not NULL. PMDs initialize this
  *   structure in case of error only.
@@ -4611,6 +4615,7 @@ rte_flow_destroy(uint16_t port_id,
  *   Flow rule handle to update.
  * @param[in] actions
  *   Associated actions (list terminated by the END action).
+ *   At most RTE_FLOW_MAX_ACTION actions, including END.
  * @param[out] error
  *   Perform verbose error reporting if not NULL. PMDs initialize this
  *   structure in case of error only.

@@ -296,6 +296,12 @@ resulting pattern.
 
 Patterns are terminated by END items.
 
+A pattern may hold at most ``RTE_FLOW_MAX_PATTERN`` items, and an action list
+at most ``RTE_FLOW_MAX_ACTION`` actions, in both cases counting the END
+element. The limits are generous enough for any real rule; they exist so that
+a list which was never terminated is reported as an error instead of being
+walked past the end of the array.
+
 Examples:
 
 .. table:: TCPv4 as L4

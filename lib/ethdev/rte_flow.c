@@ -441,6 +441,114 @@ rte_flow_ops_get(uint16_t port_id, struct rte_flow_error *error)
 	return ops;
 }
 
+/*
+ * Generic checks on the rule attributes, applied before handing the rule
+ * to the driver. Only restrictions mandated by the API contract are
+ * enforced here; anything device specific stays in the driver.
+ */
+static int
+flow_validate_attr(const struct rte_flow_attr *attr,
+		   struct rte_flow_error *error)
+{
+	if (attr == NULL)
+		return rte_flow_error_set(error, EINVAL,
+					  RTE_FLOW_ERROR_TYPE_ATTR, NULL,
+					  "missing attributes");
+
+	/* Direction attributes do not apply to a transfer rule. */
+	if (attr->transfer) {
+		if (attr->ingress || attr->egress)
+			return rte_flow_error_set(error, EINVAL,
+					  RTE_FLOW_ERROR_TYPE_ATTR, attr,
+					  "cannot use attr ingress/egress with attr transfer");
+	} else if (!attr->ingress && !attr->egress) {
+		return rte_flow_error_set(error, EINVAL,
+					  RTE_FLOW_ERROR_TYPE_ATTR, attr,
+					  "at least one direction attribute is required");
+	}
+
+	if (attr->reserved != 0)
+		return rte_flow_error_set(error, EINVAL,
+					  RTE_FLOW_ERROR_TYPE_ATTR, attr,
+					  "reserved attribute bits are not zero");
+
+	return 0;
+}
+
+/*
+ * Generic checks on the pattern, applied before handing the rule to the
+ * driver. Which items a device can match is device specific, so only the
+ * item types are checked here.
+ */
+static int
+flow_validate_pattern(const struct rte_flow_item pattern[],
+		      struct rte_flow_error *error)
+{
+	const struct rte_flow_item *item;
+	unsigned int n;
+
+	if (pattern == NULL)
+		return rte_flow_error_set(error, EINVAL,
+					  RTE_FLOW_ERROR_TYPE_ITEM_NUM, NULL,
+					  "missing pattern");
+
+	for (item = pattern, n = 0; n < RTE_FLOW_MAX_PATTERN; ++item, ++n) {
+		if (item->type == RTE_FLOW_ITEM_TYPE_END)
+			return 0;
+
+		/* Negative types are PMD private, the driver checks those. */
+		if ((int)item->type < 0)
+			continue;
+
+		if ((size_t)item->type >= RTE_DIM(rte_flow_desc_item) ||
+		    rte_flow_desc_item[item->type].name == NULL)
+			return rte_flow_error_set(error, ENOTSUP,
+					  RTE_FLOW_ERROR_TYPE_ITEM, item,
+					  "unknown item type");
+	}
+
+	return rte_flow_error_set(error, EINVAL,
+				  RTE_FLOW_ERROR_TYPE_ITEM_NUM, NULL,
+				  "pattern is too long or has no END item");
+}
+
+/*
+ * Generic checks on the action list, applied before handing the rule to
+ * the driver. Which actions a device supports and whether their
+ * configuration is usable is left to the driver.
+ */
+static int
+flow_validate_actions(const struct rte_flow_action actions[],
+		      struct rte_flow_error *error)
+{
+	const struct rte_flow_action *action;
+	unsigned int n;
+
+	if (actions == NULL)
+		return rte_flow_error_set(error, EINVAL,
+					  RTE_FLOW_ERROR_TYPE_ACTION_NUM, NULL,
+					  "missing actions");
+
+	for (action = actions, n = 0; n < RTE_FLOW_MAX_ACTION; ++action, ++n) {
+		if (action->type == RTE_FLOW_ACTION_TYPE_END)
+			return 0;
+
+		/* Negative types are PMD private, the driver checks those. */
+		if ((int)action->type < 0)
+			continue;
+
+		if ((size_t)action->type >= RTE_DIM(rte_flow_desc_action) ||
+		    rte_flow_desc_action[action->type].name == NULL)
+			return rte_flow_error_set(error, ENOTSUP,
+					  RTE_FLOW_ERROR_TYPE_ACTION, action,
+					  "unknown action type");
+	}
+
+	return rte_flow_error_set(error, EINVAL,
+				  RTE_FLOW_ERROR_TYPE_ACTION_NUM, NULL,
+				  "actions list is too long or has no END action");
+}
+
 /* Check whether a flow rule can be created on a given port. */
 RTE_EXPORT_SYMBOL(rte_flow_validate)
 int
@@ -454,15 +562,22 @@ rte_flow_validate(uint16_t port_id,
 	struct rte_eth_dev *dev = &rte_eth_devices[port_id];
 	int ret;
 
-	if (likely(!!attr) && attr->transfer &&
-	    (attr->ingress || attr->egress)) {
-		return rte_flow_error_set(error, EINVAL,
-					  RTE_FLOW_ERROR_TYPE_ATTR,
-					  attr, "cannot use attr ingress/egress with attr transfer");
-	}
-
+	/* Keep the port/driver error reported by rte_flow_ops_get(). */
 	if (unlikely(!ops))
 		return -rte_errno;
+
+	ret = flow_validate_attr(attr, error);
+	if (unlikely(ret != 0))
+		return ret;
+
+	ret = flow_validate_pattern(pattern, error);
+	if (unlikely(ret != 0))
+		return ret;
+
+	ret = flow_validate_actions(actions, error);
+	if (unlikely(ret != 0))
+		return ret;
+
 	if (likely(!!ops->validate)) {
 		fts_enter(dev);
 		ret = ops->validate(dev, attr, pattern, actions, error);
@@ -491,8 +606,15 @@ rte_flow_create(uint16_t port_id,
 	struct rte_flow *flow;
 	const struct rte_flow_ops *ops = rte_flow_ops_get(port_id, error);
 
+	/* Keep the port/driver error reported by rte_flow_ops_get(). */
 	if (unlikely(!ops))
 		return NULL;
+
+	if (unlikely(flow_validate_attr(attr, error) != 0 ||
+		     flow_validate_pattern(pattern, error) != 0 ||
+		     flow_validate_actions(actions, error) != 0))
+		return NULL;
+
 	if (likely(!!ops->create)) {
 		fts_enter(dev);
 		flow = ops->create(dev, attr, pattern, actions, error);
@@ -550,6 +672,11 @@ rte_flow_actions_update(uint16_t port_id,
 
 	if (unlikely(!ops))
 		return -rte_errno;
+
+	ret = flow_validate_actions(actions, error);
+	if (unlikely(ret != 0))
+		return ret;
+
 	if (likely(!!ops->actions_update)) {
 		fts_enter(dev);
 		ret = ops->actions_update(dev, flow, actions, error);
