@@ -1364,12 +1364,6 @@ mrvl_flow_parse_attr(struct mrvl_priv *priv __rte_unused,
 		     struct rte_flow *flow __rte_unused,
 		     struct rte_flow_error *error)
 {
-	if (!attr) {
-		rte_flow_error_set(error, EINVAL, RTE_FLOW_ERROR_TYPE_ATTR,
-				   NULL, "NULL attribute");
-		return -rte_errno;
-	}
-
 	if (attr->group) {
 		rte_flow_error_set(error, ENOTSUP,
 				   RTE_FLOW_ERROR_TYPE_ATTR_GROUP, NULL,
