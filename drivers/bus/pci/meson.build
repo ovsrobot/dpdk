@@ -20,7 +20,7 @@ if is_freebsd
             'pci_common_uio.c',
             'bsd/pci.c',
     )
-    includes += include_directories('bsd')
+    includes += include_directories('bsd', '../../../kernel/freebsd/nic_uio')
 endif
 if is_windows
     sources += files(

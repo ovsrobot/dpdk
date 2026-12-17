@@ -38,10 +38,13 @@
 #include <rte_string_fns.h>
 #include <rte_debug.h>
 #include <rte_devargs.h>
+#include <rte_eal_paging.h>
+#include <rte_errno.h>
 
 #include <eal_export.h>
 #include "eal_filesystem.h"
 #include "private.h"
+#include "nic_uio.h"
 
 /**
  * @file
@@ -159,14 +162,20 @@ pci_uio_map_resource_by_index(struct rte_pci_device *dev, int res_idx,
 {
 	int fd;
 	char *devname;
-	void *mapaddr;
+	void *mapaddr = NULL;
 	uint64_t offset;
-	uint64_t pagesz;
 	struct pci_map *maps;
+	bool wc_activate = false;
+
+	if (dev->device.driver != NULL) {
+		const struct rte_pci_driver *pdrv =
+			RTE_BUS_DRIVER(dev->device.driver, *pdrv);
+
+		wc_activate = (pdrv->drv_flags & RTE_PCI_DRV_WC_ACTIVATE) != 0;
+	}
 
 	maps = uio_res->maps;
 	devname = uio_res->path;
-	pagesz = sysconf(_SC_PAGESIZE);
 
 	/* allocate memory to keep path */
 	maps[map_idx].path = rte_malloc(NULL, strlen(devname) + 1, 0);
@@ -184,18 +193,44 @@ pci_uio_map_resource_by_index(struct rte_pci_device *dev, int res_idx,
 		goto error;
 	}
 
-	/* if matching map is found, then use it */
-	offset = res_idx * pagesz;
-
 	/*
 	 * Use baseaddr as a hint to avoid mapping resources
 	 * where malloc(3) et al. usually make allocations.
 	 * This reduces mapping conflicts in secondary processes
 	 * that make memory allocations before initializing EAL.
 	 */
-	mapaddr = pci_map_resource((void *)rte_eal_get_baseaddr(),
-			fd, (off_t)offset,
-			(size_t)dev->mem_resource[res_idx].len, 0);
+	if (wc_activate) {
+		/*
+		 * As on Linux, try a write-combining mapping first.
+		 * nic_uio refuses it with EINVAL for BARs that are not
+		 * prefetchable memory, when disabled, or when it is too
+		 * old to know the flag: use an uncached mapping then.
+		 */
+		offset = NIC_UIO_MAP_WC(res_idx);
+		mapaddr = rte_mem_map((void *)rte_eal_get_baseaddr(),
+				(size_t)dev->mem_resource[res_idx].len,
+				RTE_PROT_READ | RTE_PROT_WRITE,
+				RTE_MAP_SHARED, fd, offset);
+		if (mapaddr == NULL) {
+			if (rte_errno == EINVAL)
+				PCI_LOG(DEBUG, "%s BAR %d: no write-combining, fall back to uncached mapping",
+					devname, res_idx);
+			else
+				PCI_LOG(INFO, "%s BAR %d cannot be mapped with write-combining (%s), fall back to uncached mapping",
+					devname, res_idx,
+					rte_strerror(rte_errno));
+		} else {
+			PCI_LOG(DEBUG, "%s BAR %d mapped with write-combining",
+				devname, res_idx);
+		}
+	}
+
+	if (mapaddr == NULL) {
+		offset = NIC_UIO_MAP_OFFSET(res_idx);
+		mapaddr = pci_map_resource((void *)rte_eal_get_baseaddr(),
+				fd, (off_t)offset,
+				(size_t)dev->mem_resource[res_idx].len, 0);
+	}
 	close(fd);
 	if (mapaddr == NULL)
 		goto error;

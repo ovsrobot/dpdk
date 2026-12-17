@@ -201,13 +201,18 @@ Prerequisites
    the PCI to the device, before the DMA is even triggered. For proper work
    kernel PCI driver must support write-combining (WC).
    In DPDK ``igb_uio`` it must be enabled by loading module with
-   ``wc_activate=1`` flag (example below). However, mainline's vfio-pci
-   driver in kernel doesn't have WC support yet (planned to be added).
+   ``wc_activate=1`` flag (example below). On FreeBSD, ``nic_uio`` enables
+   WC automatically. Mainline's vfio-pci driver in kernel doesn't have
+   WC support yet (planned to be added).
    If vfio-pci is used user should follow `AWS ENA PMD documentation
    <https://github.com/amzn/amzn-drivers/tree/master/userspace/dpdk/README.md>`_.
 
 #. For ``igb_uio``:
    Insert ``igb_uio`` kernel module using the command ``modprobe uio; insmod igb_uio.ko wc_activate=1``
+
+#. For FreeBSD ``nic_uio``:
+   Load the module as described in :ref:`freebsd_gsg_loading_nic_uio`.
+   No WC specific configuration is needed.
 
 #. For ``vfio-pci``:
    Insert ``vfio-pci`` kernel module using the command ``modprobe vfio-pci``

@@ -55,6 +55,14 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added write-combining support to the FreeBSD PCI bus.**
+
+  On FreeBSD, the PCI bus now asks ``nic_uio`` for a write-combining mapping
+  of the BARs of drivers flagged with ``RTE_PCI_DRV_WC_ACTIVATE``, as on Linux,
+  and falls back to an uncached mapping if it is refused.
+  ``nic_uio`` grants it for prefetchable memory BARs only.
+  This enables ENA Low Latency Queues on FreeBSD without configuration.
+
 
 Removed Items
 -------------
