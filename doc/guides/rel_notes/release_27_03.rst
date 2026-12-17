@@ -55,6 +55,12 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added rte_flow support to null PMD.**
+
+  The null PMD now implements the flow validate, create, destroy and flush
+  operations. Rules containing only ``VOID`` items and actions are accepted.
+  This gives the rte_flow unit tests a device that is always available.
+
 
 Removed Items
 -------------

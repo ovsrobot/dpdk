@@ -8,6 +8,9 @@ NULL PMD is a simple virtual driver mainly for testing. It always returns succes
 
 On Rx it returns requested number of empty packets (all zero). On Tx it just frees all sent packets.
 
+The driver implements the rte_flow validate, create, destroy and flush operations.
+Only rules whose pattern and actions are all ``VOID`` are accepted.
+
 
 Usage
 -----
