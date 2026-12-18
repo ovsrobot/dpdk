@@ -169,9 +169,8 @@ ieee1588_packet_fwd(struct fwd_stream *fs)
 		return false;
 	}
 
-	/* For i40e we need the timesync register index. It is ignored for the
-	 * other PMDs. */
-	timesync_index = mb->timesync & 0x3;
+	/* Register index for i40e, Rx queue id for ice and igc. */
+	timesync_index = mb->timesync;
 	/* Read and check the RX timestamp. */
 	port_ieee1588_rx_timestamp_check(fs->rx_port, timesync_index);
 
