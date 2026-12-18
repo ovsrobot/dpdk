@@ -107,6 +107,53 @@ Mapped buffers can be included in core dump using the following tunable::
    Buffers typically hold data processed by the application,
    like network packets, which may contain sensitive information.
 
+On multi-socket systems, the buffers can be allocated from specific
+NUMA domains using one tunable per domain::
+
+   hw.contigmem.num_buffers_dom0=n0
+   hw.contigmem.num_buffers_dom1=n1
+
+Where n0 and n1 are the numbers of buffers to allocate from domains 0 and 1,
+and domain numbers go from 0 to ``vm.ndomains`` - 1.
+If any of these tunables is set, the total of them
+is the number of buffers, ``hw.contigmem.num_buffers`` is ignored as an input
+and reports that total;
+domains without a tunable get no buffers.
+Buffers are allocated in order of increasing domain number.
+The placement is strict: the module fails to load
+if a domain cannot provide all its buffers,
+if a value is negative or the total is zero or too large,
+or if a domain number is not valid on the system.
+If none of the tunables is set, the buffers are allocated
+from any domain, as before.
+
+Placing the buffers in the domain local to the NIC
+and to the cores running the DPDK application
+avoids cross-socket memory traffic.
+The NUMA domain of a device can be found using
+``sysctl dev.<driver>.<unit>.%domain``,
+for example ``sysctl dev.ice.0.%domain``.
+
+After loading, the NUMA domain of each buffer is reported,
+next to its physical address, by::
+
+   sysctl hw.contigmem.domain.<i>
+   sysctl hw.contigmem.physaddr.<i>
+
+for all buffers, including those allocated without per-domain tunables.
+The number of buffers in each domain is reported by
+``hw.contigmem.num_buffers_dom<d>``.
+All these sysctls are read-only;
+the allocation can be changed only by unloading and reloading the module.
+
+.. note::
+
+   The FreeBSD EAL reports all lcores and all contigmem memory as socket 0.
+   Only one heap exists, so a request for memory from any other socket ID
+   cannot be satisfied and fails.
+   The per-domain tunables change only the physical placement of the buffers;
+   applications should keep requesting memory from socket 0 or ``SOCKET_ID_ANY``.
+
 The kernel environment variables can also be specified during boot by placing the
 following in ``/boot/loader.conf``:
 
@@ -115,6 +162,7 @@ following in ``/boot/loader.conf``:
     hw.contigmem.num_buffers=n
     hw.contigmem.buffer_size_MB=m
     hw.contigmem.coredump_enable=1
+    hw.contigmem.num_buffers_dom1=k
 
 The variables can be inspected using the following command::
 
@@ -134,6 +182,7 @@ up time.  This can be achieved by placing lines similar to the following into
     hw.contigmem.num_buffers=1
     hw.contigmem.buffer_size_MB=1024
     hw.contigmem.coredump_enable=1
+    hw.contigmem.num_buffers_dom1=4
     contigmem_load="YES"
 
 .. note::

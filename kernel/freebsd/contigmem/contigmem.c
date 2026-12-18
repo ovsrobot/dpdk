@@ -34,6 +34,7 @@ __FBSDID("$FreeBSD$");
 struct contigmem_buffer {
 	void           *addr;
 	int             refcnt;
+	int             domain;
 	struct mtx      mtx;
 };
 
@@ -50,6 +51,7 @@ static d_open_t         contigmem_open;
 static d_close_t        contigmem_close;
 
 static int              contigmem_num_buffers = RTE_CONTIGMEM_DEFAULT_NUM_BUFS;
+static int              contigmem_num_buffers_dom[MAXMEMDOM];
 static int64_t          contigmem_buffer_size = 0; /* 0 = not set; resolved in contigmem_load() */
 static int64_t          contigmem_buffer_size_MB = 0; /* 0 = not set; alternative to buffer_size */
 static bool             contigmem_coredump_enable;
@@ -80,6 +82,8 @@ SYSCTL_BOOL(_hw_contigmem, OID_AUTO, coredump_enable, CTLFLAG_RD,
 
 static SYSCTL_NODE(_hw_contigmem, OID_AUTO, physaddr, CTLFLAG_RD, 0,
 	"physaddr");
+static SYSCTL_NODE(_hw_contigmem, OID_AUTO, domain, CTLFLAG_RD, 0,
+	"NUMA domain of each buffer");
 
 MALLOC_DEFINE(M_CONTIGMEM, "contigmem", "contigmem(4) allocations");
 
@@ -122,8 +126,9 @@ static struct cdevsw contigmem_ops = {
 static int
 contigmem_load(void)
 {
-	char index_string[8], description[32];
-	int  i, error = 0;
+	char index_string[8], description[48], name[48];
+	int  i, d, val, left, error = 0;
+	bool per_domain = false;
 	void *addr;
 
 	if (contigmem_buffer_size != 0 && contigmem_buffer_size_MB != 0) {
@@ -134,6 +139,41 @@ contigmem_load(void)
 		contigmem_buffer_size = contigmem_buffer_size_MB * 1024 * 1024;
 	else if (contigmem_buffer_size == 0)
 		contigmem_buffer_size = RTE_CONTIGMEM_DEFAULT_BUF_SIZE;
+
+	/*
+	 * Per-domain buffer counts, if any is set, take precedence over
+	 * num_buffers, which is then set to their total.
+	 */
+	for (d = 0, val = 0; d < MAXMEMDOM; d++) {
+		snprintf(name, sizeof(name), "hw.contigmem.num_buffers_dom%d", d);
+		contigmem_num_buffers_dom[d] = 0;
+		if (!getenv_int(name, &contigmem_num_buffers_dom[d]))
+			continue;
+		per_domain = true;
+		if (contigmem_num_buffers_dom[d] < 0) {
+			printf("contigmem: invalid %s %d\n", name,
+					contigmem_num_buffers_dom[d]);
+			error = EINVAL;
+			goto error;
+		}
+		if (contigmem_num_buffers_dom[d] > 0 && d >= vm_ndomains) {
+			printf("contigmem: %s is set, but the system has "
+					"only %d NUMA domain(s)\n", name, vm_ndomains);
+			error = EINVAL;
+			goto error;
+		}
+		val += contigmem_num_buffers_dom[d];
+		if (val > RTE_CONTIGMEM_MAX_NUM_BUFS)
+			break;
+	}
+	if (per_domain) {
+		if (val == 0) {
+			printf("contigmem: no buffers requested in any NUMA domain\n");
+			error = EINVAL;
+			goto error;
+		}
+		contigmem_num_buffers = val;
+	}
 
 	if (contigmem_num_buffers > RTE_CONTIGMEM_MAX_NUM_BUFS) {
 		printf("%d buffers requested is greater than %d allowed\n",
@@ -150,11 +190,24 @@ contigmem_load(void)
 		goto error;
 	}
 
-	for (i = 0; i < contigmem_num_buffers; i++) {
-		addr = contigmalloc(contigmem_buffer_size, M_CONTIGMEM, M_ZERO,
-			0, BUS_SPACE_MAXADDR, contigmem_buffer_size, 0);
+	for (i = 0, d = -1, left = 0; i < contigmem_num_buffers; i++) {
+		if (per_domain) {
+			while (left == 0)
+				left = contigmem_num_buffers_dom[++d];
+			left--;
+			addr = contigmalloc_domainset(contigmem_buffer_size,
+				M_CONTIGMEM, DOMAINSET_FIXED(d), M_ZERO, 0,
+				BUS_SPACE_MAXADDR, contigmem_buffer_size, 0);
+		} else
+			addr = contigmalloc(contigmem_buffer_size, M_CONTIGMEM,
+				M_ZERO, 0, BUS_SPACE_MAXADDR,
+				contigmem_buffer_size, 0);
 		if (addr == NULL) {
-			printf("contigmalloc failed for buffer %d\n", i);
+			if (per_domain)
+				printf("contigmem: buffer %d: no contiguous memory in NUMA domain %d\n",
+						i, d);
+			else
+				printf("contigmalloc failed for buffer %d\n", i);
 			error = ENOMEM;
 			goto error;
 		}
@@ -165,6 +218,8 @@ contigmem_load(void)
 		mtx_init(&contigmem_buffers[i].mtx, "contigmem", NULL, MTX_DEF);
 		contigmem_buffers[i].addr = addr;
 		contigmem_buffers[i].refcnt = 0;
+		contigmem_buffers[i].domain =
+			vm_phys_domain(vtophys((vm_offset_t)addr));
 
 		snprintf(index_string, sizeof(index_string), "%d", i);
 		snprintf(description, sizeof(description),
@@ -174,6 +229,30 @@ contigmem_load(void)
 				index_string, CTLTYPE_U64 | CTLFLAG_RD,
 				(void *)(uintptr_t)i, 0, contigmem_physaddr, "LU",
 				description);
+
+		snprintf(description, sizeof(description),
+				"NUMA domain of buffer %d", i);
+		SYSCTL_ADD_INT(NULL,
+				SYSCTL_STATIC_CHILDREN(_hw_contigmem_domain), OID_AUTO,
+				index_string, CTLFLAG_RD,
+				&contigmem_buffers[i].domain, 0, description);
+	}
+
+	/* Report the number of buffers actually placed in each domain. */
+	for (d = 0; d < MAXMEMDOM; d++)
+		contigmem_num_buffers_dom[d] = 0;
+	for (i = 0; i < contigmem_num_buffers; i++) {
+		d = contigmem_buffers[i].domain;
+		if (d >= 0 && d < MAXMEMDOM)
+			contigmem_num_buffers_dom[d]++;
+	}
+	for (d = 0; d < vm_ndomains && d < MAXMEMDOM; d++) {
+		snprintf(name, sizeof(name), "num_buffers_dom%d", d);
+		snprintf(description, sizeof(description),
+				"Number of buffers in NUMA domain %d", d);
+		SYSCTL_ADD_INT(NULL, SYSCTL_STATIC_CHILDREN(_hw_contigmem),
+				OID_AUTO, name, CTLFLAG_RD,
+				&contigmem_num_buffers_dom[d], 0, description);
 	}
 
 	contigmem_cdev = make_dev_credf(0, &contigmem_ops, 0, NULL, UID_ROOT,
@@ -182,7 +261,7 @@ contigmem_load(void)
 	return 0;
 
 error:
-	for (i = 0; i < contigmem_num_buffers; i++) {
+	for (i = 0; i < RTE_CONTIGMEM_MAX_NUM_BUFS; i++) {
 		if (contigmem_buffers[i].addr != NULL) {
 			contigfree(contigmem_buffers[i].addr,
 				contigmem_buffer_size, M_CONTIGMEM);
