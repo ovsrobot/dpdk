@@ -570,6 +570,7 @@ static void
 lcore_main(void)
 {
 	uint16_t portid;
+	uint8_t i;
 	unsigned nb_rx;
 	struct rte_mbuf *m;
 
@@ -580,9 +581,9 @@ lcore_main(void)
 
 	while (!force_quit) {
 		/* Read packet from RX queues. 8< */
-		for (portid = 0; portid < ptp_enabled_port_nb; portid++) {
+		for (i = 0; i < ptp_enabled_port_nb; i++) {
 
-			portid = ptp_enabled_ports[portid];
+			portid = ptp_enabled_ports[i];
 			nb_rx = rte_eth_rx_burst(portid, 0, &m, 1);
 
 			if (likely(nb_rx == 0))
