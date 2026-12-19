@@ -408,6 +408,28 @@ get_alt_bucket_index(const struct rte_hash *h,
 	return (cur_bkt_idx ^ sig) & h->bucket_bitmask;
 }
 
+/*
+ * Build the name of an internal ring as prefix + hash table name.
+ * A ring name has less room than RTE_HASH_NAMESIZE, so when the hash table
+ * name does not fit, keep the beginning of it followed by a CRC of the full
+ * name: hash tables whose names differ only in the part that does not fit
+ * still get distinct ring names.
+ */
+static void
+hash_ring_name(char *buf, size_t size, const char *prefix, const char *name)
+{
+	int keep;
+
+	if (snprintf(buf, size, "%s%s", prefix, name) < (int)size)
+		return;
+
+	/* room left for the name after the prefix and the CRC suffix */
+	keep = (int)(size - strlen(prefix) - sizeof("_xxxxxxxx"));
+	snprintf(buf, size, "%s%.*s_%08x", prefix, keep, name,
+		 rte_hash_crc(name, strlen(name), 0));
+	HASH_LOG(DEBUG, "ring name of hash '%s' shortened to '%s'", name, buf);
+}
+
 RTE_EXPORT_SYMBOL(rte_hash_create)
 struct rte_hash *
 rte_hash_create(const struct rte_hash_parameters *params)
@@ -530,10 +552,7 @@ rte_hash_create(const struct rte_hash_parameters *params)
 	else
 		num_key_slots = params->entries + 1;
 
-	/* Ring name may get truncated, conflict detected on ring creation */
-	if (snprintf(ring_name, sizeof(ring_name), "HT_%s", params->name)
-			>= (int)sizeof(ring_name))
-		HASH_LOG(NOTICE, "ring name truncated to '%s'", ring_name);
+	hash_ring_name(ring_name, sizeof(ring_name), "HT_", params->name);
 
 	/* Create ring (Dummy slot index is not enqueued) */
 	r = rte_ring_create_elem(ring_name, sizeof(uint32_t),
@@ -550,9 +569,8 @@ rte_hash_create(const struct rte_hash_parameters *params)
 	if (ext_table_support) {
 		char ext_ring_name[RTE_RING_NAMESIZE];
 
-		if (snprintf(ext_ring_name, sizeof(ext_ring_name), "HT_EXT_%s", params->name)
-				>= (int)sizeof(ext_ring_name))
-			HASH_LOG(NOTICE, "external ring name truncated to '%s'", ext_ring_name);
+		hash_ring_name(ext_ring_name, sizeof(ext_ring_name), "HT_EXT_",
+			       params->name);
 
 		r_ext = rte_ring_create_elem(ext_ring_name, sizeof(uint32_t),
 				rte_align32pow2(num_buckets + 1),

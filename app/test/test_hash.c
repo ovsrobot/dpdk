@@ -1497,8 +1497,12 @@ static int test_hash_creation_with_bad_parameters(void)
 static int
 test_hash_creation_with_good_parameters(void)
 {
-	struct rte_hash *handle;
+	static const uint8_t extra_flags[] = {
+		0, RTE_HASH_EXTRA_FLAGS_EXT_TABLE,
+	};
+	struct rte_hash *handle, *handle2;
 	struct rte_hash_parameters params;
+	unsigned int i;
 
 	/* create with null hash function - should choose DEFAULT_HASH_FUNC */
 	memcpy(&params, &ut_params, sizeof(params));
@@ -1511,6 +1515,31 @@ test_hash_creation_with_good_parameters(void)
 	}
 
 	rte_hash_free(handle);
+
+	/*
+	 * Names of maximum length that differ only in the last character
+	 * do not fit whole in the names of the internal rings,
+	 * but must still give distinct hash tables.
+	 */
+	for (i = 0; i < RTE_DIM(extra_flags); i++) {
+		memcpy(&params, &ut_params, sizeof(params));
+		params.extra_flag = extra_flags[i];
+		params.name = "long_name_differing_at_the_endA";
+		handle = rte_hash_create(&params);
+		if (handle == NULL) {
+			printf("Creating hash with long name failed\n");
+			return -1;
+		}
+
+		params.name = "long_name_differing_at_the_endB";
+		handle2 = rte_hash_create(&params);
+		rte_hash_free(handle);
+		if (handle2 == NULL) {
+			printf("Creating hash with long name sharing a prefix failed\n");
+			return -1;
+		}
+		rte_hash_free(handle2);
+	}
 
 	return 0;
 }
