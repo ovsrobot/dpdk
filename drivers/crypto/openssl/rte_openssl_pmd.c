@@ -897,10 +897,14 @@ openssl_set_session_parameters(struct openssl_session *sess,
 	case OPENSSL_CHAIN_CIPHER_AUTH:
 		cipher_xform = xform;
 		auth_xform = xform->next;
+		if (auth_xform->auth.algo == RTE_CRYPTO_AUTH_AES_GMAC)
+			return -ENOTSUP;
 		break;
 	case OPENSSL_CHAIN_AUTH_CIPHER:
 		auth_xform = xform;
 		cipher_xform = xform->next;
+		if (auth_xform->auth.algo == RTE_CRYPTO_AUTH_AES_GMAC)
+			return -ENOTSUP;
 		break;
 	case OPENSSL_CHAIN_COMBINED:
 		aead_xform = xform;
