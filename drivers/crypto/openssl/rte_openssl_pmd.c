@@ -886,6 +886,10 @@ openssl_set_session_parameters(struct openssl_session *sess,
 	const struct rte_crypto_sym_xform *aead_xform = NULL;
 	int ret;
 
+	if (xform->cipher.key.length > sizeof(sess->cipher.key.data) ||
+	   (xform->next && xform->next->cipher.key.length > sizeof(sess->cipher.key.data)))
+		return -EINVAL;
+
 	sess->chain_order = openssl_get_chain_order(xform);
 	switch (sess->chain_order) {
 	case OPENSSL_CHAIN_ONLY_CIPHER:
