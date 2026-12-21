@@ -257,6 +257,7 @@ cn10k_sso_hws_get_work(struct cn10k_sso_hws *ws, struct rte_event *ev,
 	register uint64_t x0 __asm("x0") = (uint64_t)gw.u64[0];
 	register uint64_t x1 __asm("x1") = (uint64_t)gw.u64[1];
 #if defined(RTE_ARM_USE_WFE)
+	plt_io_wmb();
 	plt_write64(gw.u64[0], ws->base + SSOW_LF_GWS_OP_GET_WORK0);
 	asm volatile(PLT_CPU_FEATURE_PREAMBLE
 		     "		ldp %[x0], %[x1], [%[tag_loc]]	\n"
@@ -282,6 +283,7 @@ cn10k_sso_hws_get_work(struct cn10k_sso_hws *ws, struct rte_event *ev,
 	gw.u64[1] = x1;
 #else
 #if defined(RTE_ARM_USE_WFE)
+	plt_io_wmb();
 	plt_write64(gw.u64[0], ws->base + SSOW_LF_GWS_OP_GET_WORK0);
 	asm volatile(PLT_CPU_FEATURE_PREAMBLE
 		     "		ldp %[wdata], %H[wdata], [%[tag_loc]]	\n"
