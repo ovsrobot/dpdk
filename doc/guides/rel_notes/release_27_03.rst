@@ -55,6 +55,13 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added per-domain buffer allocation to the FreeBSD contigmem module.**
+
+  Added the ``hw.contigmem.num_buffers_dom<N>`` tunables
+  to allocate contigmem buffers from chosen NUMA domains,
+  and the ``hw.contigmem.domain.<i>`` sysctls
+  to report the NUMA domain of each buffer.
+
 
 Removed Items
 -------------
