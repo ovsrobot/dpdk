@@ -13963,6 +13963,30 @@ cmd_set_raw_parsed_sample(const struct buffer *in)
 	RTE_ASSERT(in->command == SET_SAMPLE_ACTIONS);
 	data = (struct rte_flow_action *)&raw_sample_confs[idx].data;
 	memset(data, 0x00, max_size);
+
+	/*
+	 * Reject ports that are not probed, so that an invalid destination is
+	 * reported when setting the sample actions instead of when creating
+	 * the flow rule. On failure the buffer stays zeroed, and its first
+	 * element is RTE_FLOW_ACTION_TYPE_END (an empty action list).
+	 */
+	for (i = 0; i < n; i++) {
+		uint32_t pid;
+
+		action = in->args.vc.actions + i;
+		if (action->type == RTE_FLOW_ACTION_TYPE_END)
+			break;
+		if (action->type != RTE_FLOW_ACTION_TYPE_PORT_ID)
+			continue;
+		pid = ((const struct rte_flow_action_port_id *)action->conf)->id;
+		if (pid >= RTE_MAX_ETHPORTS || !rte_eth_dev_is_valid_port(pid)) {
+			fprintf(stderr,
+				"Error: set sample_actions %u: port_id %u not probed\n",
+				idx, pid);
+			return;
+		}
+	}
+	i = 0;
 	for (; i <= n - 1; i++) {
 		action = in->args.vc.actions + i;
 		if (action->type == RTE_FLOW_ACTION_TYPE_END)
