@@ -239,7 +239,8 @@ cn9k_sso_hws_dual_get_work(uint64_t base, uint64_t pair_base,
 		     : [tag_loc] "r"(base + SSOW_LF_GWS_TAG),
 		       [wqp_loc] "r"(base + SSOW_LF_GWS_WQP),
 		       [gw] "r"(dws->gw_wdata),
-		       [pong] "r"(pair_base + SSOW_LF_GWS_OP_GET_WORK0));
+		       [pong] "r"(pair_base + SSOW_LF_GWS_OP_GET_WORK0)
+		     : "memory");
 #else
 	gw.u64[0] = plt_read64(base + SSOW_LF_GWS_TAG);
 	while ((BIT_ULL(63)) & gw.u64[0])
@@ -289,7 +290,8 @@ cn9k_sso_hws_get_work(struct cn9k_sso_hws *ws, struct rte_event *ev,
 		     : [tag] "=&r"(gw.u64[0]), [wqp] "=&r"(gw.u64[1]),
 		       [mbuf] "=&r"(mbuf)
 		     : [tag_loc] "r"(ws->base + SSOW_LF_GWS_TAG),
-		       [wqp_loc] "r"(ws->base + SSOW_LF_GWS_WQP));
+		       [wqp_loc] "r"(ws->base + SSOW_LF_GWS_WQP)
+		     : "memory");
 #else
 	gw.u64[0] = plt_read64(ws->base + SSOW_LF_GWS_TAG);
 	while ((BIT_ULL(63)) & gw.u64[0])
@@ -336,7 +338,8 @@ cn9k_sso_hws_get_work_empty(uint64_t base, struct rte_event *ev,
 		     : [tag] "=&r"(gw.u64[0]), [wqp] "=&r"(gw.u64[1]),
 		       [mbuf] "=&r"(mbuf)
 		     : [tag_loc] "r"(base + SSOW_LF_GWS_TAG),
-		       [wqp_loc] "r"(base + SSOW_LF_GWS_WQP));
+		       [wqp_loc] "r"(base + SSOW_LF_GWS_WQP)
+		     : "memory");
 #else
 	gw.u64[0] = plt_read64(base + SSOW_LF_GWS_TAG);
 	while ((BIT_ULL(63)) & gw.u64[0])
