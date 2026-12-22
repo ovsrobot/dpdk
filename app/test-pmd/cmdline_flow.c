@@ -13961,6 +13961,17 @@ cmd_set_raw_parsed_sample(const struct buffer *in)
 						ACTION_SAMPLE_ACTIONS_NUM;
 
 	RTE_ASSERT(in->command == SET_SAMPLE_ACTIONS);
+
+	/*
+	 * actions_n includes the terminating END action, so the whole list can
+	 * be checked before the profile is touched. A rejected command then
+	 * leaves the previous profile intact.
+	 */
+	if (n > ACTION_SAMPLE_ACTIONS_NUM) {
+		fprintf(stderr, "Error - too many sample actions\n");
+		return;
+	}
+
 	data = (struct rte_flow_action *)&raw_sample_confs[idx].data;
 	memset(data, 0x00, max_size);
 	for (; i <= n - 1; i++) {
@@ -14052,6 +14063,8 @@ cmd_set_raw_parsed_sample(const struct buffer *in)
 			action->conf = &sample_represented_port[idx];
 			break;
 		default:
+			/* Do not leave a partially built profile behind. */
+			memset((void *)&raw_sample_confs[idx].data, 0x00, max_size);
 			fprintf(stderr, "Error - Not supported action\n");
 			return;
 		}
