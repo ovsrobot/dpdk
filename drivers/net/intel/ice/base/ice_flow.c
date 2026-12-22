@@ -2056,6 +2056,7 @@ ice_flow_acl_is_prof_in_use(struct ice_hw *hw, struct ice_flow_prof *prof,
 			    struct ice_aqc_acl_prof_generic_frmt *buf)
 {
 	u8 prof_id = 0;
+	u8 i;
 	int status;
 
 	status = ice_flow_get_hw_prof(hw, ICE_BLK_ACL, prof->id, &prof_id);
@@ -2066,27 +2067,13 @@ ice_flow_acl_is_prof_in_use(struct ice_hw *hw, struct ice_flow_prof *prof,
 	if (status)
 		return status;
 
-	/* If all PF's associated scenarios are all 0 or all
-	 * ICE_ACL_INVALID_SCEN (63) for the given profile then the latter has
-	 * not been configured yet.
-	 */
-	if (buf->pf_scenario_num[0] == 0 && buf->pf_scenario_num[1] == 0 &&
-	    buf->pf_scenario_num[2] == 0 && buf->pf_scenario_num[3] == 0 &&
-	    buf->pf_scenario_num[4] == 0 && buf->pf_scenario_num[5] == 0 &&
-	    buf->pf_scenario_num[6] == 0 && buf->pf_scenario_num[7] == 0)
-		return 0;
+	/* Zero and ICE_ACL_INVALID_SCEN both mean no scenario is associated. */
+	for (i = 0; i < ICE_AQC_ACL_PROF_PF_SCEN_NUM_ELEMS; i++)
+		if (buf->pf_scenario_num[i] != 0 &&
+		    buf->pf_scenario_num[i] != ICE_ACL_INVALID_SCEN)
+			return ICE_ERR_IN_USE;
 
-	if (buf->pf_scenario_num[0] == ICE_ACL_INVALID_SCEN &&
-	    buf->pf_scenario_num[1] == ICE_ACL_INVALID_SCEN &&
-	    buf->pf_scenario_num[2] == ICE_ACL_INVALID_SCEN &&
-	    buf->pf_scenario_num[3] == ICE_ACL_INVALID_SCEN &&
-	    buf->pf_scenario_num[4] == ICE_ACL_INVALID_SCEN &&
-	    buf->pf_scenario_num[5] == ICE_ACL_INVALID_SCEN &&
-	    buf->pf_scenario_num[6] == ICE_ACL_INVALID_SCEN &&
-	    buf->pf_scenario_num[7] == ICE_ACL_INVALID_SCEN)
-		return 0;
-
-	return ICE_ERR_IN_USE;
+	return 0;
 }
 
 /**
