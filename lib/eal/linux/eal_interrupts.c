@@ -4,6 +4,7 @@
 
 #include <uapi/linux/vfio.h>
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -1471,6 +1472,48 @@ rte_epoll_ctl(int epfd, int op, int fd,
 	return 0;
 }
 
+static int
+eal_intr_rx_add_dup(struct rte_intr_handle *intr_handle, unsigned int efd_idx,
+		int epfd, int fd, struct rte_epoll_event *rev)
+{
+	int dup_fd;
+	int rc;
+
+	dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+	if (dup_fd < 0)
+		rc = -errno;
+	else
+		rc = rte_epoll_ctl(epfd, EPOLL_CTL_ADD, dup_fd, rev);
+	if (rc != 0) {
+		rte_atomic_store_explicit(&rev->status, RTE_EPOLL_INVALID,
+			rte_memory_order_relaxed);
+		if (dup_fd >= 0)
+			close(dup_fd);
+		return rc;
+	}
+
+	eal_intr_elist_dup_set(intr_handle, efd_idx, true);
+	return 0;
+}
+
+static int
+eal_intr_rx_del(struct rte_intr_handle *intr_handle, unsigned int efd_idx,
+		struct rte_epoll_event *rev)
+{
+	int fd = rev->fd;
+	int rc;
+
+	rc = rte_epoll_ctl(rev->epfd, EPOLL_CTL_DEL, fd, rev);
+	if (rc != 0)
+		eal_epoll_data_safe_free(rev);
+	if (eal_intr_elist_dup_get(intr_handle, efd_idx)) {
+		eal_intr_elist_dup_set(intr_handle, efd_idx, false);
+		close(fd);
+	}
+
+	return rc;
+}
+
 RTE_EXPORT_INTERNAL_SYMBOL(rte_intr_rx_ctl)
 int
 rte_intr_rx_ctl(struct rte_intr_handle *intr_handle, int epfd,
@@ -1481,6 +1524,7 @@ rte_intr_rx_ctl(struct rte_intr_handle *intr_handle, int epfd,
 	int epfd_op;
 	unsigned int efd_idx;
 	int rc = 0;
+	int fd;
 
 	efd_idx = (vec >= RTE_INTR_VEC_RXTX_OFFSET) ?
 		(vec - RTE_INTR_VEC_RXTX_OFFSET) : vec;
@@ -1507,15 +1551,17 @@ rte_intr_rx_ctl(struct rte_intr_handle *intr_handle, int epfd,
 		epdata->data   = data;
 		epdata->cb_fun = (rte_intr_event_cb_t)eal_intr_proc_rxtx_intr;
 		epdata->cb_arg = (void *)intr_handle;
-		rc = rte_epoll_ctl(epfd, epfd_op,
-			rte_intr_efds_index_get(intr_handle, efd_idx), rev);
+		fd = rte_intr_efds_index_get(intr_handle, efd_idx);
+		rc = rte_epoll_ctl(epfd, epfd_op, fd, rev);
+		if (rc == -EEXIST)
+			rc = eal_intr_rx_add_dup(intr_handle, efd_idx, epfd, fd,
+				rev);
 		if (!rc)
 			EAL_LOG(DEBUG,
 				"efd %d associated with vec %d added on epfd %d",
 				rev->fd, vec, epfd);
 		break;
 	case RTE_INTR_EVENT_DEL:
-		epfd_op = EPOLL_CTL_DEL;
 		rev = rte_intr_elist_index_get(intr_handle, efd_idx);
 		if (rte_atomic_load_explicit(&rev->status,
 				rte_memory_order_relaxed) == RTE_EPOLL_INVALID) {
@@ -1523,7 +1569,7 @@ rte_intr_rx_ctl(struct rte_intr_handle *intr_handle, int epfd,
 			return -EPERM;
 		}
 
-		rc = rte_epoll_ctl(rev->epfd, epfd_op, rev->fd, rev);
+		rc = eal_intr_rx_del(intr_handle, efd_idx, rev);
 		break;
 	default:
 		EAL_LOG(ERR, "event op type mismatch");
@@ -1545,10 +1591,7 @@ rte_intr_free_epoll_fd(struct rte_intr_handle *intr_handle)
 		if (rte_atomic_load_explicit(&rev->status,
 				rte_memory_order_relaxed) == RTE_EPOLL_INVALID)
 			continue;
-		if (rte_epoll_ctl(rev->epfd, EPOLL_CTL_DEL, rev->fd, rev)) {
-			/* force free if the entry valid */
-			eal_epoll_data_safe_free(rev);
-		}
+		eal_intr_rx_del(intr_handle, i, rev);
 	}
 }
 

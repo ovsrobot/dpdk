@@ -4,9 +4,14 @@
 
 #define ALLOW_INTERNAL_API
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <unistd.h>
+#ifdef RTE_EXEC_ENV_LINUX
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#endif
 
 #include <rte_common.h>
 #include <rte_cycles.h>
@@ -233,6 +238,86 @@ test_interrupt_close(void)
 	return 0;
 }
 
+/**
+ * Tests for rte_intr_rx_ctl() with two epoll instances and with two
+ * vectors that share their fd.
+ */
+static int
+test_interrupt_rx_ctl(void)
+{
+	struct rte_intr_handle *intr_handle;
+	struct rte_epoll_event event;
+	uint64_t count = 1;
+	unsigned int vec = RTE_INTR_VEC_RXTX_OFFSET;
+	int ret = -1;
+	int epfd;
+	int fd;
+
+	intr_handle = rte_intr_instance_alloc(RTE_INTR_INSTANCE_F_PRIVATE);
+	if (intr_handle == NULL)
+		return -1;
+	epfd = epoll_create1(EPOLL_CLOEXEC);
+	fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+	if (epfd < 0 || fd < 0 ||
+			rte_intr_type_set(intr_handle, RTE_INTR_HANDLE_EXT) ||
+			rte_intr_nb_efd_set(intr_handle, 2) ||
+			rte_intr_efds_index_set(intr_handle, 0, fd) ||
+			rte_intr_efds_index_set(intr_handle, 1, fd))
+		goto out;
+
+	if (rte_intr_rx_ctl(intr_handle, RTE_EPOLL_PER_THREAD,
+			RTE_INTR_EVENT_ADD, vec, NULL) != 0) {
+		printf("fail to add a vector\n");
+		goto out;
+	}
+	if (rte_intr_rx_ctl(intr_handle, RTE_EPOLL_PER_THREAD,
+			RTE_INTR_EVENT_ADD, vec, NULL) != -EEXIST) {
+		printf("a vector added again is not reported as there\n");
+		goto out;
+	}
+
+	if (rte_intr_rx_ctl(intr_handle, RTE_EPOLL_PER_THREAD,
+			RTE_INTR_EVENT_ADD, vec + 1, NULL) != 0) {
+		printf("fail to add a vector that shares its fd\n");
+		goto out;
+	}
+	if (rte_intr_rx_ctl(intr_handle, RTE_EPOLL_PER_THREAD,
+			RTE_INTR_EVENT_DEL, vec, NULL) != 0) {
+		printf("fail to delete a vector\n");
+		goto out;
+	}
+	if (write(fd, &count, sizeof(count)) != sizeof(count) ||
+			rte_epoll_wait(RTE_EPOLL_PER_THREAD, &event, 1,
+				TEST_INTERRUPT_CHECK_INTERVAL) != 1) {
+		printf("a vector lost the fd that it shares\n");
+		goto out;
+	}
+
+	if (rte_intr_rx_ctl(intr_handle, epfd, RTE_INTR_EVENT_ADD, vec,
+			NULL) != 0) {
+		printf("fail to add a vector to another epoll instance\n");
+		goto out;
+	}
+	if (write(fd, &count, sizeof(count)) != sizeof(count) ||
+			rte_epoll_wait(epfd, &event, 1,
+				TEST_INTERRUPT_CHECK_INTERVAL) != 1) {
+		printf("no event in the other epoll instance\n");
+		goto out;
+	}
+
+	ret = 0;
+out:
+	rte_intr_free_epoll_fd(intr_handle);
+	rte_intr_efds_index_set(intr_handle, 0, -1);
+	rte_intr_efds_index_set(intr_handle, 1, -1);
+	if (fd >= 0)
+		close(fd);
+	if (epfd >= 0)
+		close(epfd);
+	rte_intr_instance_free(intr_handle);
+	return ret;
+}
+
 #else
 /* to be implemented for bsd later */
 static inline int
@@ -273,6 +358,12 @@ test_interrupt_handle_compare(struct rte_intr_handle *intr_handle_l,
 
 static int
 test_interrupt_close(void)
+{
+	return 0;
+}
+
+static int
+test_interrupt_rx_ctl(void)
 {
 	return 0;
 }
@@ -642,6 +733,12 @@ test_interrupt(void)
 		goto out;
 	}
 	rte_delay_ms(TEST_INTERRUPT_CHECK_INTERVAL);
+
+	printf("start Rx interrupt control test\n");
+	if (test_interrupt_rx_ctl() < 0) {
+		printf("fail to check Rx interrupt control\n");
+		goto out;
+	}
 
 	ret = 0;
 
