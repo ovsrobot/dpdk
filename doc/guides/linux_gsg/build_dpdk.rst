@@ -131,6 +131,12 @@ For example, to set the ``max_lcores`` value to 256, you can either:
 
 * run ``meson configure -Dmax_lcores=256`` inside the build folder after the initial meson run.
 
+The same mechanism applies to other compile-time limits, for example
+``-Dmax_ethports=64``, ``-Dmax_memseg_lists=512``, ``-Dmemzone_namesize=64``
+and ``-Dmp_max_param_len=512``.
+Changing these values alters the ABI of that build.
+Primary and secondary processes must use the same values.
+
 Some of the DPDK sample applications in the `examples` directory can be
 automatically built as part of a meson build too.
 To do so, pass a comma-separated list of the examples to build to the

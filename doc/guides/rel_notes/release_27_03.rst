@@ -55,6 +55,15 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added meson options for memory, IPC and IP reassembly limits.**
+
+  Added build options ``max_memseg_lists``, ``max_memseg_per_type``,
+  ``max_mem_mb_per_type``, ``memzone_namesize``, ``mp_max_param_len``,
+  ``ip_frag_max_frag`` and ``ip_frag_tbl_stat``.
+  Default values are unchanged.
+  Changing these options alters the ABI of that build, and primary and
+  secondary processes must use the same values.
+
 
 Removed Items
 -------------

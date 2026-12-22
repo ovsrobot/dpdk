@@ -392,6 +392,33 @@ endforeach
 
 # set other values pulled from the build options
 dpdk_conf.set('RTE_MAX_ETHPORTS', get_option('max_ethports'))
+if get_option('max_memseg_lists') < 1
+    error('max_memseg_lists must be >= 1')
+endif
+if get_option('max_memseg_per_type') < 1
+    error('max_memseg_per_type must be >= 1')
+endif
+if get_option('max_mem_mb_per_type') < 1
+    error('max_mem_mb_per_type must be >= 1')
+endif
+if get_option('memzone_namesize') < 32
+    error('memzone_namesize must be >= 32')
+endif
+if get_option('mp_max_param_len') < 256
+    error('mp_max_param_len must be >= 256')
+endif
+if get_option('ip_frag_max_frag') < 1
+    error('ip_frag_max_frag must be >= 1')
+endif
+dpdk_conf.set('RTE_MAX_MEMSEG_LISTS', get_option('max_memseg_lists'))
+dpdk_conf.set('RTE_MAX_MEMSEG_PER_TYPE', get_option('max_memseg_per_type'))
+dpdk_conf.set('RTE_MAX_MEM_MB_PER_TYPE', get_option('max_mem_mb_per_type'))
+dpdk_conf.set('RTE_MEMZONE_NAMESIZE', get_option('memzone_namesize'))
+dpdk_conf.set('RTE_MP_MAX_PARAM_LEN', get_option('mp_max_param_len'))
+dpdk_conf.set('RTE_LIBRTE_IP_FRAG_MAX_FRAG', get_option('ip_frag_max_frag'))
+if get_option('ip_frag_tbl_stat')
+    dpdk_conf.set('RTE_LIBRTE_IP_FRAG_TBL_STAT', true)
+endif
 dpdk_conf.set('RTE_LIBEAL_USE_HPET', get_option('use_hpet'))
 dpdk_conf.set('RTE_ENABLE_STDATOMIC', get_option('enable_stdatomic'))
 dpdk_conf.set('RTE_ENABLE_TRACE_FP', get_option('enable_trace_fp'))

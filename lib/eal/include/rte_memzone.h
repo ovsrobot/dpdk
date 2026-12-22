@@ -47,7 +47,9 @@ extern "C" {
  */
 struct __rte_packed_begin rte_memzone {
 
+#ifndef RTE_MEMZONE_NAMESIZE
 #define RTE_MEMZONE_NAMESIZE 32       /**< Maximum length of memory zone name.*/
+#endif
 	char name[RTE_MEMZONE_NAMESIZE];  /**< Name of the memory zone. */
 
 	rte_iova_t iova;                  /**< Start IO address. */

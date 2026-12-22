@@ -102,5 +102,8 @@ mark the table entry as invalid and return NULL to the caller.
 Debug logging and Statistics Collection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The RTE_LIBRTE_IP_FRAG_TBL_STAT config macro controls statistics collection for the Fragment Table.
+The ``RTE_LIBRTE_IP_FRAG_TBL_STAT`` config macro controls statistics collection for the Fragment Table.
 This macro is not enabled by default.
+It can be enabled with the meson option ``ip_frag_tbl_stat``.
+The maximum number of fragments per packet is ``RTE_LIBRTE_IP_FRAG_MAX_FRAG``
+and can be changed with the meson option ``ip_frag_max_frag``.

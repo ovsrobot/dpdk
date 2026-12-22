@@ -42,9 +42,6 @@
 #define RTE_CACHE_GUARD_LINES 1
 #define RTE_MAX_HEAPS 32
 #define RTE_MAX_LCORE_VAR 131072
-#define RTE_MAX_MEMSEG_LISTS 128
-#define RTE_MAX_MEMSEG_PER_TYPE 32768
-#define RTE_MAX_MEM_MB_PER_TYPE 65536
 #define RTE_MAX_TAILQ 32
 #define RTE_LOG_DP_LEVEL RTE_LOG_INFO
 #define RTE_MAX_VFIO_CONTAINERS 64
@@ -97,10 +94,6 @@
 
 /* rawdev defines */
 #define RTE_RAWDEV_MAX_DEVS 64
-
-/* ip_fragmentation defines */
-#define RTE_LIBRTE_IP_FRAG_MAX_FRAG 8
-// RTE_LIBRTE_IP_FRAG_TBL_STAT is not set
 
 /* rte_power defines */
 #define RTE_MAX_LCORE_FREQS 64

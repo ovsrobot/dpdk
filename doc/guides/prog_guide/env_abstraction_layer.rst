@@ -198,16 +198,19 @@ All possible virtual memory space that can ever be used for hugepage mapping in
 a DPDK process is preallocated at startup, thereby placing an upper limit on how
 much memory a DPDK application can have. DPDK memory is stored in segment lists,
 each segment is strictly one physical page. It is possible to change the amount
-of virtual memory being preallocated at startup by editing the following config
-variables:
+of virtual memory being preallocated at startup by changing the following
+meson build options:
 
-* ``RTE_MAX_MEMSEG_LISTS`` controls how many segment lists can DPDK have
-* ``RTE_MAX_MEMSEG_PER_TYPE`` sets the default number of segments each memory type
-  can have (where "type" is defined as "page size + NUMA node" combination)
-* ``RTE_MAX_MEM_MB_PER_TYPE`` sets the default amount of memory each
-  memory type can address
+* ``max_memseg_lists`` (``RTE_MAX_MEMSEG_LISTS``) controls how many segment lists
+  DPDK can have
+* ``max_memseg_per_type`` (``RTE_MAX_MEMSEG_PER_TYPE``) sets the default number of
+  segments each memory type can have (where "type" is defined as
+  "page size + NUMA node" combination)
+* ``max_mem_mb_per_type`` (``RTE_MAX_MEM_MB_PER_TYPE``) sets the default amount of
+  memory each memory type can address
 
 Normally, these options do not need to be changed.
+Primary and secondary processes must be built with the same values.
 
 Runtime Override of Per-Page-Size Memory Limits
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -197,8 +197,8 @@ Debug logging and Statistics Collection
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``RTE_LIBRTE_IP_FRAG_TBL_STAT`` controls statistics collection for the IP fragment table.
-This macro is disabled by default, but it can be enabled by modifying the appropriate line
-in ``config/rte_config.h``.
+This macro is disabled by default, but it can be enabled with the meson option
+``-Dip_frag_tbl_stat=true``.
 To make ip_reassembly print the statistics to the standard output,
 the user must send either an USR1, INT or TERM signal to the process.
 For all of these signals, the ip_reassembly process prints Fragment table statistics for each Rx queue,

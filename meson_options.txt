@@ -32,6 +32,10 @@ option('ibverbs_link', type: 'combo', choices : ['static', 'shared', 'dlopen'], 
        'Linkage method (static/shared/dlopen) for NVIDIA PMDs with ibverbs dependencies.')
 option('include_subdir_arch', type: 'string', value: '', description:
        'subdirectory where to install arch-dependent headers')
+option('ip_frag_max_frag', type: 'integer', value: 8, description:
+       'maximum number of fragments per packet in the IP reassembly table')
+option('ip_frag_tbl_stat', type: 'boolean', value: false, description:
+       'enable IP fragment table statistics collection')
 option('kernel_dir', type: 'string', value: '', description:
        '[Deprecated] Value unused. Previously, path to the kernel for building kernel modules.')
 option('machine', type: 'string', value: 'auto', description:
@@ -40,12 +44,22 @@ option('max_ethports', type: 'integer', value: 32, description:
        'maximum number of Ethernet devices')
 option('max_lcores', type: 'string', value: 'default', description:
        'Set maximum number of cores/threads supported by EAL; "default" is different per-arch, "detect" detects the number of cores on the build machine.')
+option('max_mem_mb_per_type', type: 'integer', value: 65536, description:
+       'maximum memory in MB that each memory type can address')
+option('max_memseg_lists', type: 'integer', value: 128, description:
+       'maximum number of memseg lists')
+option('max_memseg_per_type', type: 'integer', value: 32768, description:
+       'maximum number of memory segments per memory type')
 option('max_numa_nodes', type: 'string', value: 'default', description:
        'Set the highest NUMA node supported by EAL; "default" is different per-arch, "detect" detects the highest NUMA node on the build machine.')
 option('enable_iova_as_pa', type: 'boolean', value: true, description:
        'Support the use of physical addresses for IO addresses, such as used by UIO or VFIO in no-IOMMU mode. When disabled, DPDK can only run with IOMMU support for address mappings, but will have more space available in the mbuf structure.')
+option('memzone_namesize', type: 'integer', value: 32, description:
+       'maximum length of a memzone name')
 option('mbuf_refcnt_atomic', type: 'boolean', value: true, description:
        'Atomically access the mbuf refcnt.')
+option('mp_max_param_len', type: 'integer', value: 256, description:
+       'maximum length of parameters in multi-process IPC messages')
 option('platform', type: 'string', value: 'native', description:
        'Platform to build, either "native", "generic" or a SoC. Please refer to the Linux build guide for more information.')
 option('pkt_mbuf_headroom', type: 'integer', value: 128, description:
