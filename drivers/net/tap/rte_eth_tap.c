@@ -2502,6 +2502,21 @@ error:
 	return -1;
 }
 
+static void
+tap_set_secondary_fp_ops(struct rte_eth_dev *eth_dev)
+{
+	eth_dev->rx_pkt_burst = pmd_rx_burst;
+	eth_dev->tx_pkt_burst = pmd_tx_burst;
+	eth_dev->tx_pkt_prepare = rte_eth_tx_pkt_prepare_dummy;
+	eth_dev->rx_queue_count = rte_eth_queue_count_dummy;
+	eth_dev->tx_queue_count = rte_eth_queue_count_dummy;
+	eth_dev->rx_descriptor_status = rte_eth_descriptor_status_dummy;
+	eth_dev->tx_descriptor_status = rte_eth_descriptor_status_dummy;
+	eth_dev->recycle_tx_mbufs_reuse = rte_eth_recycle_tx_mbufs_reuse_dummy;
+	eth_dev->recycle_rx_descriptors_refill =
+		rte_eth_recycle_rx_descriptors_refill_dummy;
+}
+
 /*
  * Open a TUN interface device. TUN PMD
  * 1) sets tap_type as false
@@ -2530,6 +2545,7 @@ rte_pmd_tun_probe(struct rte_vdev_device *dev)
 		}
 		eth_dev->dev_ops = &ops;
 		eth_dev->device = &dev->device;
+		tap_set_secondary_fp_ops(eth_dev);
 		rte_eth_dev_probing_finish(eth_dev);
 		return 0;
 	}
@@ -2693,8 +2709,7 @@ rte_pmd_tap_probe(struct rte_vdev_device *dev)
 		}
 		eth_dev->dev_ops = &ops;
 		eth_dev->device = &dev->device;
-		eth_dev->rx_pkt_burst = pmd_rx_burst;
-		eth_dev->tx_pkt_burst = pmd_tx_burst;
+		tap_set_secondary_fp_ops(eth_dev);
 		if (!rte_eal_primary_proc_alive(NULL)) {
 			TAP_LOG(ERR, "Primary process is missing");
 			goto secondary_fail;
