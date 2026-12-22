@@ -2515,23 +2515,20 @@ rte_pmd_tun_probe(struct rte_vdev_device *dev)
 	struct rte_kvargs *kvlist = NULL;
 	char tun_name[IFNAMSIZ];
 	char remote_iface[IFNAMSIZ];
-	struct rte_eth_dev *eth_dev;
 
 	name = rte_vdev_device_name(dev);
 	params = rte_vdev_device_args(dev);
 	memset(remote_iface, 0, IFNAMSIZ);
 
-	if (rte_eal_process_type() == RTE_PROC_SECONDARY &&
-	    strlen(params) == 0) {
-		eth_dev = rte_eth_dev_attach_secondary(name);
-		if (!eth_dev) {
-			TAP_LOG(ERR, "Failed to probe %s", name);
-			return -1;
-		}
-		eth_dev->dev_ops = &ops;
-		eth_dev->device = &dev->device;
-		rte_eth_dev_probing_finish(eth_dev);
-		return 0;
+	/*
+	 * The queue file descriptors are only shared with a secondary for
+	 * TAP ports, so a TUN port attached here would have no way to
+	 * receive or transmit.
+	 */
+	if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
+		TAP_LOG(ERR, "TUN device %s is not supported in secondary process",
+			name);
+		return -ENOTSUP;
 	}
 
 	/* use tun%d which causes kernel to choose next available */

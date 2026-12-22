@@ -161,6 +161,8 @@ Multi-process sharing
 It is possible to attach an existing TAP device in a secondary process,
 by declaring it as a vdev with the same name as in the primary process,
 and without any parameter.
+This applies to TAP devices only; probing a TUN device in a secondary
+process is rejected, because its queue file descriptors are not shared.
 
 The port attached in a secondary process will give access to the
 statistics and the queues.
