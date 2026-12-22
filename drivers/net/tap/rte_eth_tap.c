@@ -1100,9 +1100,12 @@ tap_dev_close(struct rte_eth_dev *dev)
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
 		free(dev->process_private);
 		dev->process_private = NULL;
-		if (tap_devices_count == 1)
-			rte_mp_action_unregister(TAP_MP_REQ_START_RXTX);
-		tap_devices_count--;
+		/* Only TAP ports are counted and register an IPC handler */
+		if (internals->type == ETH_TUNTAP_TYPE_TAP) {
+			if (tap_devices_count == 1)
+				rte_mp_action_unregister(TAP_MP_REQ_START_RXTX);
+			tap_devices_count--;
+		}
 		return 0;
 	}
 
@@ -1169,9 +1172,12 @@ tap_dev_close(struct rte_eth_dev *dev)
 	free(dev->process_private);
 	dev->process_private = NULL;
 
-	if (tap_devices_count == 1)
-		rte_mp_action_unregister(TAP_MP_KEY);
-	tap_devices_count--;
+	/* Only TAP ports are counted and register an IPC handler */
+	if (internals->type == ETH_TUNTAP_TYPE_TAP) {
+		if (tap_devices_count == 1)
+			rte_mp_action_unregister(TAP_MP_KEY);
+		tap_devices_count--;
+	}
 	/*
 	 * Since TUN device has no more opened file descriptors
 	 * it will be removed from kernel
