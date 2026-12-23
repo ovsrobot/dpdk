@@ -6097,9 +6097,10 @@ txgbe_dev_l2_tunnel_filter_del(struct rte_eth_dev *dev,
 
 	key.l2_tn_type = l2_tunnel->l2_tunnel_type;
 	key.tn_id = l2_tunnel->tunnel_id;
-	ret = txgbe_remove_l2_tn_filter(l2_tn_info, &key);
-	if (ret < 0)
-		return ret;
+	if (txgbe_l2_tn_filter_lookup(l2_tn_info, &key) == NULL) {
+		PMD_DRV_LOG(ERR, "No such L2 tunnel filter to delete!");
+		return -ENOENT;
+	}
 
 	switch (l2_tunnel->l2_tunnel_type) {
 	case RTE_ETH_L2_TUNNEL_TYPE_E_TAG:
@@ -6107,11 +6108,13 @@ txgbe_dev_l2_tunnel_filter_del(struct rte_eth_dev *dev,
 		break;
 	default:
 		PMD_DRV_LOG(ERR, "Invalid tunnel type");
-		ret = -EINVAL;
-		break;
+		return -EINVAL;
 	}
 
-	return ret;
+	if (ret < 0)
+		return ret;
+
+	return txgbe_remove_l2_tn_filter(l2_tn_info, &key);
 }
 
 static int
