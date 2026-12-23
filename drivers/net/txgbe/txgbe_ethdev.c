@@ -476,6 +476,7 @@ txgbe_parse_devargs(struct rte_eth_dev *dev)
 	struct rte_devargs *devargs = pci_dev->device.devargs;
 	struct txgbe_hw *hw = TXGBE_DEV_HW(dev);
 	struct rte_kvargs *kvlist;
+	int ret;
 	u16 auto_neg = 1;
 	u16 poll = 0;
 	u16 present = 0;
@@ -486,8 +487,8 @@ txgbe_parse_devargs(struct rte_eth_dev *dev)
 	u16 ffe_pre2 = 0;
 	u16 ffe_post = 44;
 	/* FDIR args */
-	u16 pballoc = 0;
-	u16 drop_queue = 127;
+	u16 pballoc = RTE_ETH_FDIR_PBALLOC_64K;
+	u16 drop_queue = TXGBE_MAX_RX_QUEUE_NUM - 1;
 	/* New devargs for amberlite config */
 	u16 tx_headwb = 1;
 	u16 tx_headwb_size = 16;
@@ -537,10 +538,23 @@ txgbe_parse_devargs(struct rte_eth_dev *dev)
 			   &txgbe_handle_devarg, &ffe_pre2);
 	rte_kvargs_process(kvlist, TXGBE_DEVARG_FFE_POST,
 			   &txgbe_handle_devarg, &ffe_post);
-	rte_kvargs_process(kvlist, TXGBE_DEVARG_FDIR_PBALLOC,
-			   &txgbe_handle_devarg, &pballoc);
-	rte_kvargs_process(kvlist, TXGBE_DEVARG_FDIR_DROP_QUEUE,
-			   &txgbe_handle_devarg, &drop_queue);
+
+	ret = rte_kvargs_process(kvlist, TXGBE_DEVARG_FDIR_PBALLOC,
+				 &txgbe_handle_devarg, &pballoc);
+	if (ret != 0 || pballoc > RTE_ETH_FDIR_PBALLOC_256K) {
+		pballoc = RTE_ETH_FDIR_PBALLOC_64K;
+		PMD_INIT_LOG(ERR, "Invalid devarg '%s', using %u",
+			     TXGBE_DEVARG_FDIR_PBALLOC, pballoc);
+	}
+
+	ret = rte_kvargs_process(kvlist, TXGBE_DEVARG_FDIR_DROP_QUEUE,
+				 &txgbe_handle_devarg, &drop_queue);
+	if (ret != 0 || drop_queue >= TXGBE_MAX_RX_QUEUE_NUM) {
+		drop_queue = TXGBE_MAX_RX_QUEUE_NUM - 1;
+		PMD_INIT_LOG(ERR, "Invalid devarg '%s', using %u",
+			     TXGBE_DEVARG_FDIR_DROP_QUEUE, drop_queue);
+	}
+
 	rte_kvargs_process(kvlist, TXGBE_DEVARG_TX_HEAD_WB,
 			   &txgbe_handle_devarg, &tx_headwb);
 	rte_kvargs_process(kvlist, TXGBE_DEVARG_TX_HEAD_WB_SIZE,
@@ -6608,7 +6622,7 @@ RTE_PMD_REGISTER_PARAM_STRING(net_txgbe,
 			      TXGBE_DEVARG_FFE_PRE2 "=<uint16>"
 			      TXGBE_DEVARG_FFE_POST "=<uint16>"
 			      TXGBE_DEVARG_FDIR_PBALLOC "=<0|1|2>"
-			      TXGBE_DEVARG_FDIR_DROP_QUEUE "=<uint8>"
+			      TXGBE_DEVARG_FDIR_DROP_QUEUE "=<0-127>"
 			      TXGBE_DEVARG_TX_HEAD_WB "=<0|1>"
 			      TXGBE_DEVARG_TX_HEAD_WB_SIZE "=<1|16>"
 			      TXGBE_DEVARG_RX_DESC_MERGE "=<0|1>"
