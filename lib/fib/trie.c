@@ -251,8 +251,11 @@ tbl8_recycle(struct rte_trie_tbl *dp, void *par, uint64_t tbl8_idx)
 		rte_rcu_qsbr_synchronize(dp->v, RTE_QSBR_THRID_INVALID);
 		tbl8_cleanup_and_free(dp, tbl8_idx);
 	} else { /* RTE_FIB6_QSBR_MODE_DQ */
-		if (rte_rcu_qsbr_dq_enqueue(dp->dq, &tbl8_idx))
+		if (rte_rcu_qsbr_dq_enqueue(dp->dq, &tbl8_idx)) {
 			FIB_LOG(ERR, "Failed to push QSBR FIFO");
+			rte_rcu_qsbr_synchronize(dp->v, RTE_QSBR_THRID_INVALID);
+			tbl8_cleanup_and_free(dp, tbl8_idx);
+		}
 	}
 }
 
