@@ -319,7 +319,6 @@ install_to_fib(struct dir24_8_tbl *dp, uint32_t ledge, uint32_t redge,
 {
 	uint64_t	tbl24_tmp;
 	int	tbl8_idx;
-	int tmp_tbl8_idx;
 	uint8_t	*tbl8_ptr;
 	uint32_t len;
 
@@ -331,20 +330,9 @@ install_to_fib(struct dir24_8_tbl *dp, uint32_t ledge, uint32_t redge,
 			tbl24_tmp = get_tbl24(dp, ledge, dp->nh_sz);
 			if ((tbl24_tmp & DIR24_8_EXT_ENT) !=
 					DIR24_8_EXT_ENT) {
-				/**
-				 * Make sure there is space for two TBL8.
-				 * This is necessary when installing range that
-				 * needs tbl8 for ledge and redge.
-				 */
 				tbl8_idx = tbl8_alloc(dp, tbl24_tmp);
-				tmp_tbl8_idx = tbl8_get_idx(dp);
 				if (tbl8_idx < 0)
 					return -ENOSPC;
-				else if (tmp_tbl8_idx < 0) {
-					tbl8_free_idx(dp, tbl8_idx);
-					return -ENOSPC;
-				}
-				tbl8_free_idx(dp, tmp_tbl8_idx);
 				/*update dir24 entry with tbl8 index*/
 				write_to_fib(get_tbl24_p(dp, ledge,
 					dp->nh_sz), ((uint64_t)tbl8_idx << 1)|
