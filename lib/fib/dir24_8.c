@@ -222,6 +222,8 @@ tbl8_alloc(struct dir24_8_tbl *dp, uint64_t nh)
 	write_to_fib((void *)tbl8_ptr, nh|
 		DIR24_8_EXT_ENT, dp->nh_sz,
 		DIR24_8_TBL8_GRP_NUM_ENT);
+	/* Make the tbl8 contents visible before the caller links it. */
+	rte_atomic_thread_fence(rte_memory_order_release);
 	dp->cur_tbl8s++;
 	return tbl8_idx;
 }

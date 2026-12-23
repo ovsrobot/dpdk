@@ -175,6 +175,8 @@ tbl8_alloc(struct rte_trie_tbl *dp, uint64_t nh)
 	/*Init tbl8 entries with nexthop from tbl24*/
 	write_to_dp((void *)tbl8_ptr, nh, dp->nh_sz,
 		TRIE_TBL8_GRP_NUM_ENT);
+	/* Make the tbl8 contents visible before the caller links it. */
+	rte_atomic_thread_fence(rte_memory_order_release);
 	dp->cur_tbl8s++;
 	return tbl8_idx;
 }
