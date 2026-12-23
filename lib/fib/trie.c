@@ -46,8 +46,10 @@ get_scalar_fn(enum rte_fib_trie_nh_sz nh_sz)
 }
 
 static inline rte_fib6_lookup_fn_t
-get_vector_fn(enum rte_fib_trie_nh_sz nh_sz)
+get_vector_fn(const struct rte_trie_tbl *dp)
 {
+	enum rte_fib_trie_nh_sz nh_sz = dp->nh_sz;
+
 #ifdef CC_AVX512_SUPPORT
 	if (rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512F) <= 0 ||
 			rte_cpu_get_flag_enabled(RTE_CPUFLAG_AVX512DQ) <= 0 ||
@@ -58,6 +60,9 @@ get_vector_fn(enum rte_fib_trie_nh_sz nh_sz)
 	case RTE_FIB6_TRIE_2B:
 		return rte_trie_vec_lookup_bulk_2b;
 	case RTE_FIB6_TRIE_4B:
+		/* the gather takes a signed 32-bit index of a tbl8 entry */
+		if (dp->number_tbl8s > (1U << 23))
+			return NULL;
 		return rte_trie_vec_lookup_bulk_4b;
 	case RTE_FIB6_TRIE_8B:
 		return rte_trie_vec_lookup_bulk_8b;
@@ -86,9 +91,9 @@ trie_get_lookup_fn(void *p, enum rte_fib6_lookup_type type)
 	case RTE_FIB6_LOOKUP_TRIE_SCALAR:
 		return get_scalar_fn(nh_sz);
 	case RTE_FIB6_LOOKUP_TRIE_VECTOR_AVX512:
-		return get_vector_fn(nh_sz);
+		return get_vector_fn(dp);
 	case RTE_FIB6_LOOKUP_DEFAULT:
-		ret_fn = get_vector_fn(nh_sz);
+		ret_fn = get_vector_fn(dp);
 		return (ret_fn != NULL) ? ret_fn : get_scalar_fn(nh_sz);
 	default:
 		return NULL;
