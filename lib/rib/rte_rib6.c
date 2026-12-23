@@ -599,7 +599,6 @@ rte_rib6_free(struct rte_rib6 *rib)
 {
 	struct rte_tailq_entry *te;
 	struct rte_rib6_list *rib6_list;
-	struct rte_rib6_node *tmp = NULL;
 
 	if (unlikely(rib == NULL)) {
 		rte_errno = EINVAL;
@@ -619,10 +618,6 @@ rte_rib6_free(struct rte_rib6 *rib)
 		TAILQ_REMOVE(rib6_list, te, next);
 
 	rte_mcfg_tailq_write_unlock();
-
-	while ((tmp = rte_rib6_get_nxt(rib, 0, 0, tmp,
-			RTE_RIB6_GET_NXT_ALL)) != NULL)
-		rte_rib6_remove(rib, &tmp->ip, tmp->depth);
 
 	rte_mempool_free(rib->node_pool);
 
