@@ -1306,7 +1306,8 @@ txgbe_parse_l2_tn_filter(struct rte_eth_dev *dev,
 
 /* Parse to get the attr and action info of flow director rule. */
 static int
-txgbe_parse_fdir_act_attr(const struct rte_flow_attr *attr,
+txgbe_parse_fdir_act_attr(const struct rte_eth_dev *dev,
+			  const struct rte_flow_attr *attr,
 			  const struct rte_flow_action actions[],
 			  struct txgbe_fdir_rule *rule,
 			  struct rte_flow_error *error)
@@ -1363,7 +1364,11 @@ txgbe_parse_fdir_act_attr(const struct rte_flow_attr *attr,
 	}
 
 	if (act->type == RTE_FLOW_ACTION_TYPE_QUEUE) {
-		act_q = (const struct rte_flow_action_queue *)act->conf;
+		act_q = act->conf;
+		if (act_q == NULL || act_q->index >= dev->data->nb_rx_queues)
+			return rte_flow_error_set(error, EINVAL,
+					RTE_FLOW_ERROR_TYPE_ACTION_CONF,
+					act_q, "Invalid Rx queue index");
 		rule->queue = act_q->index;
 	} else { /* drop */
 		/* signature mode does not support drop action. */
@@ -1528,7 +1533,7 @@ txgbe_fdir_parse_flow_type(struct txgbe_atr_input *input, u8 ptid, bool tun)
  * Item->last should be NULL.
  */
 static int
-txgbe_parse_fdir_filter_normal(struct rte_eth_dev *dev __rte_unused,
+txgbe_parse_fdir_filter_normal(struct rte_eth_dev *dev,
 			       const struct rte_flow_attr *attr,
 			       const struct rte_flow_item pattern[],
 			       const struct rte_flow_action actions[],
@@ -2134,7 +2139,7 @@ txgbe_parse_fdir_filter_normal(struct rte_eth_dev *dev __rte_unused,
 
 	txgbe_fdir_parse_flow_type(&rule->input, 0, false);
 
-	return txgbe_parse_fdir_act_attr(attr, actions, rule, error);
+	return txgbe_parse_fdir_act_attr(dev, attr, actions, rule, error);
 }
 
 /**
@@ -2163,7 +2168,8 @@ txgbe_parse_fdir_filter_normal(struct rte_eth_dev *dev __rte_unused,
  * END
  */
 static int
-txgbe_parse_fdir_filter_tunnel(const struct rte_flow_attr *attr,
+txgbe_parse_fdir_filter_tunnel(struct rte_eth_dev *dev,
+			       const struct rte_flow_attr *attr,
 			       const struct rte_flow_item pattern[],
 			       const struct rte_flow_action actions[],
 			       struct txgbe_fdir_rule *rule,
@@ -2892,7 +2898,7 @@ txgbe_parse_fdir_filter_tunnel(const struct rte_flow_attr *attr,
 
 	txgbe_fdir_parse_flow_type(&rule->input, ptid, true);
 
-	return txgbe_parse_fdir_act_attr(attr, actions, rule, error);
+	return txgbe_parse_fdir_act_attr(dev, attr, actions, rule, error);
 }
 
 static int
@@ -2911,7 +2917,7 @@ txgbe_parse_fdir_filter(struct rte_eth_dev *dev,
 	if (!ret)
 		goto step_next;
 
-	ret = txgbe_parse_fdir_filter_tunnel(attr, pattern,
+	ret = txgbe_parse_fdir_filter_tunnel(dev, attr, pattern,
 					actions, rule, error);
 	if (ret)
 		return ret;
@@ -2926,9 +2932,6 @@ step_next:
 
 	if (fdir_conf->mode != RTE_FDIR_MODE_NONE &&
 	    fdir_conf->mode != rule->mode)
-		return -ENOTSUP;
-
-	if (rule->queue >= dev->data->nb_rx_queues)
 		return -ENOTSUP;
 
 	return ret;
