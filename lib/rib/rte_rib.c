@@ -530,7 +530,6 @@ rte_rib_free(struct rte_rib *rib)
 {
 	struct rte_tailq_entry *te;
 	struct rte_rib_list *rib_list;
-	struct rte_rib_node *tmp = NULL;
 
 	if (rib == NULL)
 		return;
@@ -548,10 +547,6 @@ rte_rib_free(struct rte_rib *rib)
 		TAILQ_REMOVE(rib_list, te, next);
 
 	rte_mcfg_tailq_write_unlock();
-
-	while ((tmp = rte_rib_get_nxt(rib, 0, 0, tmp,
-			RTE_RIB_GET_NXT_ALL)) != NULL)
-		rte_rib_remove(rib, tmp->ip, tmp->depth);
 
 	rte_mempool_free(rib->node_pool);
 	rte_free(rib);
