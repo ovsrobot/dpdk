@@ -69,8 +69,8 @@ get_tbl24_idx(uint32_t ip)
 	return ip >> 8;
 }
 
-static  inline uint32_t
-get_tbl8_idx(uint32_t res, uint32_t ip)
+static  inline uint64_t
+get_tbl8_idx(uint64_t res, uint32_t ip)
 {
 	return (res >> 1) * DIR24_8_TBL8_GRP_NUM_ENT + (uint8_t)ip;
 }
@@ -87,8 +87,8 @@ get_psd_idx(uint32_t val, uint8_t nh_sz)
 	return val & ((1 << (3 - nh_sz)) - 1);
 }
 
-static inline uint32_t
-get_tbl_idx(uint32_t val, uint8_t nh_sz)
+static inline uint64_t
+get_tbl_idx(uint64_t val, uint8_t nh_sz)
 {
 	return val >> (3 - nh_sz);
 }
@@ -102,7 +102,7 @@ get_tbl24(struct dir24_8_tbl *dp, uint32_t ip, uint8_t nh_sz)
 }
 
 static inline uint64_t
-get_tbl8(struct dir24_8_tbl *dp, uint32_t res, uint32_t ip, uint8_t nh_sz)
+get_tbl8(struct dir24_8_tbl *dp, uint64_t res, uint32_t ip, uint8_t nh_sz)
 {
 	return ((dp->tbl8[get_tbl_idx(get_tbl8_idx(res, ip), nh_sz)] >>
 		(get_psd_idx(get_tbl8_idx(res, ip), nh_sz) *
