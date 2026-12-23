@@ -423,6 +423,15 @@ modify_fib(struct dir24_8_tbl *dp, struct rte_rib *rib, uint32_t ip,
 	int ret;
 	uint8_t tmp_depth;
 
+	/*
+	 * Check if we can safely allocate new tbl8s further in process of modifying the dataplane.
+	 */
+	uint32_t tbl8s_in_defer_queue = 0;
+	if (dp->dq != NULL)
+		rte_rcu_qsbr_dq_reclaim(dp->dq, UINT32_MAX, NULL, &tbl8s_in_defer_queue, NULL);
+	if (dp->rsvd_tbl8s + tbl8s_in_defer_queue > dp->number_tbl8s)
+		return -ENOSPC;
+
 	ledge = ip;
 	do {
 		tmp = rte_rib_get_nxt(rib, ip, depth, tmp,
@@ -518,6 +527,8 @@ dir24_8_modify(struct rte_fib *fib, uint32_t ip, uint8_t depth,
 		node = rte_rib_insert(rib, ip, depth);
 		if (node == NULL)
 			return -rte_errno;
+		if ((depth > 24) && (tmp == NULL))
+			dp->rsvd_tbl8s++;
 		rte_rib_set_nh(node, next_hop);
 		parent = rte_rib_lookup_parent(node);
 		if (parent != NULL) {
@@ -527,12 +538,12 @@ dir24_8_modify(struct rte_fib *fib, uint32_t ip, uint8_t depth,
 		}
 		ret = modify_fib(dp, rib, ip, depth, next_hop);
 		if (ret != 0) {
+			if ((depth > 24) && (tmp == NULL))
+				dp->rsvd_tbl8s--;
 			rte_rib_remove(rib, ip, depth);
 			return ret;
 		}
 successfully_added:
-		if ((depth > 24) && (tmp == NULL))
-			dp->rsvd_tbl8s++;
 		return 0;
 	case RTE_FIB_DEL:
 		if (node == NULL)
