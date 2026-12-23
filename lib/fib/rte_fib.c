@@ -57,7 +57,8 @@ dummy_lookup(void *fib_p, const uint32_t *ips, uint64_t *next_hops,
 	struct rte_rib_node *node;
 
 	for (i = 0; i < n; i++) {
-		node = rte_rib_lookup(fib->rib, ips[i]);
+		node = rte_rib_lookup(fib->rib, (fib->flags & RTE_FIB_F_LOOKUP_NETWORK_ORDER) ?
+			rte_be_to_cpu_32(ips[i]) : ips[i]);
 		if (node != NULL)
 			rte_rib_get_nh(node, &next_hops[i]);
 		else
