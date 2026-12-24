@@ -375,6 +375,12 @@ The available information categories are:
 * ``icmpecho``: Receives a burst of packets, lookup for ICMP echo requests and, if any, send back ICMP echo replies.
 
 * ``ieee1588``: Demonstrate L2 IEEE1588 V2 PTP timestamping for RX and TX.
+  Packets are received in bursts of the configured size, which must be at
+  least 8 on Intel AVX vector Rx paths.
+  With several PTP packets in a burst, the per-port Rx timestamp may belong
+  to another packet of the burst, or be valid for only one of them on drivers
+  which clear it when read. Use ``set burst 1`` on a scalar Rx path to read
+  the Rx timestamp of each packet separately.
 
 * ``noisy``: Noisy neighbor simulation.
   Simulate more realistic behavior of a guest machine engaged in receiving
