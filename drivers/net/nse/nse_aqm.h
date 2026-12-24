@@ -4,6 +4,8 @@
 #ifndef _NSE_AQM_H_
 #define _NSE_AQM_H_
 
+#include "nse_osdep.h"
+#include "nse_adminq.h"
 #include "nse_mem.h"
 
 #define NSE_AQM_CMD_TIMEOUT_BASE		200000  /* Count 200000 times */
@@ -42,6 +44,8 @@ struct nse_aqm {
 	u16 rq_buf_size;		/* receive queue buffer size */
 	u16 sq_buf_size;		/* send queue buffer size */
 	int sq_last_status;	/* last status on send queue */
+	struct nse_aq_desc sq_retry_desc_cpy;
+	u8 *sq_retry_buf_cpy;
 	struct nse_lock sq_lock;	/* send queue lock */
 	struct nse_lock rq_lock;	/* receive queue lock */
 };

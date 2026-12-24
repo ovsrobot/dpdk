@@ -14,6 +14,9 @@
 #define NSE_RESET_WAIT_FLAG_WAIT_ST_MNG		BIT(2)
 #define NSE_RESET_WAIT_FLAG_WAIT_ST_PEC		BIT(3)
 
+void nse_fill_dflt_aq_common_hdr(struct nse_hw *hw,
+				 struct nse_aqc_generic_common_hdr *hdr,
+				 u16 vsi_abs_id);
 bool nse_check_sq_alive(struct nse_hw *hw, struct nse_aqm_ring *sq);
 int nse_aq_send_cmd(struct nse_hw *hw, struct nse_aq_desc *desc,
 		    void *buf, u16 buf_size);
@@ -26,5 +29,7 @@ bool nse_is_hw_static_fea_set(struct nse_hw *hw, unsigned int f);
 int nse_init_hw_conf(struct nse_hw *hw);
 bool nse_is_fw_fea_set(struct nse_hw *hw, unsigned int f);
 int nse_init_fw_conf(struct nse_hw *hw);
+
+int nse_lmac_phy_init_early(struct nse_hw *hw);
 
 #endif /* _NSE_COMMON_H_ */

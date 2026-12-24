@@ -10,6 +10,7 @@
 #include "nse_bitops.h"
 #include "nse_hw_conf.h"
 #include "nse_fw_conf.h"
+#include "nse_lmac_phy.h"
 
 #define DRV_VERSION_MAJOR	0
 #define DRV_VERSION_MINOR	1
@@ -21,13 +22,22 @@
 #define NSE_PF_RESET_WAIT_TIMEOUT_BASE		1000	/* 1000 x 10 ms = 10 s */
 #define NSE_RESET_WAIT_TICK			10	/* ms */
 
+#define NSE_VSI_INVAL_ID	0xFFFF
+
 enum nse_probe_remove_state {
 	NSE_PROBE_REMOVE_STATE_IN_PROBE  = 1,  /* in probe_first, not probe_again */
 	NSE_PROBE_REMOVE_STATE_IN_REMOVE = 2,
 };
 
+#define NSE_LOOPBACK_MODE_SWITCH	1
+#define NSE_LOOPBACK_MODE_LMAC		2
+#define NSE_LOOPBACK_MODE_PHY		3
+
 struct nse_devargs {
 	u32 timeout_scale;
+	u32 loopback_mode;
+	u32 req_fec_from_user;
+	u32 force_ephy_ftype;
 };
 
 /* Bus parameters */
@@ -112,6 +122,11 @@ struct nse_hw_func_caps {
 	u64 supported_link_types;
 };
 
+struct nse_port_info {
+	struct nse_hw *hw;		/* back pointer to HW instance */
+	struct nse_lmac_phy_info lmac_phy_info;
+};
+
 /* Port hardware description */
 struct nse_hw {
 	u8 *hw_addr;
@@ -150,6 +165,8 @@ struct nse_hw {
 	struct nse_hw_func_caps func_caps;	/* function capabilities */
 	struct nse_hw_conf hw_conf;
 	struct nse_fw_conf fw_conf;
+
+	struct nse_port_info *port_info;
 
 	unsigned int probe_remove_state;
 

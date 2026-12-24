@@ -465,8 +465,29 @@ int nse_init_hw(struct nse_hw *hw)
 		goto err_shutdown_adminq;
 	}
 
+	hw->port_info = (struct nse_port_info *)
+			rte_zmalloc(NULL, sizeof(*hw->port_info), 0);
+	if (!hw->port_info) {
+		status = NSE_ERR_NOMEM;
+		nse_err_s(hw, status, "FAIL to alloc hw->port_info");
+		goto err_shutdown_adminq;
+	}
+
+	/* set the back pointer to HW */
+	hw->port_info->hw = hw;
+
+	status = nse_lmac_phy_init_early(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to init lmac phy");
+		goto err_free_port_info;
+	}
+
 	return NSE_SUCCESS;
 
+err_free_port_info:
+	if (hw->port_info)
+		rte_free(hw->port_info);
+	hw->port_info = NULL;
 err_shutdown_adminq:
 	nse_shutdown_adminq(hw, true);
 	return status;
@@ -474,5 +495,10 @@ err_shutdown_adminq:
 
 void nse_deinit_hw(struct nse_hw *hw)
 {
+	if (hw->port_info) {
+		rte_free(hw->port_info);
+		hw->port_info = NULL;
+	}
+
 	nse_shutdown_adminq(hw, true);
 }

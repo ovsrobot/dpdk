@@ -73,6 +73,13 @@ do { \
 	} \
 } while (0)
 
+/*
+ * Function entry trace.  Printed only when the caller's mask bit is
+ * enabled in the hw_debug_mask devarg.
+ */
+#define nse_ftrace(h, m) \
+	nse_debug((h), (m), "[%s]", __func__)
+
 #define nse_debug_array(hw, type, buf, len) \
 do { \
 	struct nse_hw *hw_l = hw;                      \

@@ -16,10 +16,16 @@
 
 #define NSE_HW_DEBUG_MASK_ARG		"hw_debug_mask"
 #define NSE_TIMEOUT_SCALE_ARG		"timeout_scale"
+#define NSE_LOOPBACK_MODE_ARG		"loopback_mode"
+#define NSE_LMAC_PHY_REQ_FEC_ARG	"req_fec"
+#define NSE_LMAC_PHY_FORCE_EPHY_FTYPE	"force_ephy_ftype"
 
 static const char * const nse_valid_devargs[] = {
 	NSE_HW_DEBUG_MASK_ARG,
 	NSE_TIMEOUT_SCALE_ARG,
+	NSE_LOOPBACK_MODE_ARG,
+	NSE_LMAC_PHY_REQ_FEC_ARG,
+	NSE_LMAC_PHY_FORCE_EPHY_FTYPE,
 	NULL
 };
 
@@ -99,12 +105,18 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 	} tbl[] = {
 		{ NSE_HW_DEBUG_MASK_ARG, parse_u64_base16, &hw->debug_mask },
 		{ NSE_TIMEOUT_SCALE_ARG, parse_u32_base10, &hw->devargs.timeout_scale },
+		{ NSE_LOOPBACK_MODE_ARG, parse_u32_base10, &hw->devargs.loopback_mode },
+		{ NSE_LMAC_PHY_REQ_FEC_ARG, parse_u32_base10, &hw->devargs.req_fec_from_user },
+		{ NSE_LMAC_PHY_FORCE_EPHY_FTYPE, parse_u32_base10, &hw->devargs.force_ephy_ftype },
 		{ NULL, NULL, NULL }
 	};
 
 	/* give some default values */
 	hw->debug_mask = 0;
 	hw->devargs.timeout_scale = 1;
+	hw->devargs.loopback_mode = 0;
+	hw->devargs.req_fec_from_user = 1;
+	hw->devargs.force_ephy_ftype = 0;
 
 	if (devargs == NULL)
 		return 0;
@@ -158,6 +170,9 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 	ret = nse_parse_devargs(dev);
 	if (ret)
 		return ret;
+
+	if (dev->data->dev_conf.lpbk_mode)
+		hw->devargs.loopback_mode = NSE_LOOPBACK_MODE_SWITCH;
 
 	ret = nse_init_hw(hw);
 	if (ret) {
@@ -268,6 +283,9 @@ RTE_PMD_REGISTER_KMOD_DEP(net_nse, "* igb_uio | uio_pci_generic | vfio-pci");
 RTE_PMD_REGISTER_PARAM_STRING(net_nse,
 			      NSE_HW_DEBUG_MASK_ARG "=0xXXXX"
 			      NSE_TIMEOUT_SCALE_ARG "=<N>"
+			      NSE_LOOPBACK_MODE_ARG "=<0|1|2|3>"
+			      NSE_LMAC_PHY_REQ_FEC_ARG "=<0|1|2|3>"
+			      NSE_LMAC_PHY_FORCE_EPHY_FTYPE "=<0|1>"
 );
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);

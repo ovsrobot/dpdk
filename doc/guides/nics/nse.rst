@@ -45,3 +45,19 @@ be passed as part of EAL arguments. For example,
 - ``timeout_scale`` (default **1**)
 
   Multiplier applied to AdminQ command and reset wait timeouts.
+
+- ``loopback_mode`` (default **0**)
+
+  Select loopback mode for link testing: ``0`` disables loopback,
+  ``1`` selects switch loopback, ``2`` selects LMAC loopback and
+  ``3`` is reserved for PHY loopback.
+
+- ``req_fec`` (default **1**)
+
+  Requested Forward Error Correction mode: ``0`` disables FEC,
+  ``1`` selects automatic FEC, ``2`` selects RS-FEC and ``3`` selects
+  BASE-R FEC.
+
+- ``force_ephy_ftype`` (default **0**)
+
+  Force the EPHY FTYPE mode.

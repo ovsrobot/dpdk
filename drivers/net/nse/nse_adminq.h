@@ -51,6 +51,23 @@ struct __rte_packed_begin nse_aq_desc {
 /* nse_aq_desc.mailbox_id */
 #define NSE_AQ_MBOX_ID_FW	0x1FF	/* special ID, indicates, PF to FW */
 
+struct __rte_packed_begin nse_aqc_generic_common_hdr {
+	u8 magic;
+	u8 pad_0[3];
+	u8 pcore_id;
+	u8 pcore_pf_id;
+	u8 dma_id;
+	u8 dma_pf_id;
+	u8 chan_id;
+	u8 chan_pf_id;
+	u8 lan_id;
+	u8 pad_1[1];
+	__le16 vsi_abs_id;
+	__le16 vsp_abs_id;
+} __rte_packed_end;
+
+typedef struct nse_aqc_generic_common_hdr nse_aqc_generic_common_hdr_t;
+
 /*
  * Definitions for sw_type (but FW may not care):
  */
@@ -139,6 +156,73 @@ struct __rte_packed_begin nse_aqc_discover_func_caps {
 	((NSE_AQ_MAX_BUF_LEN - sizeof(__le32)) / \
 	 sizeof(struct nse_aqc_discover_cap_elem))
 
+struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg_type1 {
+	nse_aqc_generic_common_hdr_t hdr;
+	u8 rw;
+	u8 pad[3];
+	__le32 flags;
+	__le32 lmac_tx_cfg;
+	__le32 lmac_rx_cfg;
+	__le32 lmac_pkt_filter;
+	__le32 lmac_wd_timeout;
+} __rte_packed_end;
+
+#define LMAC_TYPE1_BASIC_CFG_FLAG_TX_CFG	BIT(0)
+#define LMAC_TYPE1_BASIC_CFG_FLAG_RX_CFG	BIT(1)
+#define LMAC_TYPE1_BASIC_CFG_FLAG_PKT_FILTER	BIT(2)
+#define LMAC_TYPE1_BASIC_CFG_FLAG_WD_TIMEOUT	BIT(3)
+#define LMAC_TYPE1_BASIC_CFG_FLAGS_ALL		(LMAC_TYPE1_BASIC_CFG_FLAG_TX_CFG | \
+						 LMAC_TYPE1_BASIC_CFG_FLAG_RX_CFG | \
+						 LMAC_TYPE1_BASIC_CFG_FLAG_PKT_FILTER | \
+						 LMAC_TYPE1_BASIC_CFG_FLAG_WD_TIMEOUT)
+
+#define LMAC_TYPE1_TX_CFG_CS			BIT(31)
+/* here SS[30:28] = SS_2[30] + SS[29:28] in databook */
+#define LMAC_TYPE1_TX_CFG_SS_M			NSE_M(0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS(v)			NSE_G((v), 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_40G		NSE_S(0x0, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_25G		NSE_S(0x1, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_50G		NSE_S(0x2, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_100G		NSE_S(0x3, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_10G		NSE_S(0x4, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_5G			NSE_S(0x5, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_2_5_G		NSE_S(0x6, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_1_G		NSE_S(0x7, 0x7, 28)
+#define LMAC_TYPE1_TX_CFG_SS_3_M		BIT(27)
+#define LMAC_TYPE1_TX_CFG_SARC_M		NSE_M(0x7, 20)
+#define LMAC_TYPE1_TX_CFG_JD			BIT(16)
+#define LMAC_TYPE1_TX_CFG_IFP			BIT(11)
+#define LMAC_TYPE1_TX_CFG_TE			BIT(0)
+
+#define LMAC_TYPE1_RX_CFG_LM			BIT(10)
+#define LMAC_TYPE1_RX_CFG_JE			BIT(8)
+#define LMAC_TYPE1_RX_CFG_WD			BIT(7)
+#define LMAC_TYPE1_RX_CFG_GPSLCE		BIT(6)
+#define LMAC_TYPE1_RX_CFG_DCRCC			BIT(3)
+#define LMAC_TYPE1_RX_CFG_CST			BIT(2)
+#define LMAC_TYPE1_RX_CFG_ACS			BIT(1)
+#define LMAC_TYPE1_RX_CFG_RE			BIT(0)
+
+#define LMAC_TYPE1_PKT_FLT_PCF_FWD_NONE		NSE_S(0, 0x3, 6)
+#define LMAC_TYPE1_PKT_FLT_PCF_FWD_ALL_BUT_FC	NSE_S(1, 0x3, 6)
+#define LMAC_TYPE1_PKT_FLT_PCF_FWD_ALL		NSE_S(2, 0x3, 6)
+#define LMAC_TYPE1_PKT_FLT_PCF_FWD_PASS_AF	NSE_S(3, 0x3, 6)
+#define LMAC_TYPE1_PKT_FLT_PM			BIT(4)
+#define LMAC_TYPE1_PKT_FLT_PR			BIT(0)
+
+/* struct for cmd: NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG */
+struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg {
+	union {
+		struct __rte_packed_begin {
+			nse_aqc_generic_common_hdr_t hdr;
+			u8 rw;
+			u8 pad[3];
+		} __rte_packed_end;
+
+		struct nse_aqc_lmac_get_set_basic_cfg_type1 cfg_type1;
+	};
+} __rte_packed_end;
+
 enum nse_adminq_opc_category {
 	NSE_AQ_OPC_CATEGORY_BASIC	= 0x0,
 	NSE_AQ_OPC_CATEGORY_MISC	= 0x1,
@@ -167,5 +251,17 @@ enum nse_adminq_opc_category_switch_subcodes {
 	NSE_AQ_OPC_GET_COUNTER			= 0x24,
 	NSE_AQ_OPC_CATEGORY_SWITCH_MAX,
 };
+
+enum nse_adminq_opc_category_lmac_phy_subcodes {
+	NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG		= 0x0,
+	NSE_AQ_OPC_CATEGORY_LMAC_PHY_MAX,
+};
+
+#define NSE_SQ_CMD_RETRY_INTERVAL_US_MAX	100000	/* 100 ms */
+#define NSE_SQ_CMD_RETRY_INTERVAL_US_DFLT	10000	/* 10 ms */
+#define NSE_SQ_CMD_RETRY_INTERVAL_US_MIN	1000	/* 1ms */
+#define NSE_SQ_CMD_RETRY_TIMES_MAX		12
+#define NSE_SQ_CMD_RETRY_TIMES_DFLT		5
+#define NSE_SQ_CMD_RETRY_TIMES_MIN		3
 
 #endif /* _NSE_ADMINQ_H */

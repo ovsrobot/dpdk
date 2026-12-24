@@ -396,8 +396,18 @@ static int nse_init_sq(struct nse_hw *hw, struct nse_aqm *aqm)
 	aqm->sq.count = aqm->num_sq_entries;
 	aqm->sq.buf_size = aqm->sq_buf_size;
 
+	aqm->sq_retry_buf_cpy = rte_zmalloc(NULL, aqm->sq_buf_size, 0);
+	if (!aqm->sq_retry_buf_cpy) {
+		status = NSE_ERR_NOMEM;
+		goto unlock;
+	}
+
 	status = nse_init_aqm_ring(hw, &aqm->sq, false);
 unlock:
+	if (status && aqm->sq_retry_buf_cpy) {
+		rte_free(aqm->sq_retry_buf_cpy);
+		aqm->sq_retry_buf_cpy = NULL;
+	}
 	nse_aq_sq_unlock(aqm);
 	return status;
 }
@@ -496,6 +506,10 @@ nse_shutdown_sq(struct nse_hw *hw, struct nse_aqm *aqm, bool wait_fw_shutdown)
 	wr32(hw, sq->bal, NSE_REG_AQM_BA_MAGIC_DEINIT);
 	wr32(hw, sq->bah, NSE_REG_AQM_BA_MAGIC_DEINIT);
 
+	if (aqm->sq_retry_buf_cpy) {
+		rte_free(aqm->sq_retry_buf_cpy);
+		aqm->sq_retry_buf_cpy = NULL;
+	}
 	nse_aq_sq_unlock(aqm);
 }
 
@@ -559,6 +573,23 @@ void nse_fill_dflt_aq_desc(struct nse_aq_desc *desc,
 	 * If send to VF mailbox, need to set it outside.
 	 */
 	desc->mailbox_id = cpu_to_le16(NSE_AQ_MBOX_ID_FW);
+}
+
+void nse_fill_dflt_aq_common_hdr(struct nse_hw *hw,
+				 struct nse_aqc_generic_common_hdr *hdr,
+				 u16 vsi_abs_id)
+{
+	memset(hdr, 0, sizeof(*hdr));
+
+	hdr->magic = 0x88;
+	hdr->pcore_id = hw->pcore_id;
+	hdr->pcore_pf_id = hw->pcore_pf_id;
+	hdr->dma_id = hw->dma_id;
+	hdr->dma_pf_id = hw->dma_pf_id;
+	hdr->chan_id = hw->chan_id;
+	hdr->chan_pf_id = hw->chan_pf_id;
+	hdr->lan_id = hw->lan_id;
+	hdr->vsi_abs_id = cpu_to_le16(vsi_abs_id);
 }
 
 static bool
@@ -649,6 +680,29 @@ static void nse_debug_aqm(struct nse_hw *hw, struct nse_aq_desc *desc,
 		nse_debug_array(hw, NSE_DBG_AQM_BUF, buf,
 				MIN_T(u16, buf_len, datalen));
 	}
+}
+
+static bool
+nse_sq_cmd_is_need_retry(u8 opc_category, u8 opc_subcode,
+			 u32 *retry_times, u32 *retry_interval_us)
+{
+	bool ret = false;
+
+	*retry_times = NSE_SQ_CMD_RETRY_TIMES_DFLT;
+	*retry_interval_us = NSE_SQ_CMD_RETRY_INTERVAL_US_DFLT;
+
+	if (opc_category == NSE_AQ_OPC_CATEGORY_LMAC_PHY) {
+		switch (opc_subcode) {
+		case NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG:
+			ret = true;
+			*retry_times = NSE_SQ_CMD_RETRY_TIMES_MAX;
+			break;
+		default:
+			break;
+		}
+	}
+
+	return ret;
 }
 
 static int
@@ -844,13 +898,67 @@ nse_sq_send_cmd_nolock(struct nse_hw *hw, struct nse_aqm *aqm,
 int nse_aq_send_cmd(struct nse_hw *hw, struct nse_aq_desc *desc,
 		    void *buf, u16 buf_size)
 {
+	u32 retry_times = 0, retry_interval_us = 0;
 	struct nse_aqm *aq = &hw->adminq;
+	bool need_retry = false;
+	u32 idx = 0;
 	int status;
 
+	need_retry = nse_sq_cmd_is_need_retry(desc->opc_category,
+					      desc->opc_subcode,
+					      &retry_times,
+					      &retry_interval_us);
+
+	retry_times *= hw->devargs.timeout_scale;
+	if (retry_times < NSE_SQ_CMD_RETRY_TIMES_MIN)
+		retry_times = NSE_SQ_CMD_RETRY_TIMES_MIN;
+
+	retry_interval_us *= hw->devargs.timeout_scale;
+	if (retry_interval_us < NSE_SQ_CMD_RETRY_INTERVAL_US_MIN)
+		retry_interval_us = NSE_SQ_CMD_RETRY_INTERVAL_US_MIN;
+
 	nse_aq_sq_lock(aq);
-	status = nse_sq_send_cmd_nolock(hw, aq, desc, buf, buf_size);
+
+	if (need_retry) {
+		if (buf && (!aq->sq_retry_buf_cpy ||
+			    buf_size > aq->sq_buf_size)) {
+			/* cannot snapshot the buffer faithfully */
+			need_retry = false;
+		} else {
+			memcpy(&aq->sq_retry_desc_cpy, desc, sizeof(*desc));
+			if (buf)
+				memcpy(aq->sq_retry_buf_cpy, buf, buf_size);
+		}
+	}
+
+	do {
+		status = nse_sq_send_cmd_nolock(hw, aq, desc, buf, buf_size);
+
+		if (!(need_retry &&
+		      !(status == NSE_SUCCESS ||
+			status == NSE_ERR_HIGH_RST_ON) &&
+		      (aq->sq_last_status == NSE_AQ_RC_EAGAIN ||
+		       aq->sq_last_status == NSE_AQ_RC_EBUSY)))
+			break;
+
+		memcpy(desc, &aq->sq_retry_desc_cpy, sizeof(*desc));
+		if (buf)
+			memcpy(buf, aq->sq_retry_buf_cpy, buf_size);
+
+		nse_debug(hw, NSE_DBG_AQM_MSG,
+			  "Retry %d time to send adminq cmd(0x%x, 0x%x)",
+			  idx + 1, desc->opc_category, desc->opc_subcode);
+
+		udelay(retry_interval_us);
+	} while (++idx < retry_times);
+
 	nse_aq_sq_unlock(aq);
 
+	if (status)
+		nse_debug(hw, NSE_DBG_AQM_ERR,
+			  "[%s]FAIL: opcode=0x%04X, status=%d, sq_last_status=%d",
+			  __func__, le16_to_cpu(desc->opcode), status,
+			  aq->sq_last_status);
 	return status;
 }
 
