@@ -41,3 +41,7 @@ be passed as part of EAL arguments. For example,
 
   Bitmask of debug message categories to print. Value ``0`` disables
   driver debug messages.
+
+- ``timeout_scale`` (default **1**)
+
+  Multiplier applied to AdminQ command and reset wait timeouts.

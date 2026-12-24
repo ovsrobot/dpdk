@@ -7,15 +7,19 @@
 #include <rte_kvargs.h>
 #include <rte_log.h>
 
+#include "nse_osdep.h"
 #include "nse_devids.h"
 #include "nse_type.h"
 #include "nse_logs.h"
+#include "nse_common.h"
 #include "nse_ethdev.h"
 
 #define NSE_HW_DEBUG_MASK_ARG		"hw_debug_mask"
+#define NSE_TIMEOUT_SCALE_ARG		"timeout_scale"
 
 static const char * const nse_valid_devargs[] = {
 	NSE_HW_DEBUG_MASK_ARG,
+	NSE_TIMEOUT_SCALE_ARG,
 	NULL
 };
 
@@ -32,6 +36,29 @@ static const struct rte_pci_id pci_id_nse_map[] = {
 	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_MOONSTONE) },
 	{ .vendor_id = 0, /* sentinel */ },
 };
+
+static int
+parse_u32_base10(__rte_unused const char *key, const char *value, void *args)
+{
+	uint32_t *num = args;
+	unsigned long tmp;
+	char *tailp;
+
+	if (value == NULL || args == NULL)
+		return -EINVAL;
+
+	errno = 0;
+	tmp = strtoul(value, &tailp, 10);
+	if (*value == '\0' || *tailp != '\0')
+		return -EINVAL;
+
+	if (errno == ERANGE || tmp > UINT32_MAX)
+		return -ERANGE;
+
+	*num = (uint32_t)tmp;
+
+	return 0;
+}
 
 static int
 parse_u64_base16(__rte_unused const char *key, const char *value, void *args)
@@ -71,11 +98,13 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 		void *data;
 	} tbl[] = {
 		{ NSE_HW_DEBUG_MASK_ARG, parse_u64_base16, &hw->debug_mask },
+		{ NSE_TIMEOUT_SCALE_ARG, parse_u32_base10, &hw->devargs.timeout_scale },
 		{ NULL, NULL, NULL }
 	};
 
 	/* give some default values */
 	hw->debug_mask = 0;
+	hw->devargs.timeout_scale = 1;
 
 	if (devargs == NULL)
 		return 0;
@@ -130,6 +159,18 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 	if (ret)
 		return ret;
 
+	ret = nse_init_hw(hw);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: init_hw(), ret=%d", ret);
+		return -EINVAL;
+	}
+
+	PMD_INIT_LOG(INFO, "FW %x.%x.%x.%x",
+		     hw->fw_ver.major_ver,
+		     hw->fw_ver.minor_ver,
+		     hw->fw_ver.mini_ver,
+		     hw->fw_ver.build_ver);
+
 	hw->probe_remove_state = 0;
 
 	return 0;
@@ -151,8 +192,13 @@ nse_pci_probe_first(struct rte_pci_device *pci_dev)
 }
 
 static int
-__nse_dev_close(struct rte_eth_dev *dev __rte_unused)
+__nse_dev_close(struct rte_eth_dev *dev)
 {
+	struct nse_adapter *ad = dev->data->dev_private;
+	struct nse_hw *hw = &ad->hw;
+
+	nse_deinit_hw(hw);
+
 	return 0;
 }
 
@@ -221,6 +267,7 @@ RTE_PMD_REGISTER_PCI_TABLE(net_nse, pci_id_nse_map);
 RTE_PMD_REGISTER_KMOD_DEP(net_nse, "* igb_uio | uio_pci_generic | vfio-pci");
 RTE_PMD_REGISTER_PARAM_STRING(net_nse,
 			      NSE_HW_DEBUG_MASK_ARG "=0xXXXX"
+			      NSE_TIMEOUT_SCALE_ARG "=<N>"
 );
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);

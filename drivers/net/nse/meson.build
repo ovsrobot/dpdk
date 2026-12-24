@@ -3,6 +3,10 @@
 
 sources = files(
         'nse_ethdev.c',
+        'nse_common.c',
+        'nse_mem.c',
+        'nse_aqm.c',
+        'nse_fwmng.c',
 )
 
 deps += ['hash', 'net']

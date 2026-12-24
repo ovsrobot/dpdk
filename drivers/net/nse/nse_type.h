@@ -5,10 +5,22 @@
 #define _NSE_TYPE_H_
 
 #include "nse_osdep.h"
+#include "nse_adminq.h"
+#include "nse_aqm.h"
+
+#define DRV_VERSION_MAJOR	0
+#define DRV_VERSION_MINOR	1
+#define DRV_VERSION_MINI	0
+#define DRV_VERSION_PATCH	0
+#define DRV_VERSION_BUILD	0
 
 enum nse_probe_remove_state {
 	NSE_PROBE_REMOVE_STATE_IN_PROBE  = 1,  /* in probe_first, not probe_again */
 	NSE_PROBE_REMOVE_STATE_IN_REMOVE = 2,
+};
+
+struct nse_devargs {
+	u32 timeout_scale;
 };
 
 /* Bus parameters */
@@ -23,6 +35,7 @@ struct nse_hw {
 	u8 *hw_addr;
 
 	u64 debug_mask; /* NSE_DBG_XXX */
+	struct nse_devargs devargs;
 
 	/* pci info */
 	u16 device_id;
@@ -32,6 +45,14 @@ struct nse_hw {
 	struct nse_bus_info bus;
 
 	unsigned int probe_remove_state;
+
+	struct nse_lock fwmng_lock; /* for serializing fwmng */
+	struct nse_aqc_xchg_ver_fw_ver fw_ver;
+	bool refused_by_fw;
+
+	bool high_reset_ongoing;
+
+	struct nse_aqm adminq; /* Also use it to acchieve PF mailboxq */
 };
 
 #endif /* _NSE_TYPE_H_ */
