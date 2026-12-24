@@ -19,6 +19,7 @@ Features
 - Checksum offload
 - TSO offload
 - Interrupt mode for RX
+- Link state information
 
 Configuration
 -------------

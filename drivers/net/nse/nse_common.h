@@ -43,4 +43,17 @@ void nse_high_reset_detect_on_oicr_core_reset(struct nse_hw *hw);
 int nse_switch_rpp_set_bypass(struct nse_hw *hw, bool en,
 			      u16 vsi_abs_num, u8 ll_tc_map);
 
+u32 nse_link_covert_to_rte_speed(struct nse_hw *hw, u32 aq_speed);
+int nse_lmac_phy_link_info_update(struct nse_hw *hw);
+
+static inline void nse_lmac_phy_lock(struct nse_hw *hw)
+{
+	nse_acquire_lock(&hw->port_info->lmac_phy_info.mtx);
+}
+
+static inline void nse_lmac_phy_unlock(struct nse_hw *hw)
+{
+	nse_release_lock(&hw->port_info->lmac_phy_info.mtx);
+}
+
 #endif /* _NSE_COMMON_H_ */

@@ -678,6 +678,7 @@ struct nse_hw {
 
 	bool no_poll;
 	bool link_up;
+	bool init_link_up;
 
 	struct nse_aqm adminq; /* Also use it to acchieve PF mailboxq */
 };

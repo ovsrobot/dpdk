@@ -813,6 +813,15 @@ struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg {
 	};
 } __rte_packed_end;
 
+/* struct for cmd: NSE_AQ_OPC_ETH_GET_LINK_STATUS */
+struct __rte_packed_begin nse_aqc_eth_get_link_status {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 link_status;
+	__le32 link_speed; /* a NSE_ETH_LINK_SPEED_XXX */
+	/* if link UP, return current local FEC setting: FEC_NONE, FEC_BASR, FEC_RS */
+	__le32 fec;
+} __rte_packed_end;
+
 /* struct for cmd: NSE_AQ_OPC_WRITE_LAN_RXQ_CTX */
 /* struct for cmd: NSE_AQ_OPC_WRITE_LAN_TXQ_CTX */
 struct __rte_packed_begin nse_aqc_lan_rxq_txq_ctx {
@@ -971,6 +980,8 @@ enum nse_adminq_opc_category_qos_subcodes {
 
 enum nse_adminq_opc_category_lmac_phy_subcodes {
 	NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG		= 0x0,
+	NSE_AQ_OPC_ETH_GET_LINK_STATUS			= 0x5,
+	NSE_AQ_OPC_FPGA_PHY_GET_LINK_STATUS		= 0x11,
 	NSE_AQ_OPC_CATEGORY_LMAC_PHY_MAX,
 };
 

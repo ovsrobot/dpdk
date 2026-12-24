@@ -463,6 +463,31 @@ nse_clean_adminq_subtask(struct nse_pf *pf)
 }
 
 static void
+nse_lmac_phy_subtask(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	int status;
+
+	if (pf->adapter_stopped || nse_is_reset_in_progress(hw))
+		return;
+
+	nse_lmac_phy_lock(hw);
+
+	if (lpinfo->dyn_flags & LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO) {
+		status = nse_lmac_phy_link_info_update(hw);
+		if (status) {
+			lpinfo->link_info.link_status = 0;
+			lpinfo->link_info.link_speed = NSE_ETH_LINK_SPEED_UNKNOWN;
+		}
+
+		lpinfo->dyn_flags &= ~LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
+	}
+
+	nse_lmac_phy_unlock(hw);
+}
+
+static void
 nse_service_task_complete(struct nse_pf *pf)
 {
 	struct nse_hw *hw = nse_pf_hw(pf);
@@ -479,6 +504,8 @@ nse_service_task(void *cb_arg)
 	struct nse_pf *pf = (struct nse_pf *)cb_arg;
 
 	nse_clean_adminq_subtask(pf);
+
+	nse_lmac_phy_subtask(pf);
 
 	/* Clear NSE_SERVICE_SCHED flag to allow scheduling next event */
 	nse_service_task_complete(pf);
@@ -1019,6 +1046,165 @@ nse_dev_configure(struct rte_eth_dev *dev)
 	return 0;
 }
 
+static void
+nse_get_init_link_status(struct rte_eth_dev *dev)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+	int status;
+
+	nse_lmac_phy_lock(hw);
+
+	status = nse_lmac_phy_link_info_update(hw);
+
+	if (status) {
+		/* consider to be true */
+		hw->init_link_up = true;
+	} else {
+		if (hw->port_info->lmac_phy_info.link_info.link_status)
+			hw->init_link_up = true;
+		else
+			hw->init_link_up = false;
+	}
+
+	nse_lmac_phy_unlock(hw);
+}
+
+static inline int
+nse_atomic_read_link_status(struct rte_eth_dev *dev,
+			    struct rte_eth_link *link)
+{
+	struct rte_eth_link *src = &dev->data->dev_link;
+	struct rte_eth_link *dst = link;
+
+	/* NOTE: review for potential ordering optimization */
+	if (!__atomic_compare_exchange_n((uint64_t *)dst, (uint64_t *)dst,
+			*(uint64_t *)src, 0,
+			__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+		return -1;
+
+	return 0;
+}
+
+static int
+nse_atomic_write_link_status(struct rte_eth_dev *dev,
+			     struct rte_eth_link *link)
+{
+	struct rte_eth_link *dst = &dev->data->dev_link;
+	struct rte_eth_link *src = link;
+
+	/* NOTE: review for potential ordering optimization */
+	if (!__atomic_compare_exchange_n((uint64_t *)dst, (uint64_t *)dst,
+			*(uint64_t *)src, 0,
+			__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+		return -1;
+
+	return 0;
+}
+
+static int
+nse_link_update(struct rte_eth_dev *dev, int wait_to_complete)
+{
+#define CHECK_INTERVAL 100  /* 100ms */
+#define MAX_REPEAT_TIME 10  /* 1s (10 * 100ms) in total */
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct nse_pf *pf = &ad->pf;
+	struct nse_hw *hw = &ad->hw;
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	struct rte_eth_link link_new, link_old;
+	unsigned int rep_cnt = MAX_REPEAT_TIME;
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY_DETAIL,
+		  "[%s] wait_to_complete=%d", __func__, wait_to_complete);
+
+	memset(&link_new, 0, sizeof(link_new));
+	memset(&link_old, 0, sizeof(link_old));
+
+	nse_atomic_read_link_status(dev, &link_old);
+
+	if (wait_to_complete) {
+		nse_lmac_phy_lock(hw);
+
+		lpinfo->dyn_flags |= LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
+
+		(void)nse_service_task_schedule(pf);
+
+		nse_lmac_phy_unlock(hw);
+	} else {
+		link_new.link_status =
+			(lpinfo->link_info.link_status & NSE_ETH_LINK_UP) ?
+			RTE_ETH_LINK_UP : RTE_ETH_LINK_DOWN;
+
+		link_new.link_speed = nse_link_covert_to_rte_speed(hw,
+							lpinfo->link_info.link_speed);
+
+		goto out;
+	}
+
+	/* wait_to_complete */
+	do {
+		/* resolved by subtask */
+		if (!(lpinfo->dyn_flags & LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO)) {
+			link_new.link_status =
+				(lpinfo->link_info.link_status & NSE_ETH_LINK_UP) ?
+				RTE_ETH_LINK_UP : RTE_ETH_LINK_DOWN;
+
+			link_new.link_speed = nse_link_covert_to_rte_speed(hw,
+						lpinfo->link_info.link_speed);
+		} else {
+			link_new.link_status = RTE_ETH_LINK_DOWN;
+			link_new.link_speed = RTE_ETH_SPEED_NUM_NONE;
+		}
+
+		if (link_new.link_status == RTE_ETH_LINK_UP)
+			break;
+
+		rte_delay_ms(CHECK_INTERVAL);
+	} while (--rep_cnt);
+
+out:
+	if (link_new.link_status) {
+		link_new.link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
+		link_new.link_autoneg = RTE_ETH_LINK_SPEED_FIXED;
+	}
+
+	nse_atomic_write_link_status(dev, &link_new);
+
+	return 0;
+}
+
+static int
+nse_dev_set_link_up(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct nse_pf *pf = &ad->pf;
+	struct nse_hw *hw = &ad->hw;
+
+	nse_ftrace(hw, NSE_DBG_LMAC_PHY);
+
+	nse_lmac_phy_lock(hw);
+
+	hw->port_info->lmac_phy_info.dyn_flags |=
+		(LMAC_PHY_DYN_FLAG_NEED_UPDATE_EPHY_STATUS |
+		 LMAC_PHY_DYN_FLAG_NEED_START_LINK_OR_AN |
+		 LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO);
+
+	nse_service_task_schedule(pf);
+
+	nse_lmac_phy_unlock(hw);
+
+	return 0;
+}
+
+static int
+nse_dev_set_link_down(struct rte_eth_dev *dev)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+
+	nse_ftrace(hw, NSE_DBG_LMAC_PHY);
+
+	return 0;
+}
+
 static int
 nse_dev_stop(struct rte_eth_dev *dev)
 {
@@ -1027,6 +1213,7 @@ nse_dev_stop(struct rte_eth_dev *dev)
 	struct nse_adapter *ad = nse_dev_adapter(dev);
 	struct rte_eth_dev_data *data = dev->data;
 	struct nse_pf *pf = &ad->pf;
+	struct nse_hw *hw = &ad->hw;
 	u16 i;
 
 	for (i = 0; i < data->nb_rx_queues; i++)
@@ -1037,6 +1224,11 @@ nse_dev_stop(struct rte_eth_dev *dev)
 
 	/* disable all queue interrupts */
 	nse_vsi_disable_queues_intr(pf->main_vsi, dev);
+
+	if (hw->init_link_up)
+		nse_dev_set_link_up(dev);
+	else
+		nse_dev_set_link_down(dev);
 
 	/* Clean datapath event and queue/vec mapping */
 	rte_intr_efd_disable(intr_handle);
@@ -1078,6 +1270,11 @@ nse_dev_start(struct rte_eth_dev *dev)
 		return ret;
 
 	pf->adapter_stopped = false;
+
+	nse_get_init_link_status(dev);
+
+	nse_dev_set_link_up(dev);
+
 	return 0;
 }
 
@@ -1442,7 +1639,10 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.dev_start = nse_dev_start,
 	.dev_stop = nse_dev_stop,
 	.dev_close = nse_dev_close,
+	.dev_set_link_up = nse_dev_set_link_up,
+	.dev_set_link_down = nse_dev_set_link_down,
 	.dev_infos_get = nse_dev_info_get,
+	.link_update = nse_link_update,
 	.dev_supported_ptypes_get = nse_dev_supported_ptypes_get,
 	.rx_queue_start = nse_rx_queue_start,
 	.rx_queue_stop = nse_rx_queue_stop,

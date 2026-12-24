@@ -1,10 +1,47 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
 
+#include <ethdev_driver.h>
+
 #include "nse_devids.h"
 #include "nse_type.h"
 #include "nse_logs.h"
 #include "nse_common.h"
+
+static int
+nse_aq_test_phy_get_link_status(struct nse_hw *hw, u32 *ls, u32 *speed)
+{
+	struct nse_aq_desc desc;
+	int ret;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_LMAC_PHY,
+			      NSE_AQ_OPC_FPGA_PHY_GET_LINK_STATUS);
+
+	desc.param0 = cpu_to_le32(hw->lan_id);
+
+	ret = nse_aq_send_cmd(hw, &desc, NULL, 0);
+	if (!ret) {
+		*ls = le32_to_cpu(desc.param0);
+		*speed = le32_to_cpu(desc.param1);
+	}
+
+	return ret;
+}
+
+static int
+nse_aq_eth_get_link_status(struct nse_hw *hw,
+			   struct nse_aqc_eth_get_link_status *lk_sts)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_LMAC_PHY,
+			      NSE_AQ_OPC_ETH_GET_LINK_STATUS);
+
+	memset(lk_sts, 0, sizeof(*lk_sts));
+	nse_fill_dflt_aq_common_hdr(hw, &lk_sts->hdr, NSE_VSI_INVAL_ID);
+
+	return nse_aq_send_cmd(hw, &desc, lk_sts, sizeof(*lk_sts));
+}
 
 static int
 nse_aq_lmac_get_basic_cfg(struct nse_hw *hw,
@@ -446,4 +483,136 @@ int nse_lmac_phy_init_early(struct nse_hw *hw)
 			    LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
 
 	return NSE_SUCCESS;
+}
+
+static int
+nse_test_phy_link_info_update(struct nse_hw *hw)
+{
+	struct nse_link_info *li;
+	u32 ls, speed;
+	int status;
+
+	li = &hw->port_info->lmac_phy_info.link_info;
+	li->link_status = 0;
+
+	status = nse_aq_test_phy_get_link_status(hw, &ls, &speed);
+	if (!status) {
+		/* update current link status information */
+		li->link_status = ls ? NSE_ETH_LINK_UP : 0;
+
+		switch (speed) {
+		case 1:
+			li->link_speed = NSE_ETH_LINK_SPEED_10MB;
+			break;
+		case 2:
+			li->link_speed = NSE_ETH_LINK_SPEED_100MB;
+			break;
+		case 3:
+			li->link_speed = NSE_ETH_LINK_SPEED_1000MB;
+			break;
+		default:
+			li->link_speed = NSE_ETH_LINK_SPEED_UNKNOWN;
+			break;
+		}
+
+		if (li->link_speed != NSE_ETH_LINK_SPEED_1000MB) {
+			nse_debug(hw, NSE_DBG_LMAC_PHY,
+				  "[%s] test_phy speed=0x%X, not 1000MB, consider link DOWN",
+				  __func__, li->link_speed);
+			li->link_status = 0;
+		}
+	}
+
+	return status;
+}
+
+int
+nse_lmac_phy_link_info_update(struct nse_hw *hw)
+{
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	struct nse_link_info *li = &lpinfo->link_info;
+	struct nse_aqc_eth_get_link_status lk_sts;
+	int status;
+
+	nse_ftrace(hw, NSE_DBG_LMAC_PHY_DETAIL);
+
+	if (lpinfo->static_flags & LMAC_PHY_STATIC_FLAG_USE_TEST_PHY) {
+		status = nse_test_phy_link_info_update(hw);
+	} else if (lpinfo->static_flags & LMAC_PHY_STATIC_FLAG_CONSIDER_ALWAYS_LINK_UP) {
+		nse_debug(hw, NSE_DBG_LMAC_PHY_DETAIL,
+			  "[%s, %d] mac_type=%d, now consider always link UP and link speed=100G",
+			  __func__, __LINE__, hw->mac_type);
+
+		li->link_status = NSE_ETH_LINK_UP;
+		li->link_speed = NSE_ETH_LINK_SPEED_100GB;
+
+		status = NSE_SUCCESS;
+	} else {
+		status = nse_aq_eth_get_link_status(hw, &lk_sts);
+		if (!status) {
+			li->link_status = le32_to_cpu(lk_sts.link_status);
+			li->link_speed = le32_to_cpu(lk_sts.link_speed);
+		}
+	}
+
+	return status;
+}
+
+u32
+nse_link_covert_to_rte_speed(struct nse_hw *hw, u32 aq_speed)
+{
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	u32 ret = RTE_ETH_SPEED_NUM_NONE;
+
+	switch (aq_speed) {
+	case NSE_ETH_LINK_SPEED_10MB:
+		ret = RTE_ETH_SPEED_NUM_10M;
+		break;
+	case NSE_ETH_LINK_SPEED_100MB:
+		ret = RTE_ETH_SPEED_NUM_100M;
+		break;
+	case NSE_ETH_LINK_SPEED_1000MB:
+		ret = RTE_ETH_SPEED_NUM_1G;
+		break;
+	case NSE_ETH_LINK_SPEED_2500MB:
+		ret = RTE_ETH_SPEED_NUM_2_5G;
+		break;
+	case NSE_ETH_LINK_SPEED_5GB:
+		ret = RTE_ETH_SPEED_NUM_5G;
+		break;
+	case NSE_ETH_LINK_SPEED_10GB:
+		ret = RTE_ETH_SPEED_NUM_10G;
+		break;
+	case NSE_ETH_LINK_SPEED_20GB:
+		ret = RTE_ETH_SPEED_NUM_20G;
+		break;
+	case NSE_ETH_LINK_SPEED_25GB:
+		ret = RTE_ETH_SPEED_NUM_25G;
+		break;
+	case NSE_ETH_LINK_SPEED_40GB:
+		ret = RTE_ETH_SPEED_NUM_40G;
+		break;
+	case NSE_ETH_LINK_SPEED_50GB:
+		ret = RTE_ETH_SPEED_NUM_50G;
+		break;
+	case NSE_ETH_LINK_SPEED_100GB:
+		ret = RTE_ETH_SPEED_NUM_100G;
+		break;
+	case NSE_ETH_LINK_SPEED_200GB:
+		ret = RTE_ETH_SPEED_NUM_200G;
+		break;
+	case NSE_ETH_LINK_SPEED_400GB:
+	case NSE_ETH_LINK_SPEED_800GB:
+		ret = RTE_ETH_SPEED_NUM_400G;
+		break;
+	case NSE_ETH_LINK_SPEED_UNKNOWN:
+	default:
+		if (lpinfo->static_flags & LMAC_PHY_STATIC_FLAG_USE_TEST_PHY)
+			ret = RTE_ETH_SPEED_NUM_1G;
+		else
+			ret = RTE_ETH_SPEED_NUM_UNKNOWN;
+		break;
+	}
+
+	return ret;
 }
