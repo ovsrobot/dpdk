@@ -15,6 +15,8 @@
 	((u16)((((R)->next_to_clean > (R)->next_to_use) ? 0 : (R)->count) + \
 	       (R)->next_to_clean - (R)->next_to_use - 1))
 
+#define MAKE_AQC_OPCODE(category, subcode) (((category) << 8) | (subcode))
+
 struct __rte_packed_begin nse_aq_desc {
 	__le16 flags;
 	union {
@@ -813,6 +815,60 @@ struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg {
 	};
 } __rte_packed_end;
 
+struct __rte_packed_begin nse_aqc_lmac_phy_event_ephy_sfp {
+	__le32 mod_abs;
+	__le32 tx_fault;
+	__le32 rx_los;
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_lmac_phy_event_ephy_qsfp {
+	__le32 modprsl;
+	__le32 mng_if_type;	/* enum xsfp_mng_if_type */
+	union {
+		struct __rte_packed_begin {
+			u8 status_indicators;
+			u8 interrupt_flags[19];
+		} __rte_packed_end sff8636;
+		struct __rte_packed_begin {
+			__le32 dummy;
+		} __rte_packed_end cmis;
+	};
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_lmac_phy_event_ephy {
+	__le32 ephy_type;
+	union {
+		struct nse_aqc_lmac_phy_event_ephy_sfp sfp;
+		struct nse_aqc_lmac_phy_event_ephy_qsfp qsfp;
+	};
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_lmac_phy_event_eth {
+	__le32 evt_id;
+	union {
+		struct __rte_packed_begin {
+			__le32 link_status;
+			__le32 link_speed;	/* NSE_ETH_LINK_SPEED_XXX */
+		} __rte_packed_end lsc;
+	};
+} __rte_packed_end;
+
+#define NSE_AQC_LMAC_PHY_EVT_ETH_LSC	0x0 /* link status change */
+
+/* struct for cmd: NSE_AQ_OPC_LMAC_PHY_EVENT */
+struct __rte_packed_begin nse_aqc_lmac_phy_event {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 evt_src;
+	__le32 flags;
+	union {
+		struct nse_aqc_lmac_phy_event_ephy evt_ephy;
+		struct nse_aqc_lmac_phy_event_eth evt_eth;
+	};
+} __rte_packed_end;
+
+#define NSE_AQC_LMAC_PHY_EVT_SRC_EPHY		0x4
+#define NSE_AQC_LMAC_PHY_EVT_SRC_ETH		0x5 /* overall */
+
 /* struct for cmd: NSE_AQ_OPC_ETH_GET_LINK_STATUS */
 struct __rte_packed_begin nse_aqc_eth_get_link_status {
 	nse_aqc_generic_common_hdr_t hdr;
@@ -821,6 +877,16 @@ struct __rte_packed_begin nse_aqc_eth_get_link_status {
 	/* if link UP, return current local FEC setting: FEC_NONE, FEC_BASR, FEC_RS */
 	__le32 fec;
 } __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_FPGA_PHY_LSE */
+struct __rte_packed_begin nse_aqc_fpga_phy_lse {
+	u8 lan_id;
+	u8 pad[3];
+	__le32 link_status;	/* 0 for DOWN, 1 for UP */
+	__le32 link_speed;
+} __rte_packed_end;
+
+typedef struct nse_aqc_fpga_phy_lse nse_aqc_test_phy_lse_t;
 
 /* struct for cmd: NSE_AQ_OPC_WRITE_LAN_RXQ_CTX */
 /* struct for cmd: NSE_AQ_OPC_WRITE_LAN_TXQ_CTX */
@@ -980,8 +1046,10 @@ enum nse_adminq_opc_category_qos_subcodes {
 
 enum nse_adminq_opc_category_lmac_phy_subcodes {
 	NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG		= 0x0,
+	NSE_AQ_OPC_LMAC_PHY_EVENT			= 0x2,
 	NSE_AQ_OPC_ETH_GET_LINK_STATUS			= 0x5,
 	NSE_AQ_OPC_FPGA_PHY_GET_LINK_STATUS		= 0x11,
+	NSE_AQ_OPC_FPGA_PHY_LSE				= 0x13,
 	NSE_AQ_OPC_CATEGORY_LMAC_PHY_MAX,
 };
 

@@ -2,9 +2,11 @@
 /* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
 
 #include <ethdev_driver.h>
+#include <rte_random.h>
 
 #include "nse_devids.h"
 #include "nse_type.h"
+#include "nse_ethdev.h"
 #include "nse_logs.h"
 #include "nse_common.h"
 
@@ -615,4 +617,338 @@ nse_link_covert_to_rte_speed(struct nse_hw *hw, u32 aq_speed)
 	}
 
 	return ret;
+}
+
+static void
+nse_lmac_phy_link_info_overwrite(struct nse_hw *hw, bool link_up,
+				 u32 link_speed)
+{
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	struct nse_link_info *li = &lpinfo->link_info;
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] link_up=%d, link_speed=0x%X",
+		  __func__, link_up, link_speed);
+
+	li->link_status = link_up ? NSE_ETH_LINK_UP : 0;
+	li->link_speed = link_speed;
+}
+
+static void
+nse_vsi_link_event(struct nse_hw *hw, struct nse_vsi *vsi, bool link_up)
+{
+	if (!vsi)
+		return;
+
+	if (vsi->type == NSE_VSI_PF) {
+		if (hw->link_up != link_up) {
+			nse_debug(hw, NSE_DBG_LMAC_PHY,
+				  "[%s] notify link_up=%d to stack",
+				  __func__, link_up);
+			hw->link_up = link_up;
+
+			nse_set_no_poll(hw, true);
+		}
+	}
+}
+
+static int
+nse_lmac_phy_link_info_notify(struct nse_hw *hw, bool force)
+{
+	struct nse_adapter *ad = container_of(hw, struct nse_adapter, hw);
+	struct nse_pf *pf = &ad->pf;
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	struct nse_vsi *vsi;
+	struct rte_eth_link rte_link;
+	bool old_link, new_link;
+	u32 old_link_speed, new_link_speed;
+	int ret = 0;
+
+	vsi = pf->main_vsi;
+	if (!vsi || !vsi->port_info)
+		return -EINVAL;
+
+	old_link = !!(lpinfo->link_info_old.link_status);
+	new_link = !!(lpinfo->link_info.link_status);
+
+	old_link_speed = lpinfo->link_info_old.link_speed;
+	new_link_speed = lpinfo->link_info.link_speed;
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY_DETAIL,
+		  "[%s] old_link=%d, old_speed=0x%X, new_link=%d, new_speed=0x%X, force=%d",
+		  __func__, old_link, old_link_speed, new_link, new_link_speed,
+		  force);
+
+	/* if the old link up/down and speed is the same as the new */
+	if (!force && (new_link == old_link) &&
+	    (old_link_speed == new_link_speed))
+		return ret;
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY,
+		  "[%s] notify: old_link=%d, old_speed=0x%X, new_link=%d, new_speed=0x%X, force=%d",
+		  __func__, old_link, old_link_speed, new_link, new_link_speed,
+		  force);
+
+	memset(&rte_link, 0, sizeof(rte_link));
+	rte_link.link_status = new_link ? RTE_ETH_LINK_UP : RTE_ETH_LINK_DOWN;
+	rte_link.link_speed = nse_link_covert_to_rte_speed(hw,
+						lpinfo->link_info.link_speed);
+	if (new_link) {
+		rte_link.link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
+		rte_link.link_autoneg = RTE_ETH_LINK_SPEED_FIXED;
+	}
+
+	nse_atomic_write_link_status(ad->eth_dev, &rte_link);
+
+	rte_eth_dev_callback_process(ad->eth_dev,
+				     RTE_ETH_EVENT_INTR_LSC, NULL);
+
+	lpinfo->prev_notify_link_down = !new_link;
+
+	nse_vsi_link_event(hw, vsi, new_link);
+
+	/* save current link_info as old */
+	lpinfo->link_info_old = lpinfo->link_info;
+
+	return ret;
+}
+
+void
+nse_lmac_phy_handle_event(struct nse_hw *hw, struct nse_rq_event_info *event)
+{
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	struct nse_aqc_lmac_phy_event *evt =
+		(struct nse_aqc_lmac_phy_event *)event->msg_buf;
+	struct nse_aqc_lmac_phy_event_eth *evt_eth = NULL;
+	u32 evt_src = le32_to_cpu(evt->evt_src);
+	u32 evt_id;
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] enter: lan_id=%d, evt_src=%d",
+		  __func__, evt->hdr.lan_id, evt->evt_src);
+
+	nse_lmac_phy_lock(hw);
+
+	if (evt->hdr.lan_id != hw->lan_id) {
+		nse_info(hw, "[%s] BAD: evt lan_id=%d is not my lan_id=%d",
+			 __func__, evt->hdr.lan_id, hw->lan_id);
+		goto out;
+	}
+
+	if (evt_src == NSE_AQC_LMAC_PHY_EVT_SRC_ETH) {
+		evt_eth = &evt->evt_eth;
+
+		evt_id = le32_to_cpu(evt_eth->evt_id);
+
+		nse_debug(hw, NSE_DBG_LMAC_PHY,
+			  "[%s] evt_eth, evt_id=%d", __func__, evt_id);
+
+		if (evt_id == NSE_AQC_LMAC_PHY_EVT_ETH_LSC)
+			lpinfo->dyn_flags |= LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
+		else
+			nse_info(hw, "[%s] unknown evt_eth evt_id=%d",
+				 __func__, evt_id);
+	} else if (evt_src == NSE_AQC_LMAC_PHY_EVT_SRC_EPHY) {
+		nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] evt_ephy", __func__);
+
+		if (nse_is_nic_use_ephy(lpinfo->nic_type))
+			lpinfo->dyn_flags |=
+				(LMAC_PHY_DYN_FLAG_NEED_UPDATE_EPHY_STATUS |
+				 LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO);
+		else
+			nse_info(hw,
+				 "[%s] bad, nic_type=0x%X does not have ephy but receive evt_ephy",
+				 __func__, lpinfo->nic_type);
+	} else {
+		nse_info(hw, "[%s] unimpl evt_src=%d", __func__, evt_src);
+	}
+
+out:
+	nse_lmac_phy_unlock(hw);
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] exit", __func__);
+}
+
+void
+nse_test_phy_handle_link_event(struct nse_hw *hw,
+			       struct nse_rq_event_info *event)
+{
+	nse_aqc_test_phy_lse_t *link_data =
+		(nse_aqc_test_phy_lse_t *)event->msg_buf;
+
+	nse_ftrace(hw, NSE_DBG_LMAC_PHY);
+
+	if (link_data->lan_id != hw->lan_id) {
+		nse_info(hw,
+			 "[%s] not my LSE, my lan_id is %d, but LSE lan_id is %d",
+			 __func__, hw->lan_id, link_data->lan_id);
+		return;
+	}
+
+	hw->port_info->lmac_phy_info.dyn_flags |=
+		LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
+}
+
+void
+nse_lmac_phy_subtask(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	uint64_t sw_cur_time;
+	bool link_status = false;
+	bool notify_by_force = false;
+	unsigned long random_delta, expect_time;
+	int status, ret;
+
+	if (pf->adapter_stopped || nse_is_reset_in_progress(hw))
+		return;
+
+	nse_lmac_phy_lock(hw);
+
+	if (lpinfo->dyn_flags)
+		nse_debug(hw, NSE_DBG_LMAC_PHY_DETAIL,
+			  "[%s] dyn_flags=0x%X", __func__, lpinfo->dyn_flags);
+
+	if (lpinfo->dyn_flags & LMAC_PHY_DYN_FLAG_NOT_RUN_SUBTASK) {
+		nse_debug(hw, NSE_DBG_LMAC_PHY_DETAIL,
+			  "[%s] return early because NOT_RUN_SUBTASK flag",
+			  __func__);
+		goto out;
+	}
+
+	lpinfo->link_down_reason = LMAC_PHY_LINK_DOWN_REASON_UNKNOWN;
+
+	if (lpinfo->dyn_flags & LMAC_PHY_DYN_FLAG_NEED_FIRST_FORCE_NOTIFY_LINK_DOWN) {
+		nse_debug(hw, NSE_DBG_LMAC_PHY,
+			  "[%s, %d] NEED_FIRST_FORCE_NOTIFY_LINK_DOWN",
+			  __func__, __LINE__);
+
+		nse_lmac_phy_link_info_overwrite(hw, false,
+						 NSE_ETH_LINK_SPEED_UNKNOWN);
+
+		(void)nse_lmac_phy_link_info_notify(hw, true);
+	}
+
+	lpinfo->dyn_flags &= ~(LMAC_PHY_DYN_FLAG_NEED_FIRST_FORCE_NOTIFY_LINK_DOWN);
+
+	sw_cur_time = rte_get_timer_cycles();
+
+	if ((lpinfo->dyn_flags & LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO) ||
+	    ((sw_cur_time - lpinfo->poll_link_info_prev) >=
+	     lpinfo->poll_link_info_period)) {
+		nse_debug(hw, NSE_DBG_LMAC_PHY_DETAIL,
+			  "[%s, %d] poll_link_info_prev=%ld, cur_time=%ld, dyn_flags=0x%X",
+			  __func__, __LINE__, lpinfo->poll_link_info_prev,
+			  sw_cur_time, lpinfo->dyn_flags);
+
+		lpinfo->poll_link_info_prev = sw_cur_time;
+
+		status = nse_lmac_phy_link_info_update(hw);
+		if (status) {
+			nse_err(hw,
+				"[%s] FAIL: update_link_status(), status=%d, gonna retry again",
+				__func__, status);
+
+			lpinfo->link_info.link_status = 0;
+			lpinfo->link_info.link_speed = NSE_ETH_LINK_SPEED_UNKNOWN;
+			lpinfo->link_down_reason =
+				LMAC_PHY_LINK_DOWN_REASON_UPDATE_LINK_INFO_FAIL;
+		} else {
+			nse_debug(hw, NSE_DBG_LMAC_PHY_DETAIL,
+				  "[%s, %d] link_status=%d, link_speed=%X",
+				  __func__, __LINE__,
+				  lpinfo->link_info.link_status,
+				  lpinfo->link_info.link_speed);
+
+			if (lpinfo->link_info.link_status)
+				lpinfo->link_down_reason =
+					LMAC_PHY_LINK_DOWN_REASON_ALEADY_UP;
+			else
+				lpinfo->link_down_reason =
+					LMAC_PHY_LINK_DOWN_REASON_NOT_UP_YET;
+		}
+
+		link_status = !!(lpinfo->link_info.link_status);
+
+		if (!link_status)
+			notify_by_force = !lpinfo->prev_notify_link_down;
+		else
+			notify_by_force =
+				(lpinfo->dyn_flags &
+				 LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO);
+
+		ret = nse_lmac_phy_link_info_notify(hw, notify_by_force);
+		if (ret) {
+			nse_err(hw,
+				"[%s] FAIL: lmac_phy_link_info_notify(), ret=%d, gonna retry again",
+				__func__, ret);
+
+			lpinfo->link_info.link_status = 0;
+			lpinfo->link_info.link_speed = NSE_ETH_LINK_SPEED_UNKNOWN;
+			link_status = false;
+			lpinfo->prev_notify_link_down = false;
+
+			if (lpinfo->link_down_reason ==
+			    LMAC_PHY_LINK_DOWN_REASON_UNKNOWN)
+				lpinfo->link_down_reason =
+					LMAC_PHY_LINK_DOWN_REASON_NOTIFY_LINK_INFO_FAIL;
+		}
+
+		lpinfo->dyn_flags &= ~(LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO);
+
+		sw_cur_time = rte_get_timer_cycles();
+
+		if (!link_status) {
+			switch (lpinfo->link_down_reason) {
+			case LMAC_PHY_LINK_DOWN_REASON_EPHY_NOT_READY:
+				lpinfo->dyn_flags |=
+					LMAC_PHY_DYN_FLAG_NEED_UPDATE_EPHY_STATUS;
+				break;
+
+			case LMAC_PHY_LINK_DOWN_REASON_START_LINK_OR_AN_FAIL:
+			case LMAC_PHY_LINK_DOWN_REASON_AN_TIMEOUT:
+				lpinfo->dyn_flags |=
+					LMAC_PHY_DYN_FLAG_NEED_START_LINK_OR_AN;
+				break;
+
+			case LMAC_PHY_LINK_DOWN_REASON_UPDATE_LINK_INFO_FAIL:
+			case LMAC_PHY_LINK_DOWN_REASON_NOTIFY_LINK_INFO_FAIL:
+			case LMAC_PHY_LINK_DOWN_REASON_NOT_UP_YET:
+				lpinfo->dyn_flags |=
+					LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
+				break;
+
+			default:
+				lpinfo->dyn_flags |=
+					LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
+				break;
+			}
+
+			random_delta = (unsigned long)rte_rand() %
+				LMAC_PHY_RETRY_WHOLE_SUBTASK_PERIOD_RANDOM_DELTA;
+			expect_time =
+				lpinfo->link_down_retry_whole_subtask_prev +
+				lpinfo->link_down_retry_whole_subtask_period -
+				random_delta;
+
+			if (sw_cur_time >= expect_time) {
+				nse_debug(hw, NSE_DBG_LMAC_PHY,
+					  "[%s, %d] link down for long time, would retry the whole subtask",
+					  __func__, __LINE__);
+
+				lpinfo->link_down_retry_whole_subtask_prev =
+					sw_cur_time;
+
+				lpinfo->dyn_flags |=
+					(LMAC_PHY_DYN_FLAG_NEED_UPDATE_EPHY_STATUS |
+					 LMAC_PHY_DYN_FLAG_NEED_START_LINK_OR_AN |
+					 LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO);
+			}
+		} else {
+			lpinfo->link_down_reason =
+				LMAC_PHY_LINK_DOWN_REASON_ALEADY_UP;
+			lpinfo->link_down_retry_whole_subtask_prev = sw_cur_time;
+		}
+	}
+
+out:
+	nse_lmac_phy_unlock(hw);
 }

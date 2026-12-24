@@ -120,6 +120,9 @@ nse_pf_hw(struct nse_pf *pf)
 
 void nse_set_no_poll(struct nse_hw *hw, bool link_change);
 
+int nse_atomic_write_link_status(struct rte_eth_dev *dev,
+				 struct rte_eth_link *link);
+
 #define NSE_SERVICE_TIMER_PERIOD	2000000	/* usec, 2 sec */
 #define NSE_SERVICE_TASK_PERIOD		10	/* 10 usec, very soon */
 

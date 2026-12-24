@@ -13,6 +13,13 @@ enum nse_nic_type {
 	NSE_NIC_TYPE_MAX,
 };
 
+static inline bool nse_is_nic_use_ephy(enum nse_nic_type nic_type)
+{
+	return (nic_type == NSE_NIC_TYPE_1000BASE_T ||
+		nic_type == NSE_NIC_TYPE_SFP ||
+		nic_type == NSE_NIC_TYPE_QSFP);
+}
+
 enum nse_ephy_type {
 	NSE_EPHY_TYPE_NONE, /* backplane is none */
 	NSE_EPHY_TYPE_SFP,
@@ -325,6 +332,15 @@ struct nse_lmac_phy_info {
 #define LMAC_PHY_DYN_FLAG_NEED_CHECK_AN_RESULT_OR_TIMEOUT	BIT(3)
 #define LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO			BIT(4)
 #define LMAC_PHY_DYN_FLAG_NOT_RUN_SUBTASK			BIT(31)
+
+#define LMAC_PHY_LINK_DOWN_REASON_UNKNOWN		0x0
+#define LMAC_PHY_LINK_DOWN_REASON_EPHY_NOT_READY	0x1
+#define LMAC_PHY_LINK_DOWN_REASON_START_LINK_OR_AN_FAIL	0x2
+#define LMAC_PHY_LINK_DOWN_REASON_AN_TIMEOUT		0x3
+#define LMAC_PHY_LINK_DOWN_REASON_UPDATE_LINK_INFO_FAIL	0x4
+#define LMAC_PHY_LINK_DOWN_REASON_NOTIFY_LINK_INFO_FAIL	0x5
+#define LMAC_PHY_LINK_DOWN_REASON_NOT_UP_YET		0x6
+#define LMAC_PHY_LINK_DOWN_REASON_ALEADY_UP		0xFF
 
 #define LMAC_PHY_POLL_LINK_INFO_PERIOD	(5 * rte_get_timer_hz())
 

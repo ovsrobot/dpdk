@@ -20,6 +20,7 @@ Features
 - TSO offload
 - Interrupt mode for RX
 - Link state information
+- Link status change events
 
 Configuration
 -------------

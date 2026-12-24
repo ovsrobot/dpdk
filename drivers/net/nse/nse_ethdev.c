@@ -420,8 +420,17 @@ nse_handle_aq_msg(struct nse_pf *pf)
 		}
 
 		opcode = le16_to_cpu(event.desc.opcode);
-		PMD_DRV_LOG(INFO, "Receive Queue unknown event 0x%04x ignored",
-			    opcode);
+
+		if (opcode == MAKE_AQC_OPCODE(NSE_AQ_OPC_CATEGORY_LMAC_PHY,
+					      NSE_AQ_OPC_LMAC_PHY_EVENT))
+			nse_lmac_phy_handle_event(hw, &event);
+		else if (opcode == MAKE_AQC_OPCODE(NSE_AQ_OPC_CATEGORY_LMAC_PHY,
+						   NSE_AQ_OPC_FPGA_PHY_LSE))
+			nse_test_phy_handle_link_event(hw, &event);
+		else
+			PMD_DRV_LOG(INFO,
+				    "Receive Queue unknown event 0x%04x ignored",
+				    opcode);
 	}
 	rte_free(event.msg_buf);
 }
@@ -460,31 +469,6 @@ nse_clean_adminq_subtask(struct nse_pf *pf)
 
 	if (nse_aq_pending(hw))
 		nse_handle_aq_msg(pf);
-}
-
-static void
-nse_lmac_phy_subtask(struct nse_pf *pf)
-{
-	struct nse_hw *hw = nse_pf_hw(pf);
-	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
-	int status;
-
-	if (pf->adapter_stopped || nse_is_reset_in_progress(hw))
-		return;
-
-	nse_lmac_phy_lock(hw);
-
-	if (lpinfo->dyn_flags & LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO) {
-		status = nse_lmac_phy_link_info_update(hw);
-		if (status) {
-			lpinfo->link_info.link_status = 0;
-			lpinfo->link_info.link_speed = NSE_ETH_LINK_SPEED_UNKNOWN;
-		}
-
-		lpinfo->dyn_flags &= ~LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO;
-	}
-
-	nse_lmac_phy_unlock(hw);
 }
 
 static void
@@ -1085,7 +1069,7 @@ nse_atomic_read_link_status(struct rte_eth_dev *dev,
 	return 0;
 }
 
-static int
+int
 nse_atomic_write_link_status(struct rte_eth_dev *dev,
 			     struct rte_eth_link *link)
 {
