@@ -4,6 +4,7 @@
 #include <ethdev_driver.h>
 #include <rte_mbuf.h>
 #include <rte_mbuf_ptype.h>
+#include <rte_prefetch.h>
 
 #include "nse_type.h"
 #include "nse_ethdev.h"
@@ -13,6 +14,7 @@
 #include "nse_sched.h"
 #include "nse_logs.h"
 #include "nse_hw_reg.h"
+#include "nse_ptype.h"
 
 static int
 nse_vsi_cfg_rx_ring(struct nse_ring *ring)
@@ -1488,4 +1490,823 @@ nse_free_queues(struct rte_eth_dev *dev)
 		dev->data->tx_queues[i] = NULL;
 	}
 	dev->data->nb_tx_queues = 0;
+}
+
+int
+nse_rx_queue_count(void *rx_queue)
+{
+#define NSE_RXQ_SCAN_INTERVAL 4
+	volatile union nse_rx_desc *rxdp;
+	struct nse_rx_queue *rxq;
+	u16 desc = 0;
+
+	rxq = rx_queue;
+	rxdp = &rxq->rx_ring[rxq->rx_tail];
+
+	while ((desc < rxq->nb_rx_desc) &&
+	       (le16_to_cpu(rxdp->wb.status_error0) & NSE_RXD_STATUS0_DD_M)) {
+		/**
+		 * Check the DD bit of a rx descriptor of each 4 in a group,
+		 * to avoid checking too frequently and downgrading performance
+		 * too much.
+		 */
+		desc += NSE_RXQ_SCAN_INTERVAL;
+		rxdp += NSE_RXQ_SCAN_INTERVAL;
+		if (rxq->rx_tail + desc >= rxq->nb_rx_desc)
+			rxdp = &(rxq->rx_ring[rxq->rx_tail +
+				 desc - rxq->nb_rx_desc]);
+	}
+
+	return desc;
+}
+
+int
+nse_rx_descriptor_status(void *rx_queue, u16 offset)
+{
+	struct nse_rx_queue *rxq = rx_queue;
+	volatile union nse_rx_desc *rxdp;
+	u32 desc;
+
+	if (unlikely(offset >= rxq->nb_rx_desc))
+		return -EINVAL;
+
+	if (offset >= rxq->nb_rx_desc - rxq->nb_rx_hold)
+		return RTE_ETH_RX_DESC_UNAVAIL;
+
+	desc = rxq->rx_tail + offset;
+	if (desc >= rxq->nb_rx_desc)
+		desc -= rxq->nb_rx_desc;
+
+	rxdp = &rxq->rx_ring[desc];
+	if (le16_to_cpu(rxdp->wb.status_error0) & NSE_RXD_STATUS0_DD_M)
+		return RTE_ETH_RX_DESC_DONE;
+
+	return RTE_ETH_RX_DESC_AVAIL;
+}
+
+static inline void
+nse_rxd_to_vlan_tci(struct rte_mbuf *mb, union nse_rx_desc *rxd)
+{
+#ifndef RTE_LIBRTE_NSE_16BYTE_RX_DESC
+	struct nse_32b_rx_desc_nic *rx_desc = (struct nse_32b_rx_desc_nic *)rxd;
+	u16 status0;
+	u8 status1;
+
+	status0 = le16_to_cpu(rx_desc->status_error0);
+	status1 = rx_desc->status_error1;
+
+	if ((status0 & NSE_RXD_STATUS0_L2TAG1P_M) && (status1 & NSE_RXD_STATUS1_L2TAG2P_M)) {
+		mb->ol_flags |= RTE_MBUF_F_RX_QINQ_STRIPPED | RTE_MBUF_F_RX_QINQ |
+				RTE_MBUF_F_RX_VLAN_STRIPPED | RTE_MBUF_F_RX_VLAN;
+
+		mb->vlan_tci_outer = le16_to_cpu(rx_desc->l2tag2_2nd);
+		mb->vlan_tci = le16_to_cpu(rx_desc->l2tag1_nextp);
+	} else if (status1 & NSE_RXD_STATUS1_L2TAG2P_M) {
+		mb->ol_flags |= RTE_MBUF_F_RX_VLAN | RTE_MBUF_F_RX_VLAN_STRIPPED;
+
+		mb->vlan_tci = le16_to_cpu(rx_desc->l2tag2_2nd);
+	} else if (status0 & NSE_RXD_STATUS0_L2TAG1P_M) {
+		mb->ol_flags |= RTE_MBUF_F_RX_VLAN | RTE_MBUF_F_RX_VLAN_STRIPPED;
+
+		mb->vlan_tci = le16_to_cpu(rx_desc->l2tag1_nextp);
+	}
+#else
+	struct nse_16b_rx_desc_nic *rx_desc = (struct nse_16b_rx_desc_nic *)rxd;
+	u16 status0;
+
+	status0 = le16_to_cpu(rx_desc->status_error0);
+
+	if (status0 & NSE_RXD_STATUS0_L2TAG1P_M) {
+		mb->ol_flags |= RTE_MBUF_F_RX_VLAN | RTE_MBUF_F_RX_VLAN_STRIPPED;
+
+		mb->vlan_tci = le16_to_cpu(rx_desc->l2tag1_nextp);
+	}
+#endif
+}
+
+/* Translate the rx descriptor status and error fields to pkt flags */
+static inline void
+nse_rxd_to_pkt_flags(struct rte_mbuf *mb, union nse_rx_desc *rxd)
+{
+#ifndef RTE_LIBRTE_NSE_16BYTE_RX_DESC
+	struct nse_32b_rx_desc_nic *rx_desc = (struct nse_32b_rx_desc_nic *)rxd;
+#else
+	struct nse_16b_rx_desc_nic *rx_desc = (struct nse_16b_rx_desc_nic *)rxd;
+#endif
+	struct nse_rx_ptype_decoded decoded;
+	u16 status_error0;
+	u64 flags = 0;
+
+	mb->packet_type = nse_hw_ptype_2_mbuf_ptype(rx_desc->ptype);
+
+	status_error0 = le16_to_cpu(rx_desc->status_error0);
+
+	decoded = nse_decode_rx_desc_ptype(rx_desc->ptype);
+
+	if ((rx_desc->qsrc_sport_md01valid & NSE_RXD_QSRC_M) == NSE_RXD_QSRC_RSS)
+		flags |= RTE_MBUF_F_RX_RSS_HASH;
+	else if ((rx_desc->qsrc_sport_md01valid & NSE_RXD_QSRC_M) == NSE_RXD_QSRC_FD)
+		flags |= RTE_MBUF_F_RX_FDIR;
+
+	if (decoded.known && decoded.outer_ip) {
+		if (!(status_error0 & (NSE_RXD_STATUS0_XSUM_IPE_M |
+				       NSE_RXD_STATUS0_XSUM_L4E_M |
+				       NSE_RXD_STATUS0_XSUM_EIPE_M |
+				       NSE_RXD_STATUS0_XSUM_EUDPE_M))) {
+			flags |= (RTE_MBUF_F_RX_IP_CKSUM_GOOD |
+				  RTE_MBUF_F_RX_L4_CKSUM_GOOD |
+				  RTE_MBUF_F_RX_OUTER_L4_CKSUM_GOOD);
+		} else {
+			if (status_error0 & NSE_RXD_STATUS0_XSUM_IPE_M)
+				flags |= RTE_MBUF_F_RX_IP_CKSUM_BAD;
+			else
+				flags |= RTE_MBUF_F_RX_IP_CKSUM_GOOD;
+
+			if (status_error0 & NSE_RXD_STATUS0_XSUM_L4E_M)
+				flags |= RTE_MBUF_F_RX_L4_CKSUM_BAD;
+			else
+				flags |= RTE_MBUF_F_RX_L4_CKSUM_GOOD;
+
+			if (status_error0 & NSE_RXD_STATUS0_XSUM_EIPE_M)
+				flags |= RTE_MBUF_F_RX_OUTER_IP_CKSUM_BAD;
+
+			if (status_error0 & NSE_RXD_STATUS0_XSUM_EUDPE_M)
+				flags |= RTE_MBUF_F_RX_OUTER_L4_CKSUM_BAD;
+			else
+				flags |= RTE_MBUF_F_RX_OUTER_L4_CKSUM_GOOD;
+		}
+	}
+
+	if (flags & RTE_MBUF_F_RX_RSS_HASH)
+		mb->hash.rss = le32_to_cpu(rx_desc->rss_hash);
+
+#ifndef RTE_LIBRTE_NSE_16BYTE_RX_DESC
+	if (flags & RTE_MBUF_F_RX_FDIR) {
+		mb->hash.fdir.hash = le16_to_cpu(rx_desc->fdir_hash_result);
+		mb->hash.fdir.id = le16_to_cpu(rx_desc->fdir_filter_id);
+
+		flags |= RTE_MBUF_F_RX_FDIR_ID;
+	}
+#endif
+
+	mb->ol_flags |= flags;
+}
+
+static void
+nse_process_mbuf_fields_from_rxd(struct rte_mbuf *mb, union nse_rx_desc *rxd)
+{
+	nse_rxd_to_vlan_tci(mb, rxd);
+	nse_rxd_to_pkt_flags(mb, rxd);
+}
+
+u16
+nse_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, u16 nb_pkts)
+{
+	struct nse_rx_queue *rxq = rx_queue;
+	volatile union nse_rx_desc *rx_ring;
+	struct rte_eth_dev_data *dev_data;
+	volatile union nse_rx_desc *rxdp;
+	struct nse_rx_entry *sw_ring;
+	struct nse_rx_entry *rxe;
+	struct rte_mbuf *nmb_pay;
+	union nse_rx_desc rxd;
+	struct rte_mbuf *nmb;
+	struct rte_mbuf *rxm;
+	u16 rx_packet_len;
+	u16 rx_header_len;
+	u16 rx_stat_err0;
+	u16 nb_hold = 0;
+	u16 nb_rx = 0;
+	u64 dma_addr;
+	u16 rx_id;
+
+	dev_data = rxq->vsi->pf->dev_data;
+	rx_ring = rxq->rx_ring;
+	sw_ring = rxq->sw_ring;
+	rx_id = rxq->rx_tail;
+
+	while (nb_rx < nb_pkts) {
+		rxdp = &rx_ring[rx_id];
+		rx_stat_err0 = le16_to_cpu(rxdp->wb.status_error0);
+
+		/* Check the DD bit first */
+		if (!(rx_stat_err0 & NSE_RXD_STATUS0_DD_M))
+			break;
+
+		rte_atomic_thread_fence(rte_memory_order_acquire);
+
+		/* allocate mbuf */
+		nmb = rte_mbuf_raw_alloc(rxq->mp);
+		if (unlikely(!nmb)) {
+			dev_data->rx_mbuf_alloc_failed++;
+			break;
+		}
+
+		rxd = *rxdp; /* copy descriptor in ring to temp variable */
+
+		nb_hold++;
+		rxe = &sw_ring[rx_id]; /* get corresponding mbuf in SW ring */
+		rx_id++;
+		if (unlikely(rx_id == rxq->nb_rx_desc))
+			rx_id = 0;
+		rxm = rxe->mbuf;
+		rxe->mbuf = nmb;
+		dma_addr = cpu_to_le64(rte_mbuf_data_iova_default(nmb));
+
+		if (!(rxq->offloads & RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT)) {
+			/**
+			 * fill the read format of descriptor with physic address in
+			 * new allocated mbuf: nmb
+			 */
+			rxdp->read.hdr_addr = 0;
+			rxdp->read.pkt_addr = dma_addr;
+		} else {
+			/* allocate payload mbuf */
+			nmb_pay = rte_mbuf_raw_alloc(rxq->rxseg[1].mp);
+			if (unlikely(!nmb_pay)) {
+				dev_data->rx_mbuf_alloc_failed++;
+				rxe->mbuf = rxm;
+				nb_hold--;
+				if (unlikely(rx_id == 0))
+					rx_id = rxq->nb_rx_desc;
+
+				rx_id--;
+				rte_pktmbuf_free(nmb);
+				break;
+			}
+
+			nmb->next = nmb_pay;
+			nmb_pay->next = NULL;
+			nmb_pay->data_off = RTE_PKTMBUF_HEADROOM;
+
+			/**
+			 * fill the read format of descriptor with physic address in
+			 * new allocated mbuf: nmb
+			 */
+			rxdp->read.hdr_addr = dma_addr;
+			rxdp->read.pkt_addr = cpu_to_le64(rte_mbuf_data_iova_default(nmb_pay));
+		}
+
+		/* fill old mbuf with received descriptor: rxd */
+		rxm->data_off = RTE_PKTMBUF_HEADROOM;
+		rte_prefetch0(RTE_PTR_ADD(rxm->buf_addr, RTE_PKTMBUF_HEADROOM));
+		if (!(rxq->offloads & RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT)) {
+			rxm->nb_segs = 1;
+			rxm->next = NULL;
+			/* calculate rx_packet_len of the received pkt */
+			rx_packet_len = le16_to_cpu(rxd.wb.pktlen_sph_reentry) &
+					NSE_RXD_PKT_LEN_M;
+			rxm->pkt_len = rx_packet_len;
+			rxm->data_len = rx_packet_len;
+		} else {
+			rxm->nb_segs = (u16)(rxm->nb_segs + rxm->next->nb_segs);
+			rxm->next->next = NULL;
+			/* calculate rx_packet_len of the received pkt */
+			rx_header_len = le16_to_cpu(rxd.wb.hdrlen_rsccnt) & NSE_RXD_HDR_LEN_M;
+			rx_packet_len = le16_to_cpu(rxd.wb.pktlen_sph_reentry) &
+					NSE_RXD_PKT_LEN_M;
+			rxm->data_len = rx_header_len;
+			rxm->pkt_len = rx_header_len + rx_packet_len;
+			rxm->next->data_len = rx_packet_len;
+
+#ifdef RTE_ETHDEV_DEBUG_RX
+			rte_pktmbuf_dump(stdout, rxm, rte_pktmbuf_pkt_len(rxm));
+#endif
+		}
+		rxm->port = rxq->port_id;
+		rxm->ol_flags = 0;
+
+		nse_process_mbuf_fields_from_rxd(rxm, &rxd);
+
+		/* copy old mbuf to rx_pkts */
+		rx_pkts[nb_rx++] = rxm;
+	}
+
+	rxq->rx_tail = rx_id;
+	/**
+	 * If the number of free RX descriptors is greater than the RX free
+	 * threshold of the queue, advance the receive tail register of queue.
+	 * Update that register with the value of the last processed RX
+	 * descriptor minus 1.
+	 */
+	nb_hold = (u16)(nb_hold + rxq->nb_rx_hold);
+	if (nb_hold > rxq->rx_free_thresh) {
+		rx_id = (u16)(rx_id == 0 ?
+			      (rxq->nb_rx_desc - 1) : (rx_id - 1));
+		/* write TAIL register */
+		rte_write32_wc(cpu_to_le32(rx_id), rxq->qrx_tail);
+		nb_hold = 0;
+	}
+	rxq->nb_rx_hold = nb_hold;
+
+	/* return received packet in the burst */
+	return nb_rx;
+}
+
+#define NSE_LOOK_AHEAD 8
+
+static inline int
+nse_rx_scan_hw_ring(struct nse_rx_queue *rxq)
+{
+	volatile union nse_rx_desc *rxdp;
+	s32 s[NSE_LOOK_AHEAD], nb_dd;
+	struct nse_rx_entry *rxep;
+	union nse_rx_desc rxd;
+	u16 pkt_len, hdr_len;
+	struct rte_mbuf *mb;
+	s32 i, j, nb_rx = 0;
+	u16 stat_err0;
+
+	rxdp = &rxq->rx_ring[rxq->rx_tail];
+	rxep = &rxq->sw_ring[rxq->rx_tail];
+
+	stat_err0 = le16_to_cpu(rxdp->wb.status_error0);
+
+	/* Make sure there is at least 1 packet to receive */
+	if (!(stat_err0 & NSE_RXD_STATUS0_DD_M))
+		return 0;
+
+	/**
+	 * Scan LOOK_AHEAD descriptors at a time to determine which
+	 * descriptors reference packets that are ready to be received.
+	 */
+	for (i = 0; i < NSE_RX_MAX_BURST; i += NSE_LOOK_AHEAD,
+	     rxdp += NSE_LOOK_AHEAD, rxep += NSE_LOOK_AHEAD) {
+		/* Read desc statuses backwards to avoid race condition */
+		for (j = NSE_LOOK_AHEAD - 1; j >= 0; j--)
+			s[j] = le16_to_cpu(rxdp[j].wb.status_error0);
+
+		rte_atomic_thread_fence(rte_memory_order_acquire);
+
+		/* Compute how many status bits were set */
+		for (j = 0, nb_dd = 0; j < NSE_LOOK_AHEAD; j++)
+			nb_dd += s[j] & NSE_RXD_STATUS0_DD_M;
+
+		nb_rx += nb_dd;
+
+		/* Translate descriptor info to mbuf parameters */
+		for (j = 0; j < nb_dd; j++) {
+			mb = rxep[j].mbuf;
+			if (!(rxq->offloads & RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT)) {
+				pkt_len = (le16_to_cpu(rxdp[j].wb.pktlen_sph_reentry) &
+					NSE_RXD_PKT_LEN_M);
+				mb->data_len = pkt_len;
+				mb->pkt_len = pkt_len;
+			} else {
+				mb->nb_segs = 2;
+				mb->next->next = NULL;
+				hdr_len = le16_to_cpu(rxdp[j].wb.hdrlen_rsccnt) &
+					NSE_RXD_HDR_LEN_M;
+				pkt_len = (le16_to_cpu(rxdp[j].wb.pktlen_sph_reentry) &
+					NSE_RXD_PKT_LEN_M);
+				mb->data_len = hdr_len;
+				mb->pkt_len = hdr_len + pkt_len;
+				mb->next->data_len = pkt_len;
+#ifdef RTE_ETHDEV_DEBUG_RX
+				rte_pktmbuf_dump(stdout, mb, rte_pktmbuf_pkt_len(mb));
+#endif
+			}
+
+			mb->ol_flags = 0;
+
+			rxd = rxdp[j];
+			nse_process_mbuf_fields_from_rxd(mb, &rxd);
+		}
+
+		for (j = 0; j < NSE_LOOK_AHEAD; j++)
+			rxq->rx_stage[i + j] = rxep[j].mbuf;
+
+		if (nb_dd != NSE_LOOK_AHEAD)
+			break;
+	}
+
+	/* Clear software ring entries */
+	for (i = 0; i < nb_rx; i++)
+		rxq->sw_ring[rxq->rx_tail + i].mbuf = NULL;
+
+	PMD_RX_LOG(DEBUG, "port_id=%u, queue_id=%u, nb_rx=%d",
+		   rxq->port_id, rxq->queue_id, nb_rx);
+
+	return nb_rx;
+}
+
+static inline u16
+nse_rx_fill_from_stage(struct nse_rx_queue *rxq,
+		       struct rte_mbuf **rx_pkts,
+		       u16 nb_pkts)
+{
+	struct rte_mbuf **stage;
+	u16 i;
+
+	stage = &rxq->rx_stage[rxq->rx_next_avail];
+
+	nb_pkts = (u16)RTE_MIN(nb_pkts, rxq->rx_nb_avail);
+
+	for (i = 0; i < nb_pkts; i++)
+		rx_pkts[i] = stage[i];
+
+	rxq->rx_nb_avail = (u16)(rxq->rx_nb_avail - nb_pkts);
+	rxq->rx_next_avail = (u16)(rxq->rx_next_avail + nb_pkts);
+
+	return nb_pkts;
+}
+
+static inline int
+nse_rx_alloc_bufs(struct nse_rx_queue *rxq)
+{
+	volatile union nse_rx_desc *rxdp;
+	struct nse_rx_entry *rxep;
+	struct rte_mbuf *mb;
+	int diag, diag_pay;
+	u16 alloc_idx, i;
+	u64 dma_addr;
+	u64 pay_addr;
+
+	/* Allocate buffers in bulk */
+	alloc_idx = (u16)(rxq->rx_free_trigger - (rxq->rx_free_thresh - 1));
+	rxep = &rxq->sw_ring[alloc_idx];
+	diag = rte_mempool_get_bulk(rxq->mp, (void *)rxep,
+				    rxq->rx_free_thresh);
+	if (unlikely(diag != 0)) {
+		PMD_RX_LOG(ERR, "Failed to get mbufs in bulk");
+		return -ENOMEM;
+	}
+
+	if (rxq->offloads & RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT) {
+		diag_pay = rte_mempool_get_bulk(rxq->rxseg[1].mp,
+				(void *)rxq->sw_split_buf, rxq->rx_free_thresh);
+		if (unlikely(diag_pay != 0)) {
+			PMD_RX_LOG(ERR, "Failed to get payload mbufs in bulk");
+			rte_mempool_put_bulk(rxq->mp, (void **)rxep,
+					     rxq->rx_free_thresh);
+			memset(rxep, 0, sizeof(*rxep) * rxq->rx_free_thresh);
+			return -ENOMEM;
+		}
+	}
+
+	rxdp = &rxq->rx_ring[alloc_idx];
+	for (i = 0; i < rxq->rx_free_thresh; i++) {
+		if (likely(i < (rxq->rx_free_thresh - 1)))
+			/* Prefetch next mbuf */
+			rte_prefetch0(rxep[i + 1].mbuf);
+
+		mb = rxep[i].mbuf;
+		rte_mbuf_refcnt_set(mb, 1);
+		mb->next = NULL;
+		mb->data_off = RTE_PKTMBUF_HEADROOM;
+		mb->nb_segs = 1;
+		mb->port = rxq->port_id;
+		dma_addr = cpu_to_le64(rte_mbuf_data_iova_default(mb));
+
+		if (!(rxq->offloads & RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT)) {
+			mb->next = NULL;
+			rxdp[i].read.hdr_addr = 0;
+			rxdp[i].read.pkt_addr = dma_addr;
+		} else {
+			mb->next = rxq->sw_split_buf[i].mbuf;
+			rte_mbuf_refcnt_set(mb->next, 1);
+			mb->next->next = NULL;
+			mb->next->data_off = RTE_PKTMBUF_HEADROOM;
+			mb->next->nb_segs = 1;
+			mb->next->port = rxq->port_id;
+			pay_addr = cpu_to_le64(rte_mbuf_data_iova_default(mb->next));
+			rxdp[i].read.hdr_addr = dma_addr;
+			rxdp[i].read.pkt_addr = pay_addr;
+		}
+	}
+
+	/* Update Rx tail register */
+	writel(rxq->rx_free_trigger, rxq->qrx_tail);
+
+	rxq->rx_free_trigger = (u16)(rxq->rx_free_trigger + rxq->rx_free_thresh);
+	if (rxq->rx_free_trigger >= rxq->nb_rx_desc)
+		rxq->rx_free_trigger = (u16)(rxq->rx_free_thresh - 1);
+
+	return 0;
+}
+
+static inline u16
+nse_rx_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, u16 nb_pkts)
+{
+	struct nse_rx_queue *rxq = (struct nse_rx_queue *)rx_queue;
+	u16 nb_rx = 0;
+
+	if (!nb_pkts)
+		return 0;
+
+	if (rxq->rx_nb_avail)
+		return nse_rx_fill_from_stage(rxq, rx_pkts, nb_pkts);
+
+	nb_rx = (u16)nse_rx_scan_hw_ring(rxq);
+	rxq->rx_next_avail = 0;
+	rxq->rx_nb_avail = nb_rx;
+	rxq->rx_tail = (u16)(rxq->rx_tail + nb_rx);
+
+	if (rxq->rx_tail > rxq->rx_free_trigger) {
+		if (nse_rx_alloc_bufs(rxq) != 0) {
+			u16 i, j;
+
+			rxq->vsi->pf->dev_data->rx_mbuf_alloc_failed +=
+				rxq->rx_free_thresh;
+			PMD_RX_LOG(DEBUG, "Rx mbuf alloc failed for "
+				   "port_id=%u, queue_id=%u",
+				   rxq->port_id, rxq->queue_id);
+			rxq->rx_nb_avail = 0;
+			rxq->rx_tail = (u16)(rxq->rx_tail - nb_rx);
+			for (i = 0, j = rxq->rx_tail; i < nb_rx; i++, j++)
+				rxq->sw_ring[j].mbuf = rxq->rx_stage[i];
+
+			return 0;
+		}
+	}
+
+	if (rxq->rx_tail >= rxq->nb_rx_desc)
+		rxq->rx_tail = 0;
+
+	if (rxq->rx_nb_avail)
+		return nse_rx_fill_from_stage(rxq, rx_pkts, nb_pkts);
+
+	return 0;
+}
+
+static u16
+nse_recv_pkts_bulk_alloc(void *rx_queue, struct rte_mbuf **rx_pkts,
+			 u16 nb_pkts)
+{
+	u16 nb_rx = 0;
+	u16 count;
+	u16 n;
+
+	if (unlikely(nb_pkts == 0))
+		return nb_rx;
+
+	if (likely(nb_pkts <= NSE_RX_MAX_BURST))
+		return nse_rx_recv_pkts(rx_queue, rx_pkts, nb_pkts);
+
+	while (nb_pkts) {
+		n = RTE_MIN(nb_pkts, NSE_RX_MAX_BURST);
+		count = nse_rx_recv_pkts(rx_queue, &rx_pkts[nb_rx], n);
+		nb_rx = (u16)(nb_rx + count);
+		nb_pkts = (u16)(nb_pkts - count);
+		if (count < n)
+			break;
+	}
+
+	return nb_rx;
+}
+
+static u16
+nse_recv_scattered_pkts(void *rx_queue,
+		  struct rte_mbuf **rx_pkts,
+		  u16 nb_pkts)
+{
+	struct nse_rx_queue *rxq = rx_queue;
+	volatile union nse_rx_desc *rx_ring;
+	volatile union nse_rx_desc *rxdp;
+	struct nse_rx_entry *sw_ring;
+	struct rte_mbuf *first_seg;
+	struct rte_mbuf *last_seg;
+	struct nse_rx_entry *rxe;
+	union nse_rx_desc rxd;
+	struct rte_mbuf *nmb;
+	struct rte_mbuf *rxm;
+	u16 rx_packet_len;
+	u16 rx_stat_err0;
+	u16 nb_hold = 0;
+	u16 nb_rx = 0;
+	u64 dma_addr;
+	u16 rx_id;
+
+	rx_ring = rxq->rx_ring;
+	sw_ring = rxq->sw_ring;
+	first_seg = rxq->pkt_first_seg;
+	last_seg = rxq->pkt_last_seg;
+	rx_id = rxq->rx_tail;
+
+	while (nb_rx < nb_pkts) {
+		rxdp = &rx_ring[rx_id];
+		rx_stat_err0 = le16_to_cpu(rxdp->wb.status_error0);
+
+		/* Check the DD bit first */
+		if (!(rx_stat_err0 & NSE_RXD_STATUS0_DD_M))
+			break;
+
+		rte_atomic_thread_fence(rte_memory_order_acquire);
+
+		/* allocate mbuf */
+		nmb = rte_mbuf_raw_alloc(rxq->mp);
+		if (unlikely(!nmb)) {
+			rxq->vsi->pf->dev_data->rx_mbuf_alloc_failed++;
+			break;
+		}
+		rxd = *rxdp; /* copy descriptor in ring to temp variable */
+
+		nb_hold++;
+		rxe = &sw_ring[rx_id]; /* get corresponding mbuf in SW ring */
+		rx_id++;
+		if (unlikely(rx_id == rxq->nb_rx_desc))
+			rx_id = 0;
+
+		/* Prefetch next mbuf */
+		rte_prefetch0(sw_ring[rx_id].mbuf);
+
+		/**
+		 * When next RX descriptor is on a cache line boundary,
+		 * prefetch the next 4 RX descriptors and next 8 pointers
+		 * to mbufs.
+		 */
+		if ((rx_id & 0x3) == 0) {
+			rte_prefetch0(&rx_ring[rx_id]);
+			rte_prefetch0(&sw_ring[rx_id]);
+		}
+
+		rxm = rxe->mbuf;
+		rxe->mbuf = nmb;
+		dma_addr = cpu_to_le64(rte_mbuf_data_iova_default(nmb));
+
+		/* Set data buffer address and data length of the mbuf */
+		rxdp->read.hdr_addr = 0;
+		rxdp->read.pkt_addr = dma_addr;
+		rx_packet_len = le16_to_cpu(rxd.wb.pktlen_sph_reentry) &
+				NSE_RXD_PKT_LEN_M;
+		rxm->data_len = rx_packet_len;
+		rxm->next = NULL;
+		rxm->data_off = RTE_PKTMBUF_HEADROOM;
+
+		/**
+		 * If this is the first buffer of the received packet, set the
+		 * pointer to the first mbuf of the packet and initialize its
+		 * context. Otherwise, update the total length and the number
+		 * of segments of the current scattered packet, and update the
+		 * pointer to the last mbuf of the current packet.
+		 */
+		if (!first_seg) {
+			first_seg = rxm;
+			first_seg->nb_segs = 1;
+			first_seg->pkt_len = rx_packet_len;
+		} else {
+			first_seg->pkt_len += rx_packet_len;
+			first_seg->nb_segs++;
+			last_seg->next = rxm;
+		}
+
+		/**
+		 * If this is not the last buffer of the received packet,
+		 * update the pointer to the last mbuf of the current scattered
+		 * packet and continue to parse the RX ring.
+		 */
+		if (!(rx_stat_err0 & NSE_RXD_STATUS0_EOP_M)) {
+			last_seg = rxm;
+			continue;
+		}
+
+		rxm->next = NULL;
+
+		first_seg->port = rxq->port_id;
+		first_seg->ol_flags = 0;
+
+		nse_process_mbuf_fields_from_rxd(first_seg, &rxd);
+
+		/* Prefetch data of first segment, if configured to do so. */
+		rte_prefetch0(RTE_PTR_ADD(first_seg->buf_addr,
+					  first_seg->data_off));
+		rx_pkts[nb_rx++] = first_seg;
+		first_seg = NULL;
+	}
+
+	/* Record index of the next RX descriptor to probe. */
+	rxq->rx_tail = rx_id;
+	rxq->pkt_first_seg = first_seg;
+	rxq->pkt_last_seg = last_seg;
+
+	/**
+	 * If the number of free RX descriptors is greater than the RX free
+	 * threshold of the queue, advance the Receive Descriptor Tail (RDT)
+	 * register. Update the RDT with the value of the last processed RX
+	 * descriptor minus 1, to guarantee that the RDT register is never
+	 * equal to the RDH register, which creates a "full" ring situation
+	 * from the hardware point of view.
+	 */
+	nb_hold = (u16)(nb_hold + rxq->nb_rx_hold);
+	if (nb_hold > rxq->rx_free_thresh) {
+		rx_id = (u16)(rx_id == 0 ?
+				 (rxq->nb_rx_desc - 1) : (rx_id - 1));
+		/* write TAIL register */
+		rte_write32_wc(cpu_to_le32(rx_id), rxq->qrx_tail);
+		nb_hold = 0;
+	}
+	rxq->nb_rx_hold = nb_hold;
+
+	/* return received packet in the burst */
+	return nb_rx;
+}
+
+const u32 *
+nse_dev_supported_ptypes_get(struct rte_eth_dev *dev __rte_unused,
+			     size_t *no_of_elements)
+{
+	static const u32 ptypes_os[] = {
+		RTE_PTYPE_L2_ETHER,
+		RTE_PTYPE_L2_ETHER_TIMESYNC,
+		RTE_PTYPE_L2_ETHER_LLDP,
+		RTE_PTYPE_L2_ETHER_ARP,
+		RTE_PTYPE_L3_IPV4_EXT_UNKNOWN,
+		RTE_PTYPE_L3_IPV6_EXT_UNKNOWN,
+		RTE_PTYPE_L4_FRAG,
+		RTE_PTYPE_L4_ICMP,
+		RTE_PTYPE_L4_NONFRAG,
+		RTE_PTYPE_L4_SCTP,
+		RTE_PTYPE_L4_TCP,
+		RTE_PTYPE_L4_UDP,
+		RTE_PTYPE_TUNNEL_GRENAT,
+		RTE_PTYPE_TUNNEL_IP,
+		RTE_PTYPE_INNER_L2_ETHER,
+		RTE_PTYPE_INNER_L3_IPV4_EXT_UNKNOWN,
+		RTE_PTYPE_INNER_L3_IPV6_EXT_UNKNOWN,
+		RTE_PTYPE_INNER_L4_FRAG,
+		RTE_PTYPE_INNER_L4_ICMP,
+		RTE_PTYPE_INNER_L4_NONFRAG,
+		RTE_PTYPE_INNER_L4_SCTP,
+		RTE_PTYPE_INNER_L4_TCP,
+		RTE_PTYPE_INNER_L4_UDP,
+	};
+
+	*no_of_elements = RTE_DIM(ptypes_os);
+	return ptypes_os;
+}
+
+void
+nse_set_rx_function(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct nse_rx_queue *rxq;
+	u32 frame_size, buf_size;
+	u16 i;
+
+	PMD_INIT_FUNC_TRACE();
+
+	dev->data->scattered_rx = 0;
+	for (i = 0; i < dev->data->nb_rx_queues; i++) {
+		rxq = dev->data->rx_queues[i];
+		if (!rxq)
+			continue;
+		if (rxq->offloads & RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT)
+			continue;
+		buf_size = rte_pktmbuf_data_room_size(rxq->mp) - RTE_PKTMBUF_HEADROOM;
+		buf_size = RTE_ALIGN_FLOOR(buf_size, BIT(NSE_LAN_RXQ_CTX_DBUFF_SHIFT));
+		buf_size = RTE_MIN(buf_size, (u32)NSE_RX_MAX_DATA_BUF_SIZE);
+		frame_size = dev->data->mtu + NSE_ETH_OVERHEAD;
+		if ((rxq->offloads & RTE_ETH_RX_OFFLOAD_SCATTER) || frame_size > buf_size)
+			dev->data->scattered_rx = 1;
+	}
+
+	if (dev->data->scattered_rx) {
+		/* Set the non-LRO scattered function */
+		PMD_INIT_LOG(DEBUG,
+			     "Using a Scattered function on port %d.",
+			     dev->data->port_id);
+		dev->rx_pkt_burst = nse_recv_scattered_pkts;
+	} else if (ad->rx_bulk_alloc_allowed) {
+		PMD_INIT_LOG(DEBUG,
+			     "Rx Burst Bulk Alloc Preconditions are "
+			     "satisfied. Rx Burst Bulk Alloc function "
+			     "will be used on port %d.",
+			     dev->data->port_id);
+		dev->rx_pkt_burst = nse_recv_pkts_bulk_alloc;
+	} else {
+		PMD_INIT_LOG(DEBUG,
+			     "Rx Burst Bulk Alloc Preconditions are not "
+			     "satisfied, Normal Rx will be used on port %d.",
+			     dev->data->port_id);
+		dev->rx_pkt_burst = nse_recv_pkts;
+	}
+}
+
+static const struct {
+	eth_rx_burst_t pkt_burst;
+	const char *info;
+} nse_rx_burst_infos[] = {
+	{ nse_recv_scattered_pkts,          "Scalar Scattered" },
+	{ nse_recv_pkts_bulk_alloc,         "Scalar Bulk Alloc" },
+	{ nse_recv_pkts,                    "Scalar" },
+};
+
+int
+nse_rx_burst_mode_get(struct rte_eth_dev *dev, __rte_unused u16 queue_id,
+		      struct rte_eth_burst_mode *mode)
+{
+	eth_rx_burst_t pkt_burst = dev->rx_pkt_burst;
+	int ret = -EINVAL;
+	unsigned int i;
+
+	for (i = 0; i < RTE_DIM(nse_rx_burst_infos); ++i) {
+		if (pkt_burst == nse_rx_burst_infos[i].pkt_burst) {
+			snprintf(mode->info, sizeof(mode->info), "%s",
+				 nse_rx_burst_infos[i].info);
+			ret = 0;
+			break;
+		}
+	}
+
+	return ret;
 }

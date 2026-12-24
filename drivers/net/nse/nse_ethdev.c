@@ -225,9 +225,14 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 	int ret = 0;
 
 	dev->dev_ops = &nse_eth_dev_ops;
+	dev->rx_queue_count = nse_rx_queue_count;
+	dev->rx_descriptor_status = nse_rx_descriptor_status;
+	dev->rx_pkt_burst = nse_recv_pkts;
 
-	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
+		nse_set_rx_function(dev);
 		return 0;
+	}
 
 	ad->eth_dev = dev;
 	ad->pci_dev = pci_dev;
@@ -441,6 +446,8 @@ nse_dev_start(struct rte_eth_dev *dev)
 	ret = nse_vsi_cfg_rx_max(vsi, max_frame_size);
 	if (ret)
 		return -EIO;
+
+	nse_set_rx_function(dev);
 
 	ret = nse_start_queues(dev);
 	if (ret)
@@ -788,6 +795,7 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.dev_stop = nse_dev_stop,
 	.dev_close = nse_dev_close,
 	.dev_infos_get = nse_dev_info_get,
+	.dev_supported_ptypes_get = nse_dev_supported_ptypes_get,
 	.rx_queue_start = nse_rx_queue_start,
 	.rx_queue_stop = nse_rx_queue_stop,
 	.tx_queue_start = nse_tx_queue_start,
@@ -799,6 +807,7 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.buffer_split_supported_hdr_ptypes_get = nse_buffer_split_supported_hdr_ptypes_get,
 	.rxq_info_get = nse_dev_rxq_info_get,
 	.txq_info_get = nse_dev_txq_info_get,
+	.rx_burst_mode_get = nse_rx_burst_mode_get,
 	.fw_version_get = nse_fw_version_get,
 };
 

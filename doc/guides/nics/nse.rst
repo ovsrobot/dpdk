@@ -14,6 +14,8 @@ Features
 - Firmware version
 - Multiple queues for Tx and Rx
 - Buffer split on Rx
+- Packet type information
+- Scattered and gather for RX
 
 Configuration
 -------------

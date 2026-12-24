@@ -59,6 +59,53 @@ union nse_32b_rx_desc {
 	} wb; /* writeback */
 };
 
+/* Rx Flex Descriptor NIC Profile
+ * RxDID Profile: NSE_RXDID_FLEX_NIC
+ * FlexiMD.0: RSS hash lower 16-bits from POH-MDID
+ * FlexiMD.1: RSS hash upper 16-bits from POH-MDID
+ * FlexiMD.2: FDir fdir_hash_result 16-bits from POH-MDID
+ * FlexiMD.3: FDir fdir_filter_id 16-bits from POH-MDID
+ * FlexiMD.4: unused or ts_high word #0
+ * FlexiMD.5: unused or ts_high word #0
+ * FlexiMD.6: unused
+ */
+struct __rte_packed_begin nse_32b_rx_desc_nic {
+	/* Word 0 */
+	u8 rxdid;
+	u8 qsrc_sport_md01valid;
+	__le16 l2tag1_nextp; /* Word 1 */
+	/* Word 2 - FlexMD.0: RSS hash lower 16-bits from POH-MDID
+	 * Word 3 - FlexMD.1: RSS hash upper 16-bits from POH-MDID
+	 */
+	__le32 rss_hash;
+	__le16 status_error0; /* Word 4 */
+	/* Word 5 */
+	u8 ptype;
+	u8 misc;
+	__le16 pktlen_sph_reentry; /* Word 6 */
+	__le16 hdrlen_rsccnt; /* Word 7 */
+	/* Word 8 */
+	u8 status_error1;
+	u8 ts_low;
+	__le16 md6; /* Word 9 */
+	/* Word 10, 11*/
+	__le16 l2tag2_1st;
+	__le16 l2tag2_2nd;
+	/* Word 12 - FlexiMD.2: FDir fdir_hash_result 16-bits from POH-MDID
+	 * Word 13 - FlexiMD.3: FDir fdir_filter_id 16-bits from POH-MDID
+	 */
+	__le16 fdir_hash_result;
+	__le16 fdir_filter_id;
+	/* Word 14, 15 */
+	union {
+		struct __rte_packed_begin {
+			__le16 md4;
+			__le16 md5;
+		} __rte_packed_end;
+		__le32 ts_high;
+	};
+} __rte_packed_end;
+
 union nse_16b_rx_desc {
 	struct {
 		__le64 pkt_addr; /* Packet buffer address */
@@ -79,6 +126,46 @@ union nse_16b_rx_desc {
 		__le16 hdrlen_rsccnt; /* Word 7 */
 	} wb; /* writeback */
 };
+
+struct __rte_packed_begin nse_16b_rx_desc_nic {
+	/* Word 0 */
+	u8 rxdid;
+	u8 qsrc_sport_md01valid;
+	/* Word 1 */
+	__le16 l2tag1_nextp;
+	/* Word 2 - FlexMD.0: RSS hash lower 16-bits from POH-MDID
+	 * Word 3 - FlexMD.1: RSS hash upper 16-bits from POH-MDID
+	 */
+	__le32 rss_hash;
+	/* Word 4 */
+	__le16 status_error0;
+	/* Word 5 */
+	u8 ptype;
+	u8 misc;
+	/* Word 6 */
+	__le16 pktlen_sph_reentry;
+	/* Word 7 */
+	__le16 hdrlen_rsccnt;
+} __rte_packed_end;
+
+#define NSE_RXD_QSRC_S				0
+#define NSE_RXD_QSRC_M				NSE_M(0x3, 0)
+#define NSE_RXD_QSRC_SW				0x0
+#define NSE_RXD_QSRC_ACL			0x1
+#define NSE_RXD_QSRC_FD				0x2
+#define NSE_RXD_QSRC_RSS			0x3
+
+#define NSE_RXD_STATUS0_DD_M			BIT(0)
+#define NSE_RXD_STATUS0_EOP_M			BIT(1)
+#define NSE_RXD_STATUS0_XSUM_IPE_M		BIT(4)
+#define NSE_RXD_STATUS0_XSUM_L4E_M		BIT(5)
+#define NSE_RXD_STATUS0_XSUM_EIPE_M		BIT(6)
+#define NSE_RXD_STATUS0_XSUM_EUDPE_M		BIT(7)
+#define NSE_RXD_STATUS0_L2TAG1P_M		BIT(13)
+#define NSE_RXD_STATUS1_L2TAG2P_M		BIT(2)
+
+#define NSE_RXD_PKT_LEN_M			0x3FFF
+#define NSE_RXD_HDR_LEN_M			0x3FF
 
 /* in 128-byte units - common to amber and moostone */
 #define NSE_LAN_RXQ_CTX_DBUFF_SHIFT		7

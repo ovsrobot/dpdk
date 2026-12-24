@@ -152,4 +152,13 @@ void nse_dev_txq_info_get(struct rte_eth_dev *dev, u16 queue_id,
 int nse_start_queues(struct rte_eth_dev *dev);
 void nse_free_queues(struct rte_eth_dev *dev);
 
+int nse_rx_queue_count(void *rx_queue);
+int nse_rx_descriptor_status(void *rx_queue, u16 offset);
+u16 nse_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, u16 nb_pkts);
+const u32 *nse_dev_supported_ptypes_get(struct rte_eth_dev *dev,
+					size_t *no_of_elements);
+void nse_set_rx_function(struct rte_eth_dev *dev);
+int nse_rx_burst_mode_get(struct rte_eth_dev *dev, u16 queue_id,
+			  struct rte_eth_burst_mode *mode);
+
 #endif /* _NSE_RXTX_H_ */
