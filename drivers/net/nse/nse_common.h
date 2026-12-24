@@ -22,6 +22,8 @@ int nse_aq_send_cmd(struct nse_hw *hw, struct nse_aq_desc *desc,
 		    void *buf, u16 buf_size);
 int nse_init_adminq(struct nse_hw *hw);
 void nse_shutdown_adminq(struct nse_hw *hw, bool drv_unloading);
+int nse_clean_rq_elem(struct nse_hw *hw, struct nse_rq_event_info *e,
+		      u16 *pending);
 int nse_init_hw(struct nse_hw *hw);
 void nse_deinit_hw(struct nse_hw *hw);
 

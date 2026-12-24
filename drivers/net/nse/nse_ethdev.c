@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <ethdev_pci.h>
+#include <rte_alarm.h>
 #include <rte_interrupts.h>
 #include <rte_kvargs.h>
 #include <rte_log.h>
@@ -383,6 +384,179 @@ nse_interrupt_handler(void *param)
 	/* Enable interrupt */
 	nse_pf_enable_irq0(pf);
 	rte_intr_ack(dev->intr_handle);
+
+	nse_service_task_schedule(pf);
+}
+
+static void
+nse_handle_aq_msg(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	struct nse_rq_event_info event;
+	u16 pending, opcode;
+	int ret;
+
+	if (nse_is_bit_set(NSE_RESET_STATE_FAILED, hw->reset_state) ||
+	    nse_is_reset_in_progress(hw))
+		return;
+
+	event.buf_len = NSE_AQ_MAX_BUF_LEN;
+	event.msg_buf = rte_zmalloc(NULL, event.buf_len, 0);
+	if (!event.msg_buf) {
+		PMD_DRV_LOG(ERR, "Failed to allocate mem");
+		return;
+	}
+
+	pending = 1;
+	while (pending) {
+		ret = nse_clean_rq_elem(hw, &event, &pending);
+		if (ret == NSE_ERR_AQ_NO_WORK || ret == NSE_ERR_AQ_EMPTY)
+			break;
+		if (ret != NSE_SUCCESS) {
+			PMD_DRV_LOG(INFO,
+				    "Failed to read msg from AdminQ, ret=%d",
+				    ret);
+			break;
+		}
+
+		opcode = le16_to_cpu(event.desc.opcode);
+		PMD_DRV_LOG(INFO, "Receive Queue unknown event 0x%04x ignored",
+			    opcode);
+	}
+	rte_free(event.msg_buf);
+}
+
+static bool
+nse_aq_pending(struct nse_hw *hw)
+{
+	struct nse_aqm_ring *rq = &hw->adminq.rq;
+	u32 rq_head;
+	u16 ntu;
+
+	rq_head = rd32(hw, rq->head);
+	if (nse_is_regval_reset_magic(rq_head))
+		return false;
+
+	ntu = (u16)(rq_head & NSE_REG_AQM_QHEAD_M);
+	return rq->next_to_clean != ntu;
+}
+
+static void
+nse_clean_adminq_subtask(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	if (nse_is_reset_in_progress(hw)) {
+		nse_clear_bit(NSE_ADMINQ_EVENT_PENDING, pf->state);
+		return;
+	}
+
+	if (!nse_is_bit_set(NSE_ADMINQ_EVENT_PENDING, pf->state))
+		return;
+
+	nse_handle_aq_msg(pf);
+
+	nse_clear_bit(NSE_ADMINQ_EVENT_PENDING, pf->state);
+
+	if (nse_aq_pending(hw))
+		nse_handle_aq_msg(pf);
+}
+
+static void
+nse_service_task_complete(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	if (!nse_is_bit_set(NSE_SERVICE_SCHED, pf->state))
+		nse_warn(hw, "[%s] NSE_SERVICE_SCHED unset?", __func__);
+
+	nse_clear_bit(NSE_SERVICE_SCHED, pf->state);
+}
+
+static void
+nse_service_task(void *cb_arg)
+{
+	struct nse_pf *pf = (struct nse_pf *)cb_arg;
+
+	nse_clean_adminq_subtask(pf);
+
+	/* Clear NSE_SERVICE_SCHED flag to allow scheduling next event */
+	nse_service_task_complete(pf);
+
+	if (nse_is_bit_set(NSE_ADMINQ_EVENT_PENDING, pf->state))
+		nse_service_task_schedule(pf);
+}
+
+int
+nse_service_task_schedule(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	int ret = 0;
+
+	if (!nse_is_bit_set(NSE_SERVICE_DIS, pf->state) &&
+	    !nse_test_and_set_bit(NSE_SERVICE_SCHED, pf->state) &&
+	    !nse_is_bit_set(NSE_NEEDS_RESTART, pf->state)) {
+		ret = rte_eal_alarm_set(NSE_SERVICE_TASK_PERIOD,
+					&nse_service_task, (void *)pf);
+		if (ret) {
+			nse_err(hw,
+				"[%s] FAIL schedule service_task, ret=%d",
+				__func__, ret);
+			nse_clear_bit(NSE_SERVICE_SCHED, pf->state);
+		}
+	}
+
+	return ret;
+}
+
+static void
+nse_service_timer(void *cb_arg)
+{
+	struct nse_pf *pf = (struct nse_pf *)cb_arg;
+
+	nse_service_task_schedule(pf);
+
+	rte_eal_alarm_set(NSE_SERVICE_TIMER_PERIOD,
+			  &nse_service_timer, (void *)pf);
+}
+
+static int
+nse_service_task_restart(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	int ret = 0;
+
+	nse_clear_bit(NSE_SERVICE_DIS, pf->state);
+
+	ret = nse_service_task_schedule(pf);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: service_task_schedule(), ret=%d",
+			__func__, ret);
+		return ret;
+	}
+
+	ret = rte_eal_alarm_set(NSE_SERVICE_TIMER_PERIOD,
+				&nse_service_timer, (void *)pf);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: start service_timer, ret=%d",
+			__func__, ret);
+		return ret;
+	}
+
+	return ret;
+}
+
+static void
+nse_service_task_stop(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	nse_ftrace(hw, NSE_DBG_SYS);
+
+	nse_set_bit(NSE_SERVICE_DIS, pf->state);
+	rte_eal_alarm_cancel(&nse_service_timer, (void *)pf);
+	rte_eal_alarm_cancel(&nse_service_task, (void *)pf);
+	nse_clear_bit(NSE_SERVICE_SCHED, pf->state);
 }
 
 static void
@@ -715,12 +889,18 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		goto err_free_mac_addr;
 	}
 
+	ret = nse_service_task_restart(pf);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: service_task_restart(), ret=%d", ret);
+		goto err_stop_service_task;
+	}
+
 	/* register callback func to eal lib */
 	ret = rte_intr_callback_register(intr_handle,
 					 nse_interrupt_handler, dev);
 	if (ret) {
 		PMD_INIT_LOG(ERR, "FAIL: intr_callback_register(), ret=%d", ret);
-		goto err_release_vsi;
+		goto err_stop_service_task;
 	}
 
 	nse_pf_enable_irq0(pf);
@@ -740,7 +920,8 @@ err_unregister_intr:
 	rte_intr_disable(intr_handle);
 	nse_pf_disable_irq0(pf);
 	rte_intr_callback_unregister(intr_handle, nse_interrupt_handler, dev);
-err_release_vsi:
+err_stop_service_task:
+	nse_service_task_stop(pf);
 	nse_vsi_release_all(pf);
 	pf->main_vsi = NULL;
 err_free_mac_addr:
@@ -768,15 +949,29 @@ static int
 nse_pci_probe_first(struct rte_pci_device *pci_dev)
 {
 	struct nse_adapter_init_param ad_init_param = {};
+	int ret;
 
 	PMD_INIT_FUNC_TRACE();
 
 	ad_init_param.in_probe_first = true;
 
-	return rte_eth_dev_create(&pci_dev->device, pci_dev->device.name,
-				  sizeof(struct nse_adapter),
-				  eth_dev_pci_specific_init, pci_dev,
-				  nse_dev_init, &ad_init_param);
+	ret = nse_dev_event_handler_init();
+	if (ret) {
+		PMD_INIT_LOG(ERR,
+			     "FAIL: dev_event_handler_init(), ret=%d", ret);
+		return ret;
+	}
+
+	ret = rte_eth_dev_create(&pci_dev->device, pci_dev->device.name,
+				 sizeof(struct nse_adapter),
+				 eth_dev_pci_specific_init, pci_dev,
+				 nse_dev_init, &ad_init_param);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: dev_create(), ret=%d", ret);
+		nse_dev_event_handler_fini();
+	}
+
+	return ret;
 }
 
 static int
@@ -908,6 +1103,8 @@ __nse_dev_close(struct rte_eth_dev *dev)
 
 	rte_intr_callback_unregister_sync(intr_handle,
 					  nse_interrupt_handler, dev);
+
+	nse_service_task_stop(pf);
 
 	ret = nse_dev_stop(dev);
 	if (ret)
@@ -1215,6 +1412,7 @@ nse_pci_remove(struct rte_pci_device *pci_dev)
 {
 	struct rte_eth_dev *ethdev;
 	struct nse_adapter *ad;
+	int ret;
 
 	ethdev = rte_eth_dev_allocated(pci_dev->device.name);
 	if (!ethdev)
@@ -1223,7 +1421,13 @@ nse_pci_remove(struct rte_pci_device *pci_dev)
 	ad = (struct nse_adapter *)ethdev->data->dev_private;
 	ad->hw.probe_remove_state = NSE_PROBE_REMOVE_STATE_IN_REMOVE;
 
-	return rte_eth_dev_pci_generic_remove(pci_dev, nse_dev_uninit);
+	ret = rte_eth_dev_pci_generic_remove(pci_dev, nse_dev_uninit);
+	if (ret)
+		return ret;
+
+	nse_dev_event_handler_fini();
+
+	return 0;
 }
 
 static struct rte_pci_driver rte_nse_pmd = {

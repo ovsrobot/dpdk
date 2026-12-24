@@ -120,4 +120,15 @@ nse_pf_hw(struct nse_pf *pf)
 
 void nse_set_no_poll(struct nse_hw *hw, bool link_change);
 
+#define NSE_SERVICE_TIMER_PERIOD	2000000	/* usec, 2 sec */
+#define NSE_SERVICE_TASK_PERIOD		10	/* 10 usec, very soon */
+
+int nse_service_task_schedule(struct nse_pf *pf);
+
+int nse_dev_event_handler_init(void);
+void nse_dev_event_handler_fini(void);
+void nse_dev_event_post(struct rte_eth_dev *dev,
+			enum rte_eth_event_type event,
+			void *param, size_t param_alloc_size);
+
 #endif /* _NSE_ETHDEV_H_ */

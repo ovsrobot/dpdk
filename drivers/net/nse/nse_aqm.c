@@ -36,7 +36,7 @@ static void nse_aq_rq_unlock(struct nse_aqm *aqm)
 	nse_release_lock(&aqm->rq_lock);
 }
 
-static bool nse_is_regval_reset_magic(u32 regval)
+bool nse_is_regval_reset_magic(u32 regval)
 {
 	return (regval == NSE_REG_VALUE_RESET_MAGIC_1) ||
 	       (regval == NSE_REG_VALUE_RESET_MAGIC_2) ||
@@ -680,6 +680,120 @@ static void nse_debug_aqm(struct nse_hw *hw, struct nse_aq_desc *desc,
 		nse_debug_array(hw, NSE_DBG_AQM_BUF, buf,
 				MIN_T(u16, buf_len, datalen));
 	}
+}
+
+/**
+ * nse_clean_rq_elem
+ * @hw: pointer to the HW struct
+ * @e: event info from the receive descriptor, includes any buffers
+ * @pending: number of events that could be left to process
+ *
+ * This function cleans one Admin Receive Queue element and returns
+ * the contents through e. It can also return how many events are
+ * left to process through 'pending'.
+ */
+int nse_clean_rq_elem(struct nse_hw *hw, struct nse_rq_event_info *e,
+		      u16 *pending)
+{
+	struct nse_aqm *aqm = &hw->adminq;
+	struct nse_aqm_ring *rq = &aqm->rq;
+	u16 ntc = rq->next_to_clean;
+	u16 desc_idx, datalen, flags;
+	enum nse_aq_err rq_last_status;
+	struct nse_aq_desc *desc;
+	struct nse_dma_mem *bi;
+	u32 head_val;
+	u16 ntu;
+	int ret_code = NSE_SUCCESS;
+
+	if (nse_is_reset_in_progress(hw)) {
+		nse_debug(hw, NSE_DBG_AQM_MSG,
+			  "[%s, %d] reset_in_progress() = TRUE, return AQ_NO_WORK",
+			  __func__, __LINE__);
+		return NSE_ERR_AQ_NO_WORK;
+	}
+
+	/* pre-clean the event info */
+	memset(&e->desc, 0, sizeof(e->desc));
+
+	/* take the lock before we start messing with the ring */
+	nse_aq_rq_lock(aqm);
+
+	if (!rq->count) {
+		nse_err(hw, "Control Receive queue not initialized.");
+		ret_code = NSE_ERR_AQ_EMPTY;
+		goto clean_rq_elem_err;
+	}
+
+	/* set next_to_use to head */
+	head_val = rd32(hw, rq->head);
+	if (nse_is_regval_reset_magic(head_val)) {
+		nse_err(hw, "[%s] reset detected, return early", __func__);
+		ret_code = NSE_ERR_AQ_EMPTY;
+		goto clean_rq_elem_err;
+	}
+
+	ntu = (u16)(head_val & NSE_REG_AQM_QHEAD_M);
+
+	if (ntu == ntc) {
+		/* nothing to do - shouldn't need to update ring's values */
+		ret_code = NSE_ERR_AQ_NO_WORK;
+		goto clean_rq_elem_out;
+	}
+
+	/* now clean the next descriptor */
+	desc = NSE_AQ_DESC(rq, ntc);
+	desc_idx = ntc;
+
+	flags = le16_to_cpu(desc->flags);
+	rq_last_status = NSE_AQ_FLAG_RC(flags);
+	if (rq_last_status != NSE_AQ_RC_OK) {
+		ret_code = NSE_ERR_AQ_ERROR;
+		nse_err(hw,
+			"Control Receive Queue Event 0x%04X received with error 0x%X",
+			le16_to_cpu(desc->opcode), rq_last_status);
+	}
+	memcpy(&e->desc, desc, sizeof(e->desc));
+	datalen = le16_to_cpu(desc->datalen);
+	e->msg_len = MIN_T(u16, datalen, e->buf_len);
+	if (e->msg_buf && e->msg_len)
+		memcpy(e->msg_buf, rq->bi[desc_idx].va, e->msg_len);
+
+	nse_debug(hw, NSE_DBG_AQM_DESC, "ARQ: desc and buffer:");
+	nse_debug_aqm(hw, desc, e->msg_buf, rq->buf_size);
+
+	/* Restore the original datalen and buffer address in the desc,
+	 * FW updates datalen to indicate the event message size
+	 */
+	bi = &rq->bi[ntc];
+	memset(desc, 0, sizeof(*desc));
+	desc->flags = cpu_to_le16(NSE_AQ_FLAG_BUF);
+	if (rq->buf_size > NSE_AQ_LARGE_BUF)
+		desc->flags |= cpu_to_le16(NSE_AQ_FLAG_LB);
+	desc->datalen = cpu_to_le16(bi->size);
+	desc->addr_high = cpu_to_le32(HI_DWORD(bi->pa));
+	desc->addr_low = cpu_to_le32(LO_DWORD(bi->pa));
+
+	/* set tail = the last cleaned desc index. */
+	wr32(hw, rq->tail, ntc);
+	/* ntc is updated to tail + 1 */
+	ntc++;
+	if (ntc == rq->count)
+		ntc = 0;
+	rq->next_to_clean = ntc;
+	rq->next_to_use = ntu;
+
+clean_rq_elem_out:
+	/* Set pending if needed, unlock and return */
+	if (pending) {
+		/* re-read HW head to calculate actual pending messages */
+		ntu = (u16)(rd32(hw, rq->head) & NSE_REG_AQM_QHEAD_M);
+		*pending = (u16)((ntc > ntu ? rq->count : 0) + (ntu - ntc));
+	}
+clean_rq_elem_err:
+	nse_aq_rq_unlock(aqm);
+
+	return ret_code;
 }
 
 static bool

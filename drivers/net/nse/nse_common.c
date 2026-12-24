@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
 
+#include <errno.h>
+#include <sys/queue.h>
+#include <unistd.h>
+
+#include <rte_stdatomic.h>
+#include <rte_tailq.h>
+#include <rte_thread.h>
+
 #include "ethdev_driver.h"
 
 #include "nse_osdep.h"
@@ -14,6 +22,169 @@
 #include "nse_ethdev.h"
 #include "nse_switch.h"
 #include "nse_sched.h"
+
+#define NSE_MAX_EVENT_PENDING	16
+
+struct nse_event_element {
+	TAILQ_ENTRY(nse_event_element) next;
+	struct rte_eth_dev *dev;
+	enum rte_eth_event_type event;
+	void *param;
+	size_t param_alloc_size;
+	uint8_t param_alloc_data[];
+};
+
+struct nse_event_handler {
+	RTE_ATOMIC(uint16_t) ndev;
+	rte_thread_t tid;
+	int fd[2];
+	struct nse_lock lock;
+	TAILQ_HEAD(event_list, nse_event_element) pending;
+};
+
+static struct nse_event_handler event_handler = {
+	.fd = { -1, -1 },
+};
+
+static RTE_ATOMIC(uint32_t) nse_event_thread_run;
+
+static uint32_t
+nse_dev_event_handle(void *param __rte_unused)
+{
+	struct nse_event_handler *handler = &event_handler;
+	TAILQ_HEAD(event_list, nse_event_element) pending;
+	struct nse_event_element *pos, *tmp;
+	char unused[NSE_MAX_EVENT_PENDING];
+	ssize_t nr;
+
+	while (rte_atomic_load_explicit(&nse_event_thread_run,
+				       rte_memory_order_relaxed)) {
+		nr = read(handler->fd[0], unused, sizeof(unused));
+		if (nr <= 0)
+			break;
+
+		TAILQ_INIT(&pending);
+		nse_acquire_lock(&handler->lock);
+		TAILQ_CONCAT(&pending, &handler->pending, next);
+		nse_release_lock(&handler->lock);
+
+		RTE_TAILQ_FOREACH_SAFE(pos, &pending, next, tmp) {
+			TAILQ_REMOVE(&pending, pos, next);
+			rte_eth_dev_callback_process(pos->dev, pos->event,
+						     pos->param);
+			rte_free(pos);
+		}
+	}
+
+	return 0;
+}
+
+void
+nse_dev_event_post(struct rte_eth_dev *dev,
+		   enum rte_eth_event_type event,
+		   void *param, size_t param_alloc_size)
+{
+	struct nse_event_handler *handler = &event_handler;
+	struct nse_event_element *elem;
+	char notify_byte = 0;
+	ssize_t nw;
+
+	if (handler->fd[1] < 0)
+		return;
+
+	elem = rte_malloc(NULL, sizeof(*elem) + param_alloc_size, 0);
+	if (elem == NULL)
+		return;
+
+	elem->dev = dev;
+	elem->event = event;
+	elem->param = param;
+	elem->param_alloc_size = param_alloc_size;
+	if (param != NULL && param_alloc_size != 0) {
+		memcpy(elem->param_alloc_data, param, param_alloc_size);
+		elem->param = elem->param_alloc_data;
+	}
+
+	nse_acquire_lock(&handler->lock);
+	TAILQ_INSERT_TAIL(&handler->pending, elem, next);
+	nse_release_lock(&handler->lock);
+
+	nw = write(handler->fd[1], &notify_byte, sizeof(notify_byte));
+	RTE_SET_USED(nw);
+}
+
+int
+nse_dev_event_handler_init(void)
+{
+	struct nse_event_handler *handler = &event_handler;
+	int ret;
+
+	if (rte_atomic_fetch_add_explicit(&handler->ndev, 1,
+					  rte_memory_order_acq_rel) >= 1)
+		return 0;
+
+	ret = pipe(handler->fd);
+	if (ret != 0) {
+		ret = -errno;
+		goto err_ndev;
+	}
+
+	TAILQ_INIT(&handler->pending);
+	nse_init_lock(&handler->lock);
+	rte_atomic_store_explicit(&nse_event_thread_run, 1,
+				  rte_memory_order_relaxed);
+
+	ret = rte_thread_create_control(&handler->tid, "nse-event",
+					nse_dev_event_handle, NULL);
+	if (ret != 0) {
+		close(handler->fd[0]);
+		close(handler->fd[1]);
+		handler->fd[0] = -1;
+		handler->fd[1] = -1;
+		goto err_ndev;
+	}
+
+	return 0;
+
+err_ndev:
+	rte_atomic_fetch_sub_explicit(&handler->ndev, 1,
+				      rte_memory_order_release);
+	return ret;
+}
+
+void
+nse_dev_event_handler_fini(void)
+{
+	struct nse_event_handler *handler = &event_handler;
+	struct nse_event_element *pos, *tmp;
+	char notify_byte = 0;
+	ssize_t nw;
+
+	if (rte_atomic_fetch_sub_explicit(&handler->ndev, 1,
+					  rte_memory_order_acq_rel) > 1)
+		return;
+
+	rte_atomic_store_explicit(&nse_event_thread_run, 0,
+				  rte_memory_order_relaxed);
+	if (handler->fd[1] >= 0) {
+		nw = write(handler->fd[1], &notify_byte,
+			   sizeof(notify_byte));
+		RTE_SET_USED(nw);
+	}
+	rte_thread_join(handler->tid, NULL);
+
+	close(handler->fd[0]);
+	close(handler->fd[1]);
+	handler->fd[0] = -1;
+	handler->fd[1] = -1;
+
+	nse_acquire_lock(&handler->lock);
+	RTE_TAILQ_FOREACH_SAFE(pos, &handler->pending, next, tmp) {
+		TAILQ_REMOVE(&handler->pending, pos, next);
+		rte_free(pos);
+	}
+	nse_release_lock(&handler->lock);
+}
 
 static int nse_set_mac_type(struct nse_hw *hw)
 {

@@ -50,7 +50,16 @@ struct nse_aqm {
 	struct nse_lock rq_lock;	/* receive queue lock */
 };
 
+/* rq event information */
+struct nse_rq_event_info {
+	struct nse_aq_desc desc;
+	u16 msg_len;
+	u16 buf_len;
+	u8 *msg_buf;
+};
+
 void nse_fill_dflt_aq_desc(struct nse_aq_desc *desc,
 			   u8 opc_category, u8 opc_subcode);
+bool nse_is_regval_reset_magic(u32 regval);
 
 #endif /* _NSE_AQM_H_ */
