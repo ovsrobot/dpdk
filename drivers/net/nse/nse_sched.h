@@ -68,4 +68,9 @@ nse_sched_cfg_vsi(struct nse_sched_info *si, struct nse_sched_node *tc_node,
 int
 nse_sched_rm_vsi_cfg(struct nse_hw *hw, u16 vsi_handle, u8 owner);
 
+int nse_dis_vsi_tx_ring(struct nse_ring *tx_ring, u16 vsi_handle, u8 tc,
+			u16 q_handle, u32 q_tnid);
+int nse_ena_vsi_tx_ring(struct nse_ring *tx_ring, u16 vsi_handle, u8 tc,
+			u32 *leaf_node_tnid);
+
 #endif /* _NSE_SCHED_H_ */

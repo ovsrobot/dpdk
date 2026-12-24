@@ -58,6 +58,9 @@ struct nse_adapter {
 	struct nse_pf pf;
 	struct rte_eth_dev *eth_dev;
 	struct rte_pci_device *pci_dev;
+
+	bool rx_bulk_alloc_allowed;
+	bool tx_simple_allowed;
 };
 
 static inline struct nse_adapter *

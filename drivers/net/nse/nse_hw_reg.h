@@ -40,6 +40,9 @@
 #define  NSE_REG_PMBX_CTL_MSIX_IDX(v)	NSE_S((v), 0x3FF, 13)
 #define  NSE_REG_PMBX_CTL_CAUSE_EN	BIT(12)
 
+#define NSE_REG_QTX_DBELL(_i)		(0x6000 + ((_i) * 8))
+#define NSE_REG_QRX_TAIL(_i)		(0x6004 + ((_i) * 8))
+
 /* AQM common fields */
 #define NSE_REG_AQM_QLEN_STAT_Q_EN		NSE_S(0, 0x1, 17)
 #define NSE_REG_AQM_QLEN_STAT_Q_PAUSE_N		NSE_S(1, 0x1, 17)

@@ -1040,6 +1040,18 @@ nse_sched_node_sch_param_compute_pir_cir(struct nse_hw *hw,
 	}
 }
 
+static void nse_dump_aqc_conf_cir(struct nse_hw *hw,
+				  struct nse_aqc_qos_sch_conf_cir *cmd_data)
+{
+	nse_info(hw, "issue aq-cmd: NSE_AQ_OPC_QOS_SCH_CONF_CIR, cmd_data:");
+	nse_info(hw, "\t tnid=%d", le32_to_cpu(cmd_data->tnid));
+	nse_info(hw, "\t op=%d", le16_to_cpu(cmd_data->op));
+	nse_info(hw, "\t new_cir=%d", le16_to_cpu(cmd_data->cir));
+	nse_info(hw, "\t factor_int=%d", le16_to_cpu(cmd_data->factor_int));
+	nse_info(hw, "\t factor_df_int=%d", le16_to_cpu(cmd_data->factor_df_int));
+	nse_info(hw, "\t factor_df_df=%d", le16_to_cpu(cmd_data->factor_df_df));
+}
+
 static void nse_dump_aqc_conf_pir(struct nse_hw *hw,
 				  struct nse_aqc_qos_sch_conf_pir *cmd_data)
 {
@@ -1050,6 +1062,21 @@ static void nse_dump_aqc_conf_pir(struct nse_hw *hw,
 	nse_info(hw, "\t factor_int=%d", le16_to_cpu(cmd_data->factor_int));
 	nse_info(hw, "\t factor_df_int=%d", le16_to_cpu(cmd_data->factor_df_int));
 	nse_info(hw, "\t factor_df_df=%d", le16_to_cpu(cmd_data->factor_df_df));
+}
+
+static int nse_sched_aqc_conf_cir(struct nse_hw *hw,
+				  struct nse_aqc_qos_sch_conf_cir *cmd_data)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_QOS,
+			      NSE_AQ_OPC_QOS_SCH_CONF_CIR);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data->hdr, NSE_VSI_INVAL_ID);
+
+	if (hw->debug_mask & NSE_DBG_SCHED_AQC)
+		nse_dump_aqc_conf_cir(hw, cmd_data);
+
+	return nse_aq_send_cmd(hw, &desc, cmd_data, sizeof(*cmd_data));
 }
 
 static int nse_sched_aqc_conf_pir(struct nse_hw *hw,
@@ -1065,6 +1092,50 @@ static int nse_sched_aqc_conf_pir(struct nse_hw *hw,
 		nse_dump_aqc_conf_pir(hw, cmd_data);
 
 	return nse_aq_send_cmd(hw, &desc, cmd_data, sizeof(*cmd_data));
+}
+
+static int
+nse_sched_conf_node_sch_param_cir(struct nse_hw *hw,
+				  struct nse_sched_node *node, u16 op,
+				  struct nse_sched_rl_factor *rlf,
+				  u8 *conf_status)
+{
+	struct nse_aqc_qos_sch_conf_cir *cmd_data;
+	int ret = NSE_SUCCESS;
+
+	cmd_data = rte_zmalloc(NULL, sizeof(*cmd_data), 0);
+	if (!cmd_data)
+		return NSE_ERR_NOMEM;
+
+	cmd_data->tnid = cpu_to_le32(node->tnid);
+	cmd_data->op = cpu_to_le16(op);
+	cmd_data->cir = cpu_to_le16(rlf->factor_idx);
+	cmd_data->factor_int = cpu_to_le16(rlf->factor_int);
+	cmd_data->factor_df_int = cpu_to_le16(rlf->factor_df_int);
+	cmd_data->factor_df_df = cpu_to_le16(rlf->factor_df_df);
+
+	ret = nse_sched_aqc_conf_cir(hw, cmd_data);
+	if (ret) {
+		nse_err(hw,
+			"FAIL: sched_aqc_conf_cir(tnid=%d, op=%d, new_cir=%d)",
+			node->tnid, op, rlf->factor_idx);
+		goto out;
+	}
+
+	if (conf_status)
+		*conf_status = cmd_data->conf_status;
+
+	if (cmd_data->conf_status) {
+		nse_err(hw,
+			"FAIL: sched_aqc_conf_cir(tnid=%d, op=%d, new_cir=%d), conf_status=%d",
+			node->tnid, op, rlf->factor_idx, cmd_data->conf_status);
+		ret = NSE_ERR_CFG;
+		goto out;
+	}
+
+out:
+	rte_free(cmd_data);
+	return ret;
 }
 
 static int
@@ -1150,6 +1221,114 @@ static int nse_sched_set_port_node_pir(struct nse_hw *hw)
 
 	nse_release_lock(&si->sched_lock);
 	return status;
+}
+
+static int
+nse_sched_replay_node_bw_pir(struct nse_sched_node *node, u32 pir_user_bw)
+{
+	struct nse_sched_rl_factor rlf;
+	struct nse_hw *hw = node->hw;
+	int status = NSE_SUCCESS;
+
+	nse_sched_node_sch_param_compute_pir_cir(hw, (u64)pir_user_bw, &rlf);
+
+	if (rlf.factor_idx)
+		status = nse_sched_conf_node_sch_param_pir(hw, node,
+							   NSE_AQC_QOS_SCH_CONF_PIR_OP_SET,
+							   &rlf);
+
+	return status;
+}
+
+static int
+nse_sched_replay_node_bw_cir(struct nse_sched_node *node, u32 cir_user_bw)
+{
+	struct nse_sched_rl_factor rlf;
+	struct nse_hw *hw = node->hw;
+	int status = NSE_SUCCESS;
+	u8 conf_status;
+
+	nse_sched_node_sch_param_compute_pir_cir(hw, (u64)cir_user_bw, &rlf);
+
+	if (!rlf.factor_idx)
+		return NSE_SUCCESS;
+
+	status = nse_sched_conf_node_sch_param_cir(hw, node,
+						   NSE_AQC_QOS_SCH_CONF_CIR_OP_SET,
+						   &rlf, &conf_status);
+	if (status) {
+		nse_err_s(hw, status,
+			 "FAIL: sched_conf_node_sch_param_cir(node=%d, op=%d, cir=%d)",
+			 node->tnid, NSE_AQC_QOS_SCH_CONF_CIR_OP_SET, rlf.factor_idx);
+		return status;
+	}
+
+	node->sch_param.cir = cpu_to_le16(rlf.factor_idx);
+	if (rlf.factor_idx)
+		node->sch_param.valid_section |= le16_to_cpu(NODE_SECTION_CIR_VALID);
+	else
+		node->sch_param.valid_section &= ~(le16_to_cpu(NODE_SECTION_CIR_VALID));
+
+	return status;
+}
+
+/**
+ * nse_sched_replay_node_bw - replay node(s) BW
+ * @node: sched node to configure
+ * @bw_t_info: BW type information
+ *
+ * This function restores node's BW from bw_t_info. The caller needs
+ * to hold the scheduler lock.
+ */
+static int
+nse_sched_replay_node_bw(struct nse_sched_node *node,
+			 struct nse_bw_type_info *bw_t_info)
+{
+	struct nse_hw *hw = node->hw;
+	int status = NSE_SUCCESS;
+
+	if (!node)
+		return NSE_ERR_PARAM;
+	if (!nse_is_any_bit_set(bw_t_info->bw_t_bitmap, NSE_BW_TYPE_CNT))
+		return NSE_SUCCESS;
+
+	if (nse_is_bit_set(NSE_BW_TYPE_PIR, bw_t_info->bw_t_bitmap)) {
+		status = nse_sched_replay_node_bw_pir(node, bw_t_info->pir_user_bw);
+		if (status)
+			nse_warn(hw,
+				 "WARN: sched_replay_node_bw_pir(node=%d, pir_user_bw=%d) fail",
+				 node->tnid, bw_t_info->pir_user_bw);
+	}
+
+	if (nse_is_bit_set(NSE_BW_TYPE_CIR, bw_t_info->bw_t_bitmap)) {
+		status = nse_sched_replay_node_bw_cir(node, bw_t_info->cir_user_bw);
+		if (status)
+			nse_warn(hw,
+				 "WARN: sched_replay_node_bw_cir(node=%d, cir_user_bw=%d) fail",
+				 node->tnid, bw_t_info->cir_user_bw);
+	}
+
+	return status;
+}
+
+/**
+ * nse_sched_replay_q_bw - replay queue type node BW
+ * @si: Tx sched information structure
+ * @q_ctx: queue context structure
+ *
+ * This function replays queue type node bandwidth. This function needs to be
+ * called with scheduler lock held.
+ */
+static int
+nse_sched_replay_q_bw(struct nse_sched_info *si, struct nse_q_ctx *q_ctx)
+{
+	struct nse_sched_node *q_node;
+
+	/* Following also checks the presence of node in tree */
+	q_node = nse_sched_find_node_by_tnid(si->root, q_ctx->q_tnid);
+	if (!q_node)
+		return NSE_ERR_PARAM;
+	return nse_sched_replay_node_bw(q_node, &q_ctx->bw_t_info);
 }
 
 static void nse_link_parent_child(struct nse_sched_node *parent,
@@ -2558,6 +2737,33 @@ nse_alloc_lan_q_ctx(struct nse_hw *hw, u16 vsi_handle, u8 tc, u16 new_numqs)
 }
 
 /**
+ * nse_get_lan_q_ctx - get the LAN queue context for the given VSI and TC
+ * @hw: pointer to the HW struct
+ * @vsi_handle: software VSI handle
+ * @tc: TC number
+ * @q_handle: software queue handle
+ */
+static struct nse_q_ctx *
+nse_get_lan_q_ctx(struct nse_hw *hw, u16 vsi_handle, u8 tc, u16 q_handle)
+{
+	struct nse_vsi_ctx *vsi;
+	struct nse_q_ctx *q_ctx;
+
+	vsi = nse_get_vsi_ctx(hw, vsi_handle);
+	if (!vsi)
+		return NULL;
+
+	if (q_handle >= vsi->num_lan_q_entries[tc])
+		return NULL;
+
+	if (!vsi->lan_q_ctx[tc])
+		return NULL;
+
+	q_ctx = vsi->lan_q_ctx[tc];
+	return &q_ctx[q_handle];
+}
+
+/**
  * nse_sched_calc_vsi_child_nodes - calculate number of VSI child nodes
  * @hw: pointer to the HW struct
  * @num_qs: number of queues
@@ -2859,5 +3065,340 @@ nse_sched_rm_vsi_cfg(struct nse_hw *hw, u16 vsi_handle, u8 owner)
 
 unlock:
 	nse_release_lock(&si->sched_lock);
+	return status;
+}
+
+/**
+ * nse_sched_find_node_in_subtree - Find node in part of base node subtree
+ * @base: pointer to the base node
+ * @node: pointer to the node to search
+ *
+ * This function checks whether a given node is part of the base node
+ * subtree or not
+ */
+static bool
+nse_sched_find_node_in_subtree(struct nse_sched_node *base,
+			       struct nse_sched_node *node)
+{
+	struct nse_sched_node *child = NULL;
+
+	list_for_each_entry(child, &base->direct_children_list, direct_sibling) {
+		if (child == node)
+			return true;
+
+		if (child->layer_id > node->layer_id)
+			return false;
+
+		if (nse_sched_find_node_in_subtree(child, node))
+			return true;
+	}
+
+	return false;
+}
+
+/**
+ * nse_sched_get_free_qparent - Get a free LAN or RDMA queue group node
+ * @hw: pointer to the HW struct
+ * @vsi_handle: software VSI handle
+ * @tc: branch number
+ * @owner: LAN or RDMA
+ *
+ * This function retrieves a free LAN or RDMA queue group node
+ */
+static struct nse_sched_node *
+nse_sched_get_free_qparent(struct nse_hw *hw, u16 vsi_handle, u8 tc,
+			   u8 owner)
+{
+	struct nse_sched_info *si = &hw->port_info->sched_info;
+	struct nse_sched_node *vsi_node, *qgrp_node;
+	struct nse_vsi_ctx *vsi_ctx;
+	u16 qgrp_layer, vsi_layer;
+	u16 max_children;
+
+	qgrp_layer = si->layer_id_qgrp;
+	vsi_layer = si->layer_id_vsi;
+	max_children = si->max_children[qgrp_layer];
+
+	vsi_ctx = nse_get_vsi_ctx(hw, vsi_handle);
+	if (!vsi_ctx)
+		return NULL;
+
+	vsi_node = vsi_ctx->sched.vsi_node[tc];
+	/* validate invalid VSI ID */
+	if (!vsi_node)
+		return NULL;
+
+	/* If the queue group and vsi layer are same then queues
+	 * are all attached directly to VSI
+	 */
+	if (qgrp_layer == vsi_layer)
+		return vsi_node;
+
+	/* get the first queue group node from VSI sub-tree */
+	qgrp_node = nse_sched_get_first_node(si, vsi_node, qgrp_layer);
+	while (qgrp_node) {
+		/* make sure the qgroup node is part of the VSI subtree */
+		if (nse_sched_find_node_in_subtree(vsi_node, qgrp_node))
+			if (qgrp_node->num_children < max_children &&
+			    qgrp_node->owner == owner)
+				break;
+		qgrp_node = qgrp_node->layer_sibling;
+	}
+
+	return qgrp_node;
+}
+
+static void
+nse_dump_aqc_sch_set_unset_qid2lnid(struct nse_hw *hw,
+				    struct nse_aqc_qos_sch_set_unset_qid2lnid *cmd_data)
+{
+	nse_info(hw,  "issue aq-cmd: NSE_AQ_OPC_QOS_SCH_SET_UNSET_QID2LNID, cmd_data:");
+
+	nse_info(hw, "\t flags=%d", le32_to_cpu(cmd_data->flags));
+	nse_info(hw, "\t leaf_tnid=%d", le32_to_cpu(cmd_data->leaf_tnid));
+	nse_info(hw, "\t leaf_suid=%d", le32_to_cpu(cmd_data->leaf_suid));
+	nse_info(hw, "\t leaf_logic_idx_in_su=%d",
+		 le32_to_cpu(cmd_data->leaf_logic_idx_in_su));
+	nse_info(hw, "\t qid=%d", le16_to_cpu(cmd_data->qid));
+	nse_info(hw, "\t qid_type=%d", le16_to_cpu(cmd_data->qid_type));
+}
+
+static int
+nse_sched_aqc_set_unset_qid2lnid(struct nse_hw *hw,
+				 struct nse_aqc_qos_sch_set_unset_qid2lnid *cmd_data)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_QOS,
+			      NSE_AQ_OPC_QOS_SCH_SET_UNSET_QID2LNID);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data->hdr, NSE_VSI_INVAL_ID);
+
+	if (hw->debug_mask & NSE_DBG_SCHED_AQC)
+		nse_dump_aqc_sch_set_unset_qid2lnid(hw, cmd_data);
+
+	return nse_aq_send_cmd(hw, &desc, cmd_data, sizeof(*cmd_data));
+}
+
+static int
+nse_sched_set_leaf_qid2lnid(struct nse_hw *hw, u16 qid, u16 qid_type,
+			    u16 leaf_tnid, u32 leaf_suid,
+			    u32 leaf_logic_idx_in_su)
+{
+	struct nse_aqc_qos_sch_set_unset_qid2lnid cmd_data;
+
+	memset(&cmd_data, 0, sizeof(cmd_data));
+
+	cmd_data.flags = cpu_to_le32(SET_UNSET_QID2LNID_FLAG_SET);
+	cmd_data.leaf_tnid = cpu_to_le32(leaf_tnid);
+	cmd_data.leaf_suid = cpu_to_le32(leaf_suid);
+	cmd_data.leaf_logic_idx_in_su = cpu_to_le32(leaf_logic_idx_in_su);
+	cmd_data.qid = cpu_to_le16(qid);
+	cmd_data.qid_type = cpu_to_le16(qid_type);
+	cmd_data.leaf_qid2lnid =  cpu_to_le16((u32)qid);
+
+	return nse_sched_aqc_set_unset_qid2lnid(hw, &cmd_data);
+}
+
+int
+nse_dis_vsi_tx_ring(struct nse_ring *tx_ring, u16 vsi_handle, u8 tc,
+		    u16 q_handle, u32 q_tnid)
+{
+	struct nse_aqc_qos_sch_del_node_one *cmd_data = NULL;
+	struct nse_sched_node *prev_sibling, *next_sibling;
+	struct nse_sched_node *node, *parent, *dummy;
+	int status = NSE_ERR_DOES_NOT_EXIST;
+	struct nse_sched_info *si = NULL;
+	struct nse_hw *hw = tx_ring->hw;
+	bool already_unlinked = false;
+	struct nse_q_ctx *q_ctx;
+
+	si = &hw->port_info->sched_info;
+	if (si->sched_state != NSE_SCHED_STATE_READY)
+		return NSE_ERR_DOES_NOT_EXIST;
+
+	cmd_data = rte_zmalloc(NULL, sizeof(*cmd_data), 0);
+	if (!cmd_data) {
+		nse_err(hw, "FAIL: memory allocation");
+		return NSE_ERR_NOMEM;
+	}
+
+	nse_acquire_lock(&si->sched_lock);
+
+	node = nse_sched_find_node_by_tnid(si->root, q_tnid);
+	if (!node) {
+		nse_debug(hw, NSE_DBG_SCHED,
+			  "WARN: node (q_tnid=%d) not exist in SW-tree", q_tnid);
+		goto dis_txq_exit;
+	}
+
+	parent = node->parent;
+	if (!parent) {
+		nse_err(hw, "FAIL: how come node (q_tnid=%d) does not have parent", q_tnid);
+		goto dis_txq_exit;
+	}
+
+	q_ctx = nse_get_lan_q_ctx(hw, vsi_handle, tc, q_handle);
+	if (!q_ctx) {
+		nse_err(hw, "FAIL: lan_q_ctx (vsi_handle=%d, tc=%d, q_handle=%d) not exist",
+			vsi_handle, tc, q_handle);
+		goto dis_txq_exit;
+	}
+
+	if (q_ctx->q_handle != q_handle) {
+		nse_err(hw, "FAIL: lan_q_ctx->q_handle=%d != q_handle=%d",
+			q_ctx->q_handle, q_handle);
+		goto dis_txq_exit;
+	}
+
+	if (nse_sched_no_need_to_del_hw_node(hw)) {
+		nse_debug(hw, NSE_DBG_SCHED,
+			  "current status make no need to delete HW-node, delete SW-node only");
+		goto delete_sw_node;
+	}
+
+	/* fill in cmd data for deleting a HW-LEAF-node */
+	status = nse_sched_fill_cmd_data_del_unlink_node(hw, cmd_data, parent,
+							 node->tnid, &dummy,
+							 &prev_sibling,
+							 &next_sibling,
+							 true);
+	if (status) {
+		nse_err_s(hw, status, "FAIL: fill_cmd_data_del_node_one()");
+		if (node == dummy)
+			already_unlinked = true;
+		goto delete_sw_node;
+	}
+
+	already_unlinked = true;
+
+	/* issue aq-cmd: NSE_AQ_OPC_QOS_SCH_DEL_NODE_ONE */
+	status = nse_sched_aqc_del_node_one(hw, cmd_data);
+	if (status)
+		nse_err_s(hw, status,
+			  "FAIL: sched_aqc_del_node_one() to delete HW-node");
+
+delete_sw_node:
+	nse_sched_del_one_sw_node(hw, parent, node, already_unlinked);
+
+	q_ctx->q_handle = NSE_INVAL_Q_HANDLE;
+	q_ctx->q_tnid = NSE_SCHED_INVAL_TNID;
+
+	status = NSE_SUCCESS;
+
+dis_txq_exit:
+	nse_release_lock(&si->sched_lock);
+	rte_free(cmd_data);
+	return status;
+}
+
+int
+nse_ena_vsi_tx_ring(struct nse_ring *tx_ring, u16 vsi_handle, u8 tc,
+		    u32 *leaf_node_tnid)
+{
+	struct nse_sched_node *parent = NULL, *prev_sibling = NULL;
+	struct nse_sched_node *tc_node = NULL, *new_node = NULL;
+	struct nse_aqc_qos_sch_add_node_one *cmd_data = NULL;
+	struct nse_hw *hw = tx_ring->hw;
+	struct nse_pf *pf = tx_ring->pf;
+	struct nse_q_ctx *q_ctx = NULL;
+	struct nse_sched_info *si;
+	u16 q_abs_id = 0;
+	int status;
+
+	si = &hw->port_info->sched_info;
+	if (si->sched_state != NSE_SCHED_STATE_READY)
+		return NSE_ERR_CFG;
+
+	if (!nse_is_vsi_valid(hw, vsi_handle)) {
+		nse_err(hw, "FAIL: invalid vsi_handle=%d", vsi_handle);
+		return NSE_ERR_PARAM;
+	}
+
+	tc_node = nse_sched_get_tc_node(si, tc);
+	if (!tc_node) {
+		nse_err(hw, "FAIL: SW-TC-node (tc=%d) not exist", tc);
+		return NSE_ERR_PARAM;
+	}
+
+	cmd_data = rte_zmalloc(NULL, sizeof(*cmd_data), 0);
+	if (!cmd_data) {
+		nse_err(hw, "FAIL: memory allocation");
+		return NSE_ERR_NOMEM;
+	}
+	memset(cmd_data, 0, sizeof(*cmd_data));
+
+	nse_acquire_lock(&si->sched_lock);
+
+	q_ctx = nse_get_lan_q_ctx(hw, vsi_handle, tc, tx_ring->q_handle);
+	if (!q_ctx) {
+		nse_err(hw, "FAIL: invalid queue handle %d",
+			tx_ring->q_handle);
+		status = NSE_ERR_PARAM;
+		goto ena_txq_exit;
+	}
+
+	/* find a parent node */
+	parent = nse_sched_get_free_qparent(hw, vsi_handle, tc,
+					    NSE_SCHED_NODE_OWNER_LAN);
+	if (!parent) {
+		nse_err(hw, "FAIL: sched_get_free_qparent() return no free qparent");
+		status = NSE_ERR_PARAM;
+		goto ena_txq_exit;
+	}
+
+	/* fill in cmd data for adding a LEAF_node */
+	q_abs_id = tx_ring->reg_idx + pf->lan_txq_space_start;
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data->hdr, NSE_VSI_INVAL_ID);
+	nse_sched_fill_cmd_data_add_node_one(cmd_data, parent, &prev_sibling,
+					     true, q_abs_id);
+
+	nse_sched_aqc_fill_node_default_sch_param(&cmd_data->sch_param, true,
+						  tc, hw->lan_id);
+
+	/* issue aq-cmd: NSE_AQ_OPC_QOS_SCH_ADD_NODE_ONE */
+	status = nse_sched_aqc_add_node_one(hw, cmd_data);
+	if (status) {
+		nse_err_s(hw, status, "FAIL: sched_aqc_add_node_one()");
+		goto ena_txq_exit;
+	}
+
+	*leaf_node_tnid = le32_to_cpu(cmd_data->new_child_tnid);
+
+	q_ctx->q_handle = tx_ring->q_handle;
+	q_ctx->q_tnid = *leaf_node_tnid;
+
+	/* aq-cmd success, HW-node created, then create SW-node in SW-tree */
+	status = nse_sched_add_one_sw_node(si, tc_node, parent, si->layer_id_leaf,
+					   prev_sibling, *leaf_node_tnid,
+					   cmd_data, &new_node);
+	if (status) {
+		nse_err_s(hw, status, "FAIL: add_one_sw_node(), "
+			  "try to rollback ( del created HW-LEAF-node (tnid=%d))",
+			  *leaf_node_tnid);
+		goto ena_txq_exit;
+	}
+
+	new_node->qid = q_abs_id;
+	new_node->qid_type = QID_TYPE_LAN_TXQ;
+
+	status = nse_sched_set_leaf_qid2lnid(hw, q_abs_id, QID_TYPE_LAN_TXQ,
+					     new_node->tnid, new_node->suid,
+					     new_node->logic_idx_in_su);
+	if (status) {
+		nse_err_s(hw, status, "FAIL: sched_set_leaf_qid2lnid(), "
+			  "HW-LEAF-node (tnid=%d, LAN-TXQ=%d) not functional",
+			  *leaf_node_tnid, q_abs_id);
+		goto ena_txq_exit;
+	}
+
+	status = nse_sched_replay_q_bw(si, q_ctx);
+	if (status)
+		nse_info(hw, "WARN: sched_replay_q_bw(tnid=%d)", new_node->tnid);
+
+	status = NSE_SUCCESS;
+
+ena_txq_exit:
+	nse_release_lock(&si->sched_lock);
+	rte_free(cmd_data);
 	return status;
 }

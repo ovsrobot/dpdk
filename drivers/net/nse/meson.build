@@ -15,6 +15,8 @@ sources = files(
         'nse_sched.c',
         'nse_lib.c',
         'nse_fltr.c',
+        'nse_rxtx.c',
+        'nse_lan_tx_rx.c',
 )
 
 deps += ['hash', 'net']

@@ -13,6 +13,7 @@
 #include "nse_hw_conf.h"
 #include "nse_fw_conf.h"
 #include "nse_lmac_phy.h"
+#include "nse_lan_tx_rx.h"
 
 #define DRV_VERSION_MAJOR	0
 #define DRV_VERSION_MINOR	1
@@ -41,6 +42,11 @@
 #define NSE_RSS_KEY_SIZE	40 /* size of RSS Hash Key in bytes */
 
 #define NSE_FRAME_SIZE_MAX	9500
+
+#define NSE_EXIST_MAGIC		0x80888926
+
+#define NSE_LAN_DESC_CACHE_TX	0x1
+#define NSE_LAN_DESC_CACHE_RX	0x2
 
 enum nse_pf_flags {
 	NSE_PF_FW_LLDP_AGENT_DFLT_ENA,	/* FW-LLDP-agent default running from NVM setting */
@@ -298,6 +304,12 @@ struct nse_ring {
 	u16 abs_id; /* lan-channel absolute ID */
 	u32 txq_tnid; /* Added Tx queue TNID */
 
+	union {
+		struct nse_lan_rxq_ctx saved_lan_rxq_ctx;
+		struct nse_lan_txq_ctx saved_lan_txq_ctx;
+		struct nse_lan_txcq_ctx saved_lan_txcq_ctx;
+	};
+
 	bool need_irqll;
 	u16 irqll_msix;
 	bool already_in_irqll;
@@ -328,6 +340,7 @@ struct nse_devargs {
 	bool lan_tx_use_cq_for_vf;
 	bool bypass_sched;
 	u32 sch_tree_scheme;
+	u32 lan_desc_cache;
 };
 
 /* Bus parameters */

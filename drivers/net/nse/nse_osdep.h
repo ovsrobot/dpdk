@@ -26,6 +26,7 @@ typedef int64_t         s64;
 #ifndef __le16
 #define __le16  u16
 #define __le32  u32
+#define __le64  u64
 #endif
 #ifndef __be16
 #define __be16  u16
@@ -34,6 +35,7 @@ typedef int64_t         s64;
 
 #define cpu_to_le16(o) rte_cpu_to_le_16(o)
 #define cpu_to_le32(s) rte_cpu_to_le_32(s)
+#define cpu_to_le64(o) rte_cpu_to_le_64(o)
 #define cpu_to_be64(h) rte_cpu_to_be_64(h)
 #define le16_to_cpu(a) rte_le_to_cpu_16(a)
 #define le32_to_cpu(c) rte_le_to_cpu_32(c)

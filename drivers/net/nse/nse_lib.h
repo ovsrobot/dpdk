@@ -77,6 +77,7 @@ int nse_init_rss_scheme(struct nse_pf *pf);
 void nse_clear_rss_scheme(struct nse_pf *pf);
 int nse_init_interrupt_scheme(struct nse_pf *pf);
 void nse_clear_interrupt_scheme(struct nse_pf *pf);
+int nse_rss_update_lut_with_enabled_rx_rings(struct nse_vsi *vsi);
 int nse_init_rss_for_main_vsi(struct nse_pf *pf);
 bool nse_is_vsi_valid(struct nse_hw *hw, u16 vsi_handle);
 u16 nse_get_hw_vsi_num(struct nse_hw *hw, u16 vsi_handle);

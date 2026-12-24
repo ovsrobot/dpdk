@@ -26,6 +26,7 @@
 #define NSE_LAN_TX_USE_CQ_FOR_VF_ARG	"lan_tx_use_cq_for_vf"
 #define NSE_BYPASS_SCHED_ARG		"bypass_sched"
 #define NSE_SCH_TREE_SCHEME_ARG		"sch_tree_scheme"
+#define NSE_LAN_DESC_CACHE_ARG		"lan_desc_cache"
 
 static const char * const nse_valid_devargs[] = {
 	NSE_HW_DEBUG_MASK_ARG,
@@ -37,6 +38,7 @@ static const char * const nse_valid_devargs[] = {
 	NSE_LAN_TX_USE_CQ_FOR_VF_ARG,
 	NSE_BYPASS_SCHED_ARG,
 	NSE_SCH_TREE_SCHEME_ARG,
+	NSE_LAN_DESC_CACHE_ARG,
 	NULL
 };
 
@@ -146,6 +148,7 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 		{ NSE_LAN_TX_USE_CQ_FOR_VF_ARG, parse_bool, &hw->devargs.lan_tx_use_cq_for_vf},
 		{ NSE_BYPASS_SCHED_ARG, parse_bool, &hw->devargs.bypass_sched},
 		{ NSE_SCH_TREE_SCHEME_ARG, parse_u32_base10, &hw->devargs.sch_tree_scheme},
+		{ NSE_LAN_DESC_CACHE_ARG, parse_u32_base10, &hw->devargs.lan_desc_cache},
 		{ NULL, NULL, NULL }
 	};
 
@@ -159,6 +162,7 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 	hw->devargs.lan_tx_use_cq_for_vf = 0;
 	hw->devargs.bypass_sched = 0;
 	hw->devargs.sch_tree_scheme = NSE_SCH_TREE_SCHEME_10_LAYERS;
+	hw->devargs.lan_desc_cache = NSE_LAN_DESC_CACHE_RX;
 
 	if (devargs == NULL)
 		return 0;
@@ -372,6 +376,12 @@ nse_dev_configure(struct rte_eth_dev *dev)
 	if (!vsi)
 		return -ENODEV;
 
+	/* Initialize to TRUE. If any of Rx queues doesn't meet the
+	 * bulk allocation or vector Rx preconditions we will reset it.
+	 */
+	ad->rx_bulk_alloc_allowed = true;
+	ad->tx_simple_allowed = true;
+
 	if (data->dev_conf.rxmode.mq_mode & RTE_ETH_MQ_RX_RSS_FLAG)
 		data->dev_conf.rxmode.offloads |= RTE_ETH_RX_OFFLOAD_RSS_HASH;
 
@@ -396,6 +406,13 @@ nse_dev_stop(struct rte_eth_dev *dev)
 	struct nse_adapter *ad = nse_dev_adapter(dev);
 	struct rte_eth_dev_data *data = dev->data;
 	struct nse_pf *pf = &ad->pf;
+	u16 i;
+
+	for (i = 0; i < data->nb_rx_queues; i++)
+		nse_rx_queue_stop(dev, i);
+
+	for (i = data->nb_tx_queues; i > 0; i--)
+		nse_tx_queue_stop(dev, i - 1);
 
 	pf->adapter_stopped = true;
 	data->dev_started = 0;
@@ -425,6 +442,10 @@ nse_dev_start(struct rte_eth_dev *dev)
 	if (ret)
 		return -EIO;
 
+	ret = nse_start_queues(dev);
+	if (ret)
+		return ret;
+
 	pf->adapter_stopped = false;
 	return 0;
 }
@@ -444,6 +465,7 @@ __nse_dev_close(struct rte_eth_dev *dev)
 	if (ret)
 		return ret;
 
+	nse_free_queues(dev);
 	nse_vsi_release_all(pf);
 	nse_clear_interrupt_scheme(pf);
 	nse_clear_rss_scheme(pf);
@@ -544,6 +566,9 @@ nse_dev_info_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 				    RTE_ETH_RX_OFFLOAD_TCP_CKSUM |
 				    RTE_ETH_RX_OFFLOAD_RSS_HASH;
 
+	if (hw->mac_type == NSE_MAC_TYPE_AMBER)
+		dev_info->rx_queue_offload_capa = RTE_ETH_RX_OFFLOAD_BUFFER_SPLIT;
+
 	dev_info->tx_offload_capa = RTE_ETH_TX_OFFLOAD_VLAN_INSERT |
 				    RTE_ETH_TX_OFFLOAD_MULTI_SEGS |
 				    RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE |
@@ -637,6 +662,43 @@ nse_dev_info_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
 	return 0;
 }
 
+static const u32 *
+nse_buffer_split_supported_hdr_ptypes_get(struct rte_eth_dev *dev,
+					 size_t *no_of_elements)
+{
+	static const u32 ptypes[] = {
+		RTE_PTYPE_L2_ETHER,
+		RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4_EXT_UNKNOWN,
+		RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4_EXT_UNKNOWN | RTE_PTYPE_L4_UDP,
+		RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV4_EXT_UNKNOWN | RTE_PTYPE_L4_TCP,
+		RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV6_EXT_UNKNOWN,
+		RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV6_EXT_UNKNOWN | RTE_PTYPE_L4_UDP,
+		RTE_PTYPE_L2_ETHER | RTE_PTYPE_L3_IPV6_EXT_UNKNOWN | RTE_PTYPE_L4_TCP,
+		RTE_PTYPE_TUNNEL_GRENAT,
+		RTE_PTYPE_TUNNEL_GRENAT | RTE_PTYPE_INNER_L2_ETHER,
+		RTE_PTYPE_TUNNEL_GRENAT | RTE_PTYPE_INNER_L2_ETHER |
+			RTE_PTYPE_INNER_L3_IPV4_EXT_UNKNOWN,
+		RTE_PTYPE_TUNNEL_GRENAT | RTE_PTYPE_INNER_L2_ETHER |
+			RTE_PTYPE_INNER_L3_IPV6_EXT_UNKNOWN,
+		RTE_PTYPE_TUNNEL_GRENAT | RTE_PTYPE_INNER_L2_ETHER |
+			RTE_PTYPE_INNER_L3_IPV4_EXT_UNKNOWN | RTE_PTYPE_INNER_L4_UDP,
+		RTE_PTYPE_TUNNEL_GRENAT | RTE_PTYPE_INNER_L2_ETHER |
+			RTE_PTYPE_INNER_L3_IPV4_EXT_UNKNOWN | RTE_PTYPE_INNER_L4_TCP,
+		RTE_PTYPE_TUNNEL_GRENAT | RTE_PTYPE_INNER_L2_ETHER |
+			RTE_PTYPE_INNER_L3_IPV6_EXT_UNKNOWN | RTE_PTYPE_INNER_L4_UDP,
+		RTE_PTYPE_TUNNEL_GRENAT | RTE_PTYPE_INNER_L2_ETHER |
+			RTE_PTYPE_INNER_L3_IPV6_EXT_UNKNOWN | RTE_PTYPE_INNER_L4_TCP,
+	};
+
+	if (nse_dev_hw(dev)->mac_type != NSE_MAC_TYPE_AMBER) {
+		*no_of_elements = 0;
+		return NULL;
+	}
+
+	*no_of_elements = RTE_DIM(ptypes);
+	return ptypes;
+}
+
 static int
 nse_fw_version_get(struct rte_eth_dev *dev, char *fw_version, size_t fw_size)
 {
@@ -726,6 +788,17 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.dev_stop = nse_dev_stop,
 	.dev_close = nse_dev_close,
 	.dev_infos_get = nse_dev_info_get,
+	.rx_queue_start = nse_rx_queue_start,
+	.rx_queue_stop = nse_rx_queue_stop,
+	.tx_queue_start = nse_tx_queue_start,
+	.tx_queue_stop = nse_tx_queue_stop,
+	.rx_queue_setup = nse_dev_rx_queue_setup,
+	.rx_queue_release = nse_dev_rx_queue_release,
+	.tx_queue_setup = nse_dev_tx_queue_setup,
+	.tx_queue_release = nse_dev_tx_queue_release,
+	.buffer_split_supported_hdr_ptypes_get = nse_buffer_split_supported_hdr_ptypes_get,
+	.rxq_info_get = nse_dev_rxq_info_get,
+	.txq_info_get = nse_dev_txq_info_get,
 	.fw_version_get = nse_fw_version_get,
 };
 
@@ -742,6 +815,7 @@ RTE_PMD_REGISTER_PARAM_STRING(net_nse,
 			      NSE_LAN_TX_USE_CQ_FOR_VF_ARG "=<0|1>"
 			      NSE_BYPASS_SCHED_ARG "=<0|1>"
 			      NSE_SCH_TREE_SCHEME_ARG "=<8|10>"
+			      NSE_LAN_DESC_CACHE_ARG "=<1|2|3>"
 );
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);

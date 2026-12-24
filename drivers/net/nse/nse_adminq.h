@@ -686,6 +686,22 @@ struct __rte_packed_begin nse_aqc_qos_sch_suspend_resume_node_one {
 #define RESUME_STATE_EIR	0x2
 #define RESUME_STATE_CIR	0x3
 
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_SET_UNSET_QID2LNID */
+struct __rte_packed_begin nse_aqc_qos_sch_set_unset_qid2lnid {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 flags;
+	__le32 leaf_tnid;
+	__le32 leaf_suid;
+	__le32 leaf_logic_idx_in_su;
+	__le16 qid; /* LAN-TXQ ID or RDMA-QSET ID */
+	__le16 qid_type;
+	__le32 leaf_qid2lnid;
+} __rte_packed_end;
+
+#define SET_UNSET_QID2LNID_FLAG_SET	0x1
+#define QID_TYPE_LAN_TXQ		0x1
+#define QID_TYPE_RDMA_QSET		0x2
+
 /* struct for cmd: NSE_AQ_OPC_QOS_SCH_GET_SET_NODE_PARAM_ONE */
 struct __rte_packed_begin nse_aqc_qos_sch_get_set_node_param_one {
 	nse_aqc_generic_common_hdr_t hdr;
@@ -693,6 +709,24 @@ struct __rte_packed_begin nse_aqc_qos_sch_get_set_node_param_one {
 	__le32 rw;
 	struct nse_sch_node_param sch_param;
 } __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_CONF_CIR */
+struct __rte_packed_begin nse_aqc_qos_sch_conf_cir {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 tnid;
+	__le16 op;
+	u8 pad_0[2];
+	__le16 cir; /* only for debug print */
+	u8 pad_1[6];
+	__le16 factor_int;
+	__le16 factor_df_int;
+	__le16 factor_df_df;
+	u8 conf_status;
+	u8 pad_2;
+} __rte_packed_end;
+
+#define NSE_AQC_QOS_SCH_CONF_CIR_OP_SET		0x0
+#define NSE_AQC_QOS_SCH_CONF_CIR_OP_RESET	0x1
 
 /* struct for cmd: NSE_AQ_OPC_QOS_SCH_CONF_PIR */
 struct __rte_packed_begin nse_aqc_qos_sch_conf_pir {
@@ -779,6 +813,28 @@ struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg {
 	};
 } __rte_packed_end;
 
+/* struct for cmd: NSE_AQ_OPC_WRITE_LAN_RXQ_CTX */
+/* struct for cmd: NSE_AQ_OPC_WRITE_LAN_TXQ_CTX */
+struct __rte_packed_begin nse_aqc_lan_rxq_txq_ctx {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le16 q_abs_id;
+	__le16 flags;
+	__le32 ctx_data[32];
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_DISABLE_LAN_RXQ
+ * struct for cmd: NSE_AQ_OPC_DISABLE_LAN_TXQ
+ * struct for cmd: NSE_AQ_OPC_ENABLE_LAN_RXQ
+ * struct for cmd: NSE_AQ_OPC_ENABLE_LAN_TXQ
+ */
+struct __rte_packed_begin nse_aqc_lan_ena_dis_rxq_txq {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le16 q_abs_id;
+	__le16 irqll_msix;
+	u8 irqll_conf_result; /* writeback irqll ADD/DEL 'err' here */
+	u8 pad[3];
+} __rte_packed_end;
+
 /* struct for cmd: NSE_AQ_OPC_SET_TSO_HSB */
 struct __rte_packed_begin nse_aqc_set_tso_hsb {
 	nse_aqc_generic_common_hdr_t hdr;
@@ -786,6 +842,26 @@ struct __rte_packed_begin nse_aqc_set_tso_hsb {
 	u8 pad[3];
 	__le32 hsb_lsb;
 	__le32 hsb_msb;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_READ_LAN_CQ_CTX */
+/* struct for cmd: NSE_AQ_OPC_WRITE_LAN_CQ_CTX */
+struct __rte_packed_begin nse_aqc_read_write_lan_cq_ctx {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le16 cq_abs_id;
+	__le16 cq_type;
+	__le32 flags;
+	__le32 ctx_data[32];
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_DISABLE_LAN_CQ */
+/* struct for cmd: NSE_AQ_OPC_ENABLE_LAN_CQ */
+struct __rte_packed_begin nse_aqc_disable_enable_lan_cq {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le16 cq_abs_id;
+	__le16 irqll_msix;
+	u8 irqll_conf_result;
+	u8 pad[3];
 } __rte_packed_end;
 
 /* struct for cmd: NSE_AQ_OPC_CONF_TDM_LEGACY_WB_MODE */
@@ -886,7 +962,9 @@ enum nse_adminq_opc_category_qos_subcodes {
 	NSE_AQ_OPC_QOS_SCH_ADD_NODE_ONE			= 0x12,
 	NSE_AQ_OPC_QOS_SCH_DEL_NODE_ONE			= 0x13,
 	NSE_AQ_OPC_QOS_SCH_SUSPEND_RESUME_NODE_ONE	= 0x14,
+	NSE_AQ_OPC_QOS_SCH_SET_UNSET_QID2LNID		= 0x16,
 	NSE_AQ_OPC_QOS_SCH_GET_SET_NODE_PARAM_ONE	= 0x18,
+	NSE_AQ_OPC_QOS_SCH_CONF_CIR			= 0x1B,
 	NSE_AQ_OPC_QOS_SCH_CONF_PIR			= 0x1C,
 	NSE_AQ_OPC_CATEGORY_QOS_MAX,
 };
@@ -897,7 +975,17 @@ enum nse_adminq_opc_category_lmac_phy_subcodes {
 };
 
 enum nse_adminq_opc_category_lan_subcodes {
+	NSE_AQ_OPC_WRITE_LAN_RXQ_CTX			= 0x0,
+	NSE_AQ_OPC_WRITE_LAN_TXQ_CTX			= 0x1,
+	NSE_AQ_OPC_DISABLE_LAN_RXQ			= 0x2,
+	NSE_AQ_OPC_DISABLE_LAN_TXQ			= 0x3,
+	NSE_AQ_OPC_ENABLE_LAN_RXQ			= 0x4,
+	NSE_AQ_OPC_ENABLE_LAN_TXQ			= 0x5,
 	NSE_AQ_OPC_SET_TSO_HSB				= 0xB,
+	NSE_AQ_OPC_READ_LAN_CQ_CTX			= 0xE,
+	NSE_AQ_OPC_WRITE_LAN_CQ_CTX			= 0xF,
+	NSE_AQ_OPC_DISABLE_LAN_CQ			= 0x10,
+	NSE_AQ_OPC_ENABLE_LAN_CQ			= 0x11,
 	NSE_AQ_OPC_CONF_TDM_LEGACY_WB_MODE		= 0x16,
 	NSE_AQ_OPC_CATEGORY_LAN_MAX,
 };

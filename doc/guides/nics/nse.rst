@@ -12,6 +12,8 @@ Features
 
 - Link speed capabilities
 - Firmware version
+- Multiple queues for Tx and Rx
+- Buffer split on Rx
 
 Configuration
 -------------
@@ -85,3 +87,8 @@ be passed as part of EAL arguments. For example,
 
   Number of layers in the Amber ASIC Tx scheduler tree. Supported values
   are ``8`` and ``10``.
+
+- ``lan_desc_cache`` (default **2**)
+
+  Bitmask of descriptor cache modes: ``1`` enables Tx descriptor caching,
+  ``2`` enables Rx descriptor caching and ``3`` enables both.

@@ -1245,6 +1245,68 @@ static int nse_rss_set_lut(struct nse_vsi *vsi, u16 *lut, u16 lut_size)
 	return 0;
 }
 
+static void nse_rss_fill_lut_default(u16 *lut, u16 rss_table_size, u16 rss_size)
+{
+	u16 i;
+
+	for (i = 0; i < rss_table_size; i++) {
+		if (rss_size)
+			lut[i] = i % rss_size;
+		else
+			lut[i] = 0;
+	}
+}
+
+int nse_rss_update_lut_with_enabled_rx_rings(struct nse_vsi *vsi)
+{
+	u16 first_active_qid = 0, qid, i;
+	struct nse_ring *ring;
+	u16 *lut = NULL;
+	int err;
+
+	lut = rte_zmalloc(NULL, sizeof(u16) * vsi->rss_lut_size_aligned, 0);
+	if (!lut)
+		return -ENOMEM;
+
+	if (vsi->rss_lut)
+		memcpy(lut, vsi->rss_lut,
+		       sizeof(u16) * vsi->rss_lut_size_aligned);
+	else
+		nse_rss_fill_lut_default(lut, vsi->rss_lut_size_aligned,
+					 vsi->num_rxq);
+
+	for (qid = 0; qid < vsi->alloc_rxq; qid++) {
+		ring = vsi->rx_rings[qid];
+		if (!ring)
+			continue;
+
+		if (ring->enabled) {
+			first_active_qid = qid;
+			break;
+		}
+	}
+
+	for (i = 0; i < vsi->rss_lut_size_aligned; i++) {
+		qid = lut[i];
+
+		if (qid >= vsi->alloc_rxq) {
+			lut[i] = first_active_qid;
+		} else {
+			ring = vsi->rx_rings[qid];
+			if (!ring || !ring->enabled)
+				lut[i] = first_active_qid;
+		}
+	}
+
+	err = nse_rss_set_lut(vsi, lut, vsi->rss_lut_size_aligned);
+
+	if (!err && vsi->rss_lut)
+		memcpy(vsi->rss_lut, lut, sizeof(u16) * vsi->rss_lut_size_aligned);
+
+	rte_free(lut);
+	return 0;
+}
+
 static int nse_vsi_rss_cfg_dflt(struct nse_vsi *vsi, bool init)
 {
 	struct nse_hw *hw = vsi->hw;
