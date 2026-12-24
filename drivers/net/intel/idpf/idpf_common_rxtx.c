@@ -785,8 +785,10 @@ idpf_dp_splitq_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts,
 					   idpf_timestamp_dynfield_offset,
 					   rte_mbuf_timestamp_t *) = ts_ns;
 			first_seg->ol_flags |= idpf_timestamp_dynflag;
-			if (rx_desc->ts_low & VIRTCHNL2_RX_FLEX_TSTAMP_VALID)
+			if (rx_desc->ts_low & VIRTCHNL2_RX_FLEX_TSTAMP_VALID) {
 				rxm->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
+				first_seg->timesync = rxq->ethdev_qid;
+			}
 		}
 
 		first_seg->ol_flags |= pkt_flags;
@@ -1277,6 +1279,7 @@ idpf_dp_singleq_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts,
 					   rte_mbuf_timestamp_t *) = ts_ns;
 			rxm->ol_flags |= idpf_timestamp_dynflag;
 			rxm->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
+			rxm->timesync = rxq->ethdev_qid;
 		}
 
 		rx_pkts[nb_rx++] = rxm;
@@ -1416,6 +1419,7 @@ idpf_dp_singleq_recv_scatter_pkts(void *rx_queue, struct rte_mbuf **rx_pkts,
 					   rte_mbuf_timestamp_t *) = ts_ns;
 			first_seg->ol_flags |= idpf_timestamp_dynflag;
 			first_seg->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
+			first_seg->timesync = rxq->ethdev_qid;
 		}
 
 		first_seg->ol_flags |= pkt_flags;

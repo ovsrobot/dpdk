@@ -149,6 +149,7 @@ struct idpf_rx_queue {
 
 	uint16_t port_id;       /* device port ID */
 	uint16_t queue_id;      /* Rx queue index */
+	uint16_t ethdev_qid;    /* ethdev Rx queue index */
 	uint16_t rx_buf_len;    /* The packet buffer size */
 	uint16_t rx_hdr_len;    /* The header buffer size */
 	uint16_t max_pkt_len;   /* Maximum packet length */
