@@ -337,6 +337,36 @@ For example::
     ---
     Cc: author@example.com
 
+
+Other static analysis tools are also run against DPDK,
+by their vendors or by users of those tools.
+When fixing an issue reported by one of these,
+name the tool in a ``Scanner issue:`` tag,
+followed by the issue identifier if the tool assigns one::
+
+    doc: fix some parameter description
+
+    Update the docs, fixing description of some parameter.
+
+    Scanner issue: Svace
+    Fixes: abcdefgh1234 ("doc: add some parameter")
+
+    Signed-off-by: Alex Smith <alex.smith@example.com>
+
+Example with an identifier::
+
+    Scanner issue: Anthropic ANT-2026-JPXXS2QY
+
+The tool name is checked against a list of known scanners
+in ``devtools/check-git-log.sh``, so that typos are caught.
+Add the name to that list when reporting from a new tool.
+The identifier is specific to each tool and is not checked.
+
+Reports from these tools are often not public,
+so the commit message must still describe the defect on its own.
+A reader without access to the report should understand
+what was wrong and why the change fixes it.
+
 Patch for Stable Releases
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -385,6 +415,7 @@ Example of proper tag sequence::
 
      Coverity issue:
      Bugzilla ID:
+     Scanner issue:
      Fixes:
      Cc:
 

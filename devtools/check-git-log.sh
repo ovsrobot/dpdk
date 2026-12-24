@@ -54,7 +54,9 @@ fixes=$(git log --format='%h %s' --reverse $range | grep -i ': *fix' | cut -d' '
 stablefixes=$($selfdir/git-log-fixes.sh $range | sed '/(N\/A)$/d'  | cut -d' ' -f2)
 tags=$(git log --format='%b' --reverse $range | grep -i -e 'by *:' -e 'fix.*:')
 bytag='\(Reported\|Suggested\|Signed-off\|Acked\|Reviewed\|Tested\)-by:'
-reltag='Coverity issue:\|Bugzilla ID:\|Fixes:\|Cc:'
+reltag='Coverity issue:\|Bugzilla ID:\|Scanner issue:\|Fixes:\|Cc:'
+# static analysis tools recognized in the 'Scanner issue:' tag
+scanners='Anthropic\|CodeQL\|Klocwork\|PVS-Studio\|Svace'
 
 failure=false
 
@@ -166,6 +168,13 @@ bad=$(echo "$tags" |
 	sed 's,^.,\t&,')
 [ -z "$bad" ] || { printf "Wrong tag:\n$bad\n" && failure=true;}
 
+# check scanner name in 'Scanner issue:' tag, the issue ID is tool specific
+bad=$(echo "$bodylines" | grep '^Scanner issue:' |
+	grep -v "^Scanner issue: \($scanners\)\( .*\)\?$" |
+	sed 's,^,\t,')
+[ -z "$bad" ] || { printf "Unknown scanner name (known: $(echo "$scanners" | tr -d '\\\\' | tr '|' ' ')):\n$bad\n"\
+	&& failure=true;}
+
 # check missing Coverity issue: tag
 bad=$(for commit in $commits; do
 	body=$(git log --format='%b' -1 $commit)
@@ -228,15 +237,16 @@ bad=$(for commit in $commits; do
 	awk -v subject="$(git log --format='\t%s' -1 $commit)" 'BEGIN{
 		SEQ[0] = "Coverity issue";
 		SEQ[1] = "Bugzilla ID";
-		SEQ[2] = "Fixes";
-		SEQ[3] = "Cc";
-		SEQ[4] = "^$";
-		SEQ[5] = "Reported-by";
-		SEQ[6] = "Suggested-by";
-		SEQ[7] = "Signed-off-by";
-		SEQ[8] = "Acked-by";
-		SEQ[9] = "Reviewed-by";
-		SEQ[10] = "Tested-by";
+		SEQ[2] = "Scanner issue";
+		SEQ[3] = "Fixes";
+		SEQ[4] = "Cc";
+		SEQ[5] = "^$";
+		SEQ[6] = "Reported-by";
+		SEQ[7] = "Suggested-by";
+		SEQ[8] = "Signed-off-by";
+		SEQ[9] = "Acked-by";
+		SEQ[10] = "Reviewed-by";
+		SEQ[11] = "Tested-by";
 		latest = 0;
 		chronological = 0;
 	}
