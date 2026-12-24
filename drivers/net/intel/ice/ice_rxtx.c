@@ -2408,6 +2408,8 @@ ice_recv_scattered_pkts(void *rx_queue,
 			   rte_le_to_cpu_32(rxd.wb.flex_ts.ts_high);
 			first_seg->timesync = rxq->queue_id;
 			pkt_flags |= RTE_MBUF_F_RX_IEEE1588_PTP;
+			if (rxd.wb.time_stamp_low & ICE_PTP_TS_VALID)
+				pkt_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
 		}
 #endif
 		first_seg->ol_flags |= pkt_flags;
@@ -2899,6 +2901,8 @@ ice_recv_pkts(void *rx_queue,
 			   rte_le_to_cpu_32(rxd.wb.flex_ts.ts_high);
 			rxm->timesync = rxq->queue_id;
 			pkt_flags |= RTE_MBUF_F_RX_IEEE1588_PTP;
+			if (rxd.wb.time_stamp_low & ICE_PTP_TS_VALID)
+				pkt_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
 		}
 #endif
 		rxm->ol_flags |= pkt_flags;
