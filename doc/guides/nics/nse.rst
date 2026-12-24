@@ -70,3 +70,12 @@ be passed as part of EAL arguments. For example,
 
   Use LAN Tx completion queues for VF traffic. Requires
   ``lan_tx_use_cq=1``.
+
+- ``bypass_sched`` (default **0**)
+
+  Bypass the hardware Tx scheduler and send packets directly to the port.
+
+- ``sch_tree_scheme`` (default **10**)
+
+  Number of layers in the Amber ASIC Tx scheduler tree. Supported values
+  are ``8`` and ``10``.

@@ -13,6 +13,7 @@
 #include "nse_common.h"
 #include "nse_ethdev.h"
 #include "nse_switch.h"
+#include "nse_sched.h"
 
 static int nse_set_mac_type(struct nse_hw *hw)
 {
@@ -562,6 +563,14 @@ int nse_init_hw(struct nse_hw *hw)
 	/* set the back pointer to HW */
 	hw->port_info->hw = hw;
 
+	hw->port_info->sched_info.factor_tbl =
+			rte_zmalloc(NULL, sizeof(u64) * NSE_SCHED_FACTOR_TBL_LEN, 0);
+	if (!hw->port_info->sched_info.factor_tbl) {
+		status = NSE_ERR_NOMEM;
+		nse_err(hw, "FAIL: alloc hw->port_info->sched_info.factor_tbl");
+		goto err_free_port_info;
+	}
+
 	status = nse_get_initial_sw_cfg(hw);
 	if (status) {
 		nse_err_s(hw, status, "FAIL to get initial sw cfg");
@@ -572,10 +581,16 @@ int nse_init_hw(struct nse_hw *hw)
 	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_ONLY_VEPA))
 		hw->evb_veb = false;
 
+	status = nse_sched_init(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to init scheduler");
+		goto err_clean_sched;
+	}
+
 	status = nse_init_sw_fltr_mgmt(hw);
 	if (status) {
 		nse_err_s(hw, status, "FAIL to init sw fltr mgmt");
-		goto err_free_port_info;
+		goto err_clean_sched;
 	}
 
 	status = nse_lmac_phy_init_early(hw);
@@ -620,9 +635,14 @@ int nse_init_hw(struct nse_hw *hw)
 
 err_clean_fltr_mgmt:
 	nse_cleanup_sw_fltr_mgmt(hw);
+err_clean_sched:
+	nse_sched_cleanup_all(hw);
 err_free_port_info:
-	if (hw->port_info)
+	if (hw->port_info) {
+		if (hw->port_info->sched_info.factor_tbl)
+			rte_free(hw->port_info->sched_info.factor_tbl);
 		rte_free(hw->port_info);
+	}
 	hw->port_info = NULL;
 err_shutdown_adminq:
 	nse_shutdown_adminq(hw, true);
@@ -632,8 +652,11 @@ err_shutdown_adminq:
 void nse_deinit_hw(struct nse_hw *hw)
 {
 	nse_cleanup_sw_fltr_mgmt(hw);
+	nse_sched_cleanup_all(hw);
 
 	if (hw->port_info) {
+		if (hw->port_info->sched_info.factor_tbl)
+			rte_free(hw->port_info->sched_info.factor_tbl);
 		rte_free(hw->port_info);
 		hw->port_info = NULL;
 	}

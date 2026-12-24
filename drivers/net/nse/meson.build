@@ -11,6 +11,7 @@ sources = files(
         'nse_fw_conf.c',
         'nse_lmac_phy.c',
         'nse_switch.c',
+        'nse_sched.c',
 )
 
 deps += ['hash', 'net']

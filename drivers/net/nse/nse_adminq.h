@@ -272,6 +272,147 @@ struct __rte_packed_begin nse_aqc_sw_feature {
 	struct nse_aqc_sw_feature_elem elem[0];
 } __rte_packed_end;
 
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_RW_CTL */
+struct __rte_packed_begin nse_aqc_qos_sch_rw_ctl {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 rw_flag;
+	__le32 sch_ctl;
+} __rte_packed_end;
+
+#define SCH_CTL_CRL_CAL_EN		BIT(5)
+#define SCH_CTL_PRL_CAL_EN		BIT(4)
+#define SCH_CTL_SCH_EN_DISABLE		NSE_S(0, 0x3, 0)
+#define SCH_CTL_SCH_EN_ENABLE		NSE_S(1, 0x3, 0)
+#define SCH_CTL_SCH_EN_BYPASS		NSE_S(2, 0x3, 0)
+
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_PER_PF_INIT */
+struct __rte_packed_begin nse_aqc_qos_sch_per_pf_init {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 lan_txq_space_start;
+	__le32 lan_txq_space_size;
+	__le32 rdma_qset_space_start;
+	__le32 rdma_qset_space_size;
+	__le32 sch_node_space_start;
+	__le32 sch_node_space_size;
+	__le32 sch_tc_node_tnid_start;
+	__le32 sch_tc_node_tnid_end;
+	__le32 sch_qid2lnid_tdm_space_start;
+	__le32 sch_qid2lnid_tdm_space_size;
+	__le32 sch_qid2lnid_tpe_space_start;
+	__le32 sch_qid2lnid_tpe_space_size;
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_sch_node_param {
+	/*
+	 * Bit 0: sch_mode
+	 * Bit 1: sp_val (only available in SP mode)
+	 * Bit 2: node_type
+	 * Bit 3: pir
+	 * Bit 4: cir
+	 * Bit 5: tc value
+	 * Bit 6: port id
+	 * Bits 7-15: Reserved
+	 */
+	__le16 valid_section;
+	__le16 arb_mode; /* 0: WFQ 1: SP  2:WSP */
+	__le16 sp_val; /* only available in SP mode, range 0~7 */
+	__le16 node_type; /* node type */
+	__le16 pir; /* in 1/4000 multiplied by port rate */
+	__le16 cir; /* in 1/4000 multiplied by port rate */
+	__le16 tc_val; /* TC value, range 0~7, only available in TC node type */
+	__le16 port_id; /* port id  range 0~3 */
+	__le16 pir_factor_int;
+	__le16 pir_factor_df_int;
+	__le16 pir_factor_df_df;
+	u8 pad_0[2];
+	__le16 cir_factor_int;
+	__le16 cir_factor_df_int;
+	__le16 cir_factor_df_df;
+	u8 pad_1[2];
+} __rte_packed_end;
+
+#define NODE_SECTION_ARB_MODE_VALID		1
+#define NODE_SECTION_SP_VAL_VALID		2
+#define NODE_SECTION_NODE_TYPE_VALID		4
+#define NODE_SECTION_PIR_VALID			8
+#define NODE_SECTION_CIR_VALID			16
+#define NODE_SECTION_TC_VAL_VALID		32
+#define NODE_SECTION_PORT_ID_VALID		64
+
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_DEL_NODE_ONE */
+struct __rte_packed_begin nse_aqc_qos_sch_del_node_one {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 parent_tnid;
+	__le32 parent_suid;
+	__le32 parent_logic_idx_in_su;
+	__le32 flags;
+	__le32 child_tnid;
+	__le32 prev_sibling_tnid;
+	__le32 next_sibling_tnid;
+	__le32 prev_se;
+	__le32 next_se;
+
+	__le32 remain_sib_tail_child_se_cnt;
+	__le32 remain_sib_tail_child_se[14];
+	__le32 remain_sib_tail_child_se_new_ptr[14];
+	__le32 remain_sib_tail_child_se_new_idx[14];
+
+	__le32 remain_leaf_sib_qid2lnid_cnt;
+	__le32 remain_leaf_sib_qid2lnid[14];
+	__le32 remain_leaf_sib_qid2lnid_new_ptr[14];
+	__le32 remain_leaf_sib_qid2lnid_new_idx[14];
+	__le32 leaf_qid2lnid;
+	__le16 qid;
+	__le16 qid_type; /* QID_TYPE_XXX */
+} __rte_packed_end;
+
+#define QID_TYPE_LAN_TXQ		0x1
+#define QID_TYPE_RDMA_QSET		0x2
+
+/* the whole child SE is gonna deleted, child_seid = (child_tnid >> 1) */
+#define NODE_ONE_FLAG_DEL_CHILD_SE			BIT(0)
+#define NODE_ONE_FLAG_SUG_PREV_SIBLING_TNID		BIT(1)
+#define NODE_ONE_FLAG_SUG_NEXT_SIBLING_TNID		BIT(2)
+/* add a leaf node, otherwise, a non-leaf node */
+#define NODE_ONE_FLAG_LEAF				BIT(3)
+#define NODE_ONE_FLAG_PREV_SE				BIT(4)
+#define NODE_ONE_FLAG_NEXT_SE				BIT(5)
+#define NODE_ONE_FLAG_NEED_LOCK_PARENT_SE		BIT(6)
+#define NODE_ONE_FLAG_NEED_LOCK_PREV_SE			BIT(7)
+#define NODE_ONE_FLAG_DEL_CHILD_SE_POS_HEAD		BIT(8)
+#define NODE_ONE_FLAG_DEL_CHILD_SE_POS_MIDDLE		BIT(9)
+#define NODE_ONE_FLAG_DEL_CHILD_SE_POS_TAIL		BIT(10)
+#define NODE_ONE_FLAG_SU_BECOME_EMPTY			BIT(11)
+
+#define NODE_ONE_EXIST_SIB_TAIL_CHILD_SE_CNT_MAX	14
+#define NODE_ONE_EXIST_LEAF_SIB_QID2LNID_CNT_MAX	14
+
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_GET_SET_NODE_PARAM_ONE */
+struct __rte_packed_begin nse_aqc_qos_sch_get_set_node_param_one {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 tnid;
+	__le32 rw;
+	struct nse_sch_node_param sch_param;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_CONF_PIR */
+struct __rte_packed_begin nse_aqc_qos_sch_conf_pir {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 tnid;
+	__le16 op;
+	__le16 pir; /* not used */
+	u8 conf_status;
+	u8 pad_0;
+	__le16 available_pir; /* not used */
+	__le16 factor_int;
+	__le16 factor_df_int;
+	__le16 factor_df_df;
+	u8 pad_1[2];
+} __rte_packed_end;
+
+#define NSE_AQC_QOS_SCH_CONF_PIR_OP_SET		0x0
+#define NSE_AQC_QOS_SCH_CONF_PIR_OP_RESET	0x1
+
 struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg_type1 {
 	nse_aqc_generic_common_hdr_t hdr;
 	u8 rw;
@@ -396,6 +537,15 @@ enum nse_adminq_opc_category_switch_subcodes {
 	NSE_AQ_OPC_SET_FEATURE			= 0x31,
 	NSE_AQ_OPC_GET_FEATURE			= 0x32,
 	NSE_AQ_OPC_CATEGORY_SWITCH_MAX,
+};
+
+enum nse_adminq_opc_category_qos_subcodes {
+	NSE_AQ_OPC_QOS_SCH_RW_CTL			= 0x10,
+	NSE_AQ_OPC_QOS_SCH_PER_PF_INIT			= 0x11,
+	NSE_AQ_OPC_QOS_SCH_DEL_NODE_ONE			= 0x13,
+	NSE_AQ_OPC_QOS_SCH_GET_SET_NODE_PARAM_ONE	= 0x18,
+	NSE_AQ_OPC_QOS_SCH_CONF_PIR			= 0x1C,
+	NSE_AQ_OPC_CATEGORY_QOS_MAX,
 };
 
 enum nse_adminq_opc_category_lmac_phy_subcodes {

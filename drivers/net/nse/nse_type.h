@@ -24,6 +24,8 @@
 #define NSE_PF_RESET_WAIT_TIMEOUT_BASE		1000	/* 1000 x 10 ms = 10 s */
 #define NSE_RESET_WAIT_TICK			10	/* ms */
 
+#define NSE_MAX_TRAFFIC_CLASS	8
+
 #define NSE_VSI_INVAL_ID	0xFFFF
 /* this is static max-max value, sometimes should use nse_hw_conf->max_vsi_space */
 #define NSE_MAX_VSI		256
@@ -89,6 +91,8 @@ struct nse_devargs {
 	u32 force_ephy_ftype;
 	bool lan_tx_use_cq;
 	bool lan_tx_use_cq_for_vf;
+	bool bypass_sched;
+	u32 sch_tree_scheme;
 };
 
 /* Bus parameters */
@@ -180,10 +184,98 @@ struct nse_mac_info {
 	u8 wol_addr[ETH_ALEN];
 };
 
+#define NSE_SCHED_STATE_INIT	0x0
+#define NSE_SCHED_STATE_READY	0x1
+
+#define NSE_SCH_TREE_MAX_LAYERS_NUM	16
+#define NSE_SCH_TREE_SCHEME_6_LAYERS	6 /* Moonstone use 6 layer */
+#define NSE_SCH_TREE_SCHEME_7_LAYERS	7 /* used on Amber-FPGA only */
+#define NSE_SCH_TREE_SCHEME_8_LAYERS	8
+#define NSE_SCH_TREE_SCHEME_10_LAYERS	10
+
+struct nse_sched_node {
+	void *hw;
+	struct nse_sched_node *parent;
+	/* next sibling in the same layer, like in pi->sib_head */
+	struct nse_sched_node *layer_sibling;
+
+	struct list_head direct_children_list;
+	struct list_head direct_sibling;
+
+	u16 num_children;
+	u8 layer_id;
+	u32 tnid; /* seid = (tnid >> 1), idx_in_se = (tnid & 0x1) */
+	u32 suid;
+	u32 logic_idx_in_su;
+	u32 old_suid;
+	u32 old_logic_idx_in_su;
+	u32 flags;
+	u8 in_use; /* suspended or in use */
+
+	/* only make sense to LEAF-node */
+	u16 qid;
+	u16 qid_type;
+
+	u8 tc_num;
+	u8 owner;
+
+	struct nse_sch_node_param sch_param;
+};
+
+struct nse_sched_layer_info {
+	/* descriptive name of this layer, no actual use, only for display */
+	char layer_name[32];
+	u32 layer_id;
+	/* max children number of a node allowed in this layer */
+	u16 max_children;
+	u16 flags;
+};
+
+struct nse_sched_layer_bp {
+	const char *name;
+	u16 max_children;
+	u8 role;
+};
+
+struct nse_sched_info {
+	struct nse_lock sched_lock; /* protect access to TX Sched tree */
+	u8 sched_state;
+
+	/* Tx Scheduler values */
+	u16 layers_num;
+	struct nse_sched_layer_info layers_info[NSE_SCH_TREE_MAX_LAYERS_NUM];
+
+	u16 port_node_tnid;
+	u16 tc_node_tnid_start;
+	u16 tc_node_tnid_end;
+	u16 layer_id_sw_entry_point;
+	u16 layer_id_vsi;
+	u16 layer_id_qgrp;
+	u16 layer_id_leaf;
+	unsigned int node_space_start;
+	unsigned int node_space_size;
+
+	/* shortcut to layer_info->max_children[] */
+	u16 max_children[NSE_SCH_TREE_MAX_LAYERS_NUM];
+
+	struct nse_sched_node *root;	/* Root Node per Port */
+	struct nse_sched_node *port_node;
+	struct nse_sched_node *tc_nodes[NSE_MAX_TRAFFIC_CLASS];
+	struct nse_sched_node *layer_sibling_head[NSE_MAX_TRAFFIC_CLASS]
+					      [NSE_SCH_TREE_MAX_LAYERS_NUM];
+
+	/* u32 is not enough, should use u64 */
+	u64 max_bw_per_lan_port;	/* Kbps */
+	u64 max_bw_per_lan_channel;	/* Kbps */
+
+	u64 *factor_tbl;
+};
+
 struct nse_port_info {
 	struct nse_hw *hw;		/* back pointer to HW instance */
 	struct nse_mac_info mac;
 	struct nse_lmac_phy_info lmac_phy_info;
+	struct nse_sched_info sched_info;
 	u16 sw_id;
 	u16 pf_vf_num;
 	u8 lport;

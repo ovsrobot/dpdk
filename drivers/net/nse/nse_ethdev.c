@@ -21,6 +21,8 @@
 #define NSE_LMAC_PHY_FORCE_EPHY_FTYPE	"force_ephy_ftype"
 #define NSE_LAN_TX_USE_CQ_ARG		"lan_tx_use_cq"
 #define NSE_LAN_TX_USE_CQ_FOR_VF_ARG	"lan_tx_use_cq_for_vf"
+#define NSE_BYPASS_SCHED_ARG		"bypass_sched"
+#define NSE_SCH_TREE_SCHEME_ARG		"sch_tree_scheme"
 
 static const char * const nse_valid_devargs[] = {
 	NSE_HW_DEBUG_MASK_ARG,
@@ -30,6 +32,8 @@ static const char * const nse_valid_devargs[] = {
 	NSE_LMAC_PHY_FORCE_EPHY_FTYPE,
 	NSE_LAN_TX_USE_CQ_ARG,
 	NSE_LAN_TX_USE_CQ_FOR_VF_ARG,
+	NSE_BYPASS_SCHED_ARG,
+	NSE_SCH_TREE_SCHEME_ARG,
 	NULL
 };
 
@@ -137,6 +141,8 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 		{ NSE_LMAC_PHY_FORCE_EPHY_FTYPE, parse_u32_base10, &hw->devargs.force_ephy_ftype },
 		{ NSE_LAN_TX_USE_CQ_ARG, parse_bool, &hw->devargs.lan_tx_use_cq},
 		{ NSE_LAN_TX_USE_CQ_FOR_VF_ARG, parse_bool, &hw->devargs.lan_tx_use_cq_for_vf},
+		{ NSE_BYPASS_SCHED_ARG, parse_bool, &hw->devargs.bypass_sched},
+		{ NSE_SCH_TREE_SCHEME_ARG, parse_u32_base10, &hw->devargs.sch_tree_scheme},
 		{ NULL, NULL, NULL }
 	};
 
@@ -148,6 +154,8 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 	hw->devargs.force_ephy_ftype = 0;
 	hw->devargs.lan_tx_use_cq = 1;
 	hw->devargs.lan_tx_use_cq_for_vf = 0;
+	hw->devargs.bypass_sched = 0;
+	hw->devargs.sch_tree_scheme = NSE_SCH_TREE_SCHEME_10_LAYERS;
 
 	if (devargs == NULL)
 		return 0;
@@ -369,6 +377,8 @@ RTE_PMD_REGISTER_PARAM_STRING(net_nse,
 			      NSE_LMAC_PHY_FORCE_EPHY_FTYPE "=<0|1>"
 			      NSE_LAN_TX_USE_CQ_ARG "=<0|1>"
 			      NSE_LAN_TX_USE_CQ_FOR_VF_ARG "=<0|1>"
+			      NSE_BYPASS_SCHED_ARG "=<0|1>"
+			      NSE_SCH_TREE_SCHEME_ARG "=<8|10>"
 );
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);
