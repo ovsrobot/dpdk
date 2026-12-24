@@ -131,6 +131,63 @@ struct nse_tx_ring_meta {
 	u8 tc;		/* TC number that Tx queue belongs to */
 };
 
+struct nse_tx_offload_params {
+	u64 td_cmd_type_offset_bsz;
+	u64 td_tlen;
+	u32 cd_tunneling_params;
+	u16 cd_l2tag2;
+	u16 cd_control;
+	u64 cd_qw1;
+	u32 header_len;
+	u32 tx_flags;
+};
+
+#define NSE_TX_FLAGS_TSO		BIT(0)
+#define NSE_TX_FLAGS_VLAN	BIT(1)
+#define NSE_TX_FLAGS_VLAN_QINQ	BIT(2)
+#define NSE_TX_FLAGS_TCSUM	BIT(3)
+#define NSE_TX_FLAGS_IPV4	BIT(5)
+#define NSE_TX_FLAGS_IPV6	BIT(6)
+#define NSE_TX_FLAGS_TUNNEL	BIT(7)
+
+/* The default values of TSO MSS */
+#define NSE_MIN_TX_LEN			17
+#define NSE_MIN_TSO_MSS			88
+#define NSE_MAX_TSO_MSS			8088
+#define NSE_MAX_TSO_FRAME_SIZE		262144
+
+#define NSE_SUPPORT_TUNNEL_TYPES	(RTE_MBUF_F_TX_TUNNEL_IPIP | \
+					 RTE_MBUF_F_TX_TUNNEL_VXLAN | \
+					 RTE_MBUF_F_TX_TUNNEL_VXLAN_GPE | \
+					 RTE_MBUF_F_TX_TUNNEL_GENEVE | \
+					 RTE_MBUF_F_TX_TUNNEL_GRE)
+
+#define NSE_TX_CKSUM_OFFLOAD_MASK	(RTE_MBUF_F_TX_IPV4 | \
+					 RTE_MBUF_F_TX_IPV6 | \
+					 RTE_MBUF_F_TX_IP_CKSUM | \
+					 RTE_MBUF_F_TX_L4_MASK | \
+					 RTE_MBUF_F_TX_TCP_SEG | \
+					 RTE_MBUF_F_TX_UDP_SEG | \
+					 RTE_MBUF_F_TX_OUTER_IP_CKSUM | \
+					 RTE_MBUF_F_TX_OUTER_UDP_CKSUM)
+
+#define NSE_TX_OFFLOAD_MASK	(RTE_MBUF_F_TX_OUTER_IPV6 | \
+				 RTE_MBUF_F_TX_OUTER_IPV4 | \
+				 RTE_MBUF_F_TX_IPV6 | \
+				 RTE_MBUF_F_TX_IPV4 | \
+				 RTE_MBUF_F_TX_VLAN | \
+				 RTE_MBUF_F_TX_QINQ | \
+				 RTE_MBUF_F_TX_IP_CKSUM | \
+				 RTE_MBUF_F_TX_L4_MASK | \
+				 RTE_MBUF_F_TX_TCP_SEG | \
+				 RTE_MBUF_F_TX_UDP_SEG | \
+				 RTE_MBUF_F_TX_TUNNEL_MASK | \
+				 RTE_MBUF_F_TX_OUTER_IP_CKSUM | \
+				 RTE_MBUF_F_TX_OUTER_UDP_CKSUM)
+
+#define NSE_TX_OFFLOAD_NOTSUP_MASK \
+		(RTE_MBUF_F_TX_OFFLOAD_MASK ^ NSE_TX_OFFLOAD_MASK)
+
 int nse_rx_queue_start(struct rte_eth_dev *dev, u16 queue_id);
 int nse_rx_queue_stop(struct rte_eth_dev *dev, u16 queue_id);
 int nse_tx_queue_start(struct rte_eth_dev *dev, u16 queue_id);
@@ -154,11 +211,19 @@ void nse_free_queues(struct rte_eth_dev *dev);
 
 int nse_rx_queue_count(void *rx_queue);
 int nse_rx_descriptor_status(void *rx_queue, u16 offset);
+int nse_tx_descriptor_status(void *tx_queue, u16 offset);
 u16 nse_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, u16 nb_pkts);
 const u32 *nse_dev_supported_ptypes_get(struct rte_eth_dev *dev,
 					size_t *no_of_elements);
 void nse_set_rx_function(struct rte_eth_dev *dev);
 int nse_rx_burst_mode_get(struct rte_eth_dev *dev, u16 queue_id,
+			  struct rte_eth_burst_mode *mode);
+
+u16 nse_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, u16 nb_pkts);
+u16 nse_prep_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, u16 nb_pkts);
+void nse_set_tx_function(struct rte_eth_dev *dev);
+int nse_tx_done_cleanup(void *tx_queue, u32 free_cnt);
+int nse_tx_burst_mode_get(struct rte_eth_dev *dev, u16 queue_id,
 			  struct rte_eth_burst_mode *mode);
 
 #endif /* _NSE_RXTX_H_ */

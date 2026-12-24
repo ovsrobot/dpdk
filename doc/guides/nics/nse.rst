@@ -15,7 +15,9 @@ Features
 - Multiple queues for Tx and Rx
 - Buffer split on Rx
 - Packet type information
-- Scattered and gather for RX
+- Scattered and gather for TX and RX
+- Checksum offload
+- TSO offload
 
 Configuration
 -------------
@@ -94,3 +96,8 @@ be passed as part of EAL arguments. For example,
 
   Bitmask of descriptor cache modes: ``1`` enables Tx descriptor caching,
   ``2`` enables Rx descriptor caching and ``3`` enables both.
+
+- ``lan_tx_rs`` (default **1**)
+
+  Enable Tx report status optimization. When disabled, the RS bit is set
+  on the last descriptor of every packet.

@@ -27,6 +27,7 @@
 #define NSE_BYPASS_SCHED_ARG		"bypass_sched"
 #define NSE_SCH_TREE_SCHEME_ARG		"sch_tree_scheme"
 #define NSE_LAN_DESC_CACHE_ARG		"lan_desc_cache"
+#define NSE_LAN_TX_RS_ARG		"lan_tx_rs"
 
 static const char * const nse_valid_devargs[] = {
 	NSE_HW_DEBUG_MASK_ARG,
@@ -39,6 +40,7 @@ static const char * const nse_valid_devargs[] = {
 	NSE_BYPASS_SCHED_ARG,
 	NSE_SCH_TREE_SCHEME_ARG,
 	NSE_LAN_DESC_CACHE_ARG,
+	NSE_LAN_TX_RS_ARG,
 	NULL
 };
 
@@ -149,6 +151,7 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 		{ NSE_BYPASS_SCHED_ARG, parse_bool, &hw->devargs.bypass_sched},
 		{ NSE_SCH_TREE_SCHEME_ARG, parse_u32_base10, &hw->devargs.sch_tree_scheme},
 		{ NSE_LAN_DESC_CACHE_ARG, parse_u32_base10, &hw->devargs.lan_desc_cache},
+		{ NSE_LAN_TX_RS_ARG, parse_bool, &hw->devargs.lan_tx_rs},
 		{ NULL, NULL, NULL }
 	};
 
@@ -163,6 +166,7 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 	hw->devargs.bypass_sched = 0;
 	hw->devargs.sch_tree_scheme = NSE_SCH_TREE_SCHEME_10_LAYERS;
 	hw->devargs.lan_desc_cache = NSE_LAN_DESC_CACHE_RX;
+	hw->devargs.lan_tx_rs = 1;
 
 	if (devargs == NULL)
 		return 0;
@@ -227,10 +231,14 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 	dev->dev_ops = &nse_eth_dev_ops;
 	dev->rx_queue_count = nse_rx_queue_count;
 	dev->rx_descriptor_status = nse_rx_descriptor_status;
+	dev->tx_descriptor_status = nse_tx_descriptor_status;
 	dev->rx_pkt_burst = nse_recv_pkts;
+	dev->tx_pkt_burst = nse_xmit_pkts;
+	dev->tx_pkt_prepare = nse_prep_pkts;
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY) {
 		nse_set_rx_function(dev);
+		nse_set_tx_function(dev);
 		return 0;
 	}
 
@@ -448,6 +456,7 @@ nse_dev_start(struct rte_eth_dev *dev)
 		return -EIO;
 
 	nse_set_rx_function(dev);
+	nse_set_tx_function(dev);
 
 	ret = nse_start_queues(dev);
 	if (ret)
@@ -804,10 +813,12 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.rx_queue_release = nse_dev_rx_queue_release,
 	.tx_queue_setup = nse_dev_tx_queue_setup,
 	.tx_queue_release = nse_dev_tx_queue_release,
+	.tx_done_cleanup = nse_tx_done_cleanup,
 	.buffer_split_supported_hdr_ptypes_get = nse_buffer_split_supported_hdr_ptypes_get,
 	.rxq_info_get = nse_dev_rxq_info_get,
 	.txq_info_get = nse_dev_txq_info_get,
 	.rx_burst_mode_get = nse_rx_burst_mode_get,
+	.tx_burst_mode_get = nse_tx_burst_mode_get,
 	.fw_version_get = nse_fw_version_get,
 };
 
@@ -825,6 +836,7 @@ RTE_PMD_REGISTER_PARAM_STRING(net_nse,
 			      NSE_BYPASS_SCHED_ARG "=<0|1>"
 			      NSE_SCH_TREE_SCHEME_ARG "=<8|10>"
 			      NSE_LAN_DESC_CACHE_ARG "=<1|2|3>"
+			      NSE_LAN_TX_RS_ARG "=<0|1>"
 );
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);

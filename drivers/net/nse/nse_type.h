@@ -341,6 +341,7 @@ struct nse_devargs {
 	bool bypass_sched;
 	u32 sch_tree_scheme;
 	u32 lan_desc_cache;
+	bool lan_tx_rs;
 };
 
 /* Bus parameters */

@@ -377,7 +377,109 @@ struct __rte_packed_begin nse_tx_desc {
 } __rte_packed_end;
 
 /* @nse_tx_desc.cmd_type_offset_bsz */
-#define NSE_TXD_DD			BIT_ULL(0)
+#define NSE_TXD_DD				BIT_ULL(0)
+#define NSE_TXD_DTYPE_S				1
+#define NSE_TXD_DTYPE_M				BIT_ULL(1)
+#define NSE_TXD_L4TYPE_NONE			NSE_S(0x0ULL, 0x3ULL, 2)
+#define NSE_TXD_L4TYPE_TCP			NSE_S(0x1ULL, 0x3ULL, 2)
+#define NSE_TXD_L4TYPE_SCTP			NSE_S(0x2ULL, 0x3ULL, 2)
+#define NSE_TXD_L4TYPE_UDP			NSE_S(0x3ULL, 0x3ULL, 2)
+#define NSE_TXD_IIPT_NONE			NSE_S(0x0ULL, 0x3ULL, 4)
+#define NSE_TXD_IIPT_IPV6			NSE_S(0x1ULL, 0x3ULL, 4)
+#define NSE_TXD_IIPT_IPV4_NO_CSUM		NSE_S(0x2ULL, 0x3ULL, 4)
+#define NSE_TXD_IIPT_IPV4_CSUM			NSE_S(0x3ULL, 0x3ULL, 4)
+#define NSE_TXD_L4LEN(v)			NSE_S((v), 0xFULL, 6)
+#define NSE_TXD_L4LEN_MAX_IN_DWORD		0xF
+#define NSE_TXD_L4LEN_MAX_IN_BYTE		0x3C
+#define NSE_TXD_EOP				BIT_ULL(10)
+#define NSE_TXD_RS				BIT_ULL(11)
+#define NSE_TXD_L4CSUM				BIT_ULL(12)
+#define NSE_TXD_RSV_1				BIT_ULL(13)
+#define NSE_TXD_LOCAL_DATA			BIT_ULL(14)
+#define NSE_TXD_CC				BIT_ULL(15)
+#define NSE_TXD_TLEN(v)				NSE_S((v), 0x3FFFFULL, 16)
+#define NSE_TXD_MACLEN(v)			NSE_S((v), 0x7FULL, 34)
+#define NSE_TXD_CTX_MACLEN_MAX_IN_WORD		0x7F
+#define NSE_TXD_CTX_MACLEN_MAX_IN_BYTE		0xFE
+#define NSE_TXD_IPLEN(v)			NSE_S((v), 0x7FULL, 41)
+#define NSE_TXD_IPLEN_MAX_IN_DWORD		0x7F
+#define NSE_TXD_IPLEN_MAX_IN_BYTE		0x1FC
+#define NSE_TXD_RSV_2_S				48
+#define NSE_TXD_RSV_2_M				NSE_M(0x3ULL, 48)
+#define NSE_TXD_BSIZE(v)			NSE_S((v), 0x3FFFULL, 50)
+
+/* Tx Context Descriptor */
+struct __rte_packed_begin nse_tx_ctx_desc {
+	__le32 tunneling_params;
+	__le16 l2tag2;
+	__le16 control;
+	__le64 qw1;
+} __rte_packed_end;
+
+#define NSE_TXD_CTX_EIPT_NONE			NSE_S(0x0, 0x3, 0)
+#define NSE_TXD_CTX_EIPT_IPV6			NSE_S(0x1, 0x3, 0)
+#define NSE_TXD_CTX_EIPT_IPV4_NO_CSUM		NSE_S(0x2, 0x3, 0)
+#define NSE_TXD_CTX_EIPT_IPV4_CSUM		NSE_S(0x3, 0x3, 0)
+#define NSE_TXD_CTX_EIPLEN(v)			NSE_S((v), 0x7F, 2)
+#define NSE_TXD_CTX_EIPLEN_MAX_IN_DWORD		0x7F
+#define NSE_TXD_CTX_EIPLEN_MAX_IN_BYTE		0x1FC
+#define NSE_TXD_CTX_L4TUNT_NONE			NSE_S(0x0, 0x3, 9)
+#define NSE_TXD_CTX_L4TUNT_UDP			NSE_S(0x1, 0x3, 9)
+#define NSE_TXD_CTX_L4TUNT_GRE			NSE_S(0x2, 0x3, 9)
+#define NSE_TXD_CTX_L4TUNT_RSV			NSE_S(0x3, 0x3, 9)
+#define NSE_TXD_CTX_L4TUNLE(v)			NSE_S((v), 0x7F, 12)
+#define NSE_TXD_CTX_L4TUNLEN_MAX_IN_WORD	0x7F
+#define NSE_TXD_CTX_L4TUNLEN_MAX_IN_BYTE	0xFE
+#define NSE_TXD_CTX_DECTTL_S			19
+#define NSE_TXD_CTX_DECTTL_M			NSE_M(0xF, 19)
+#define NSE_TXD_CTX_L4T_CS_S			23
+#define NSE_TXD_CTX_L4T_CS_M			BIT(23)
+#define NSE_TXD_CTX_TSEC_S			0
+#define NSE_TXD_CTX_TSEC_M			BIT(0)
+#define NSE_TXD_CTX_PORTID_S			1
+#define NSE_TXD_CTX_PORTID_M			NSE_M(0x3, 1)
+#define NSE_TXD_CTX_CRCP_S			4
+#define NSE_TXD_CTX_CRCP_M			BIT(4)
+#define NSE_TXD_CTX_TLS_S			5
+#define NSE_TXD_CTX_TLS_M			BIT(5)
+#define NSE_TXD_CTX_TX_MD_S			6
+#define NSE_TXD_CTX_TX_MD_M			NSE_M(0xF, 6)
+#define NSE_TXD_CTX_TSYN_REG_S			10
+#define NSE_TXD_CTX_TSYN_REG_M			NSE_M(0x3F, 10)
+#define NSE_TXD_CTX_DTYPE_S			1
+#define NSE_TXD_CTX_DTYPE_M			BIT_ULL(1)
+#define NSE_TXQ_CTX_PORT_VLD_S			2
+#define NSE_TXQ_CTX_PORT_VLD_M			BIT_ULL(2)
+#define NSE_TXQ_CTX_PORT_LOCK_S			3
+#define NSE_TXQ_CTX_PORT_LOCK_M			BIT_ULL(3)
+#define NSE_TXD_CTX_TSO_S			4
+#define NSE_TXD_CTX_TSO_M			BIT_ULL(4)
+#define NSE_TXD_CTX_TSYN_S			5
+#define NSE_TXD_CTX_TSYN_M			BIT_ULL(5)
+#define NSE_TXD_CTX_IL2TAG2			BIT_ULL(6)
+#define NSE_TXD_CTX_IL2TAG_IL2H_S		7
+#define NSE_TXD_CTX_IL2TAG_IL2H_M		BIT_ULL(7)
+#define NSE_TXD_CTX_SWITCH_NONE			NSE_S(0x0ULL, 0x3ULL, 8)
+#define NSE_TXD_CTX_SWITCH_UPLINK		NSE_S(0x1ULL, 0x3ULL, 8)
+#define NSE_TXD_CTX_SWITCH_LOCAL		NSE_S(0x2ULL, 0x3ULL, 8)
+#define NSE_TXD_CTX_SWITCH_VSI			NSE_S(0x3ULL, 0x3ULL, 8)
+#define NSE_TXD_CTX_DEST_QUEUE_VLD_S		10
+#define NSE_TXD_CTX_DEST_QUEUE_VLD_M		BIT_ULL(10)
+#define NSE_TXD_CTX_DEST_QUEUE_S		11
+#define NSE_TXD_CTX_DEST_QUEUE_M		NSE_M(0x3FFULL, 11)
+#define NSE_TXD_CTX_DEST_VSI_S			21
+#define NSE_TXD_CTX_DEST_VSI_M			NSE_M(0xFFULL, 21)
+#define NSE_TXD_CTX_L2TAG1(v)			NSE_S((v), 0xFFFFULL, 30)
+#define NSE_TXD_CTX_IL2TAG1			BIT_ULL(46)
+#define NSE_TXD_CTX_MSS(v)			NSE_S((v), 0x3FFFULL, 50)
+#define NSE_TXD_CTX_MSS_MIN			88
+#define NSE_TXD_CTX_MSS_MAX			8088
+
+/* Values used with NSE_TXD_DTYPE_S or NSE_TXD_CTX_DTYPE_S. */
+enum nse_tx_desc_dtype_value {
+	NSE_TX_DESC_DTYPE_DATA		= 0x0ULL,
+	NSE_TX_DESC_DTYPE_CTX		= 0x1ULL,
+};
 
 /*****************************************************************************
  * LAN TXQ Context
@@ -572,6 +674,15 @@ struct __rte_packed_begin nse_lan_txq_ctx {
 struct __rte_packed_begin nse_lan_txcq_desc {
 	__le32 data;
 } __rte_packed_end;
+
+#define NSE_LAN_TXCQD_TXQ_ID(v)			NSE_G((v), 0x3FF, 0)
+#define NSE_LAN_TXCQD_GENERATION(v)		NSE_G((v), 0x1, 15)
+#define NSE_LAN_TXCQD_TX_HEAD(v)		NSE_G((v), 0x1FFF, 16)
+#define NSE_LAN_TXCQD_COMPLETION_TYPE_S		29
+#define NSE_LAN_TXCQD_COMPLETION_TYPE_M		NSE_M(0x7, 29)
+#define NSE_LAN_TXCQD_COMPLETION_TYPE_ITR	0x0
+#define NSE_LAN_TXCQD_COMPLETION_TYPE_RS	0x1
+
 
 /*****************************************************************************
  * LAN TXCQ Context
