@@ -252,6 +252,160 @@ struct __rte_packed_begin nse_aqc_get_sw_cfg {
 	struct nse_aqc_get_sw_cfg_resp_elem elems[0];
 } __rte_packed_end;
 
+/* struct for cmd: NSE_AQ_OPC_SET_PORT_PARAMS */
+struct __rte_packed_begin nse_aqc_set_port_params {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le16 cmd_flags;
+	__le16 bad_frame_vsi;
+	__le16 swid;
+	u8 pad[2];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_vsi_props {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le16 vsi_abs_num; /* absolute ID in LAN VSI space [0, 256) */
+	__le16 valid_sections;
+
+	/*
+	 * section: Switching
+	 */
+	union __rte_packed_begin {
+		struct __rte_packed_begin { /* for amber */
+			__le32 rpp_per_vsi_ctxt;
+			__le32 tpp_per_vsi_ctxt;
+		} __rte_packed_end;
+		struct __rte_packed_begin { /* for moonstone */
+			__le32 rsw_per_vsi_l2ctxt;
+		} __rte_packed_end;
+		__le32 sw_section_dummy;
+	} __rte_packed_end;
+
+	/*
+	 * section: PE (RDMA)
+	 */
+	u8 pe_flags;
+	u8 pad_2[3];
+
+	/*
+	 * section: "RXMAX"
+	 */
+	__le32	rxmax;
+
+	/*
+	 * section: "CTag Handling"
+	 */
+	__le16 ctag_port_based_tci;
+	__le16 ctag_host_insertion_mode;
+	__le16 ctag_port_based; /* TRUE or FALSE */
+	__le16 ctag_host_expose_mode;
+
+	/*
+	 * section: "STag Handling"
+	 */
+	__le16 stag_port_based_tci;
+	__le16 stag_host_insertion_mode;
+	__le16 stag_port_based; /* TRUE or FALSE */
+	__le16 stag_host_expose_mode;
+	__le16 stag_etype; /* 0x88A8, 0x8100, 0x9100(maybe not use) */
+	u8 pad_3[2];
+
+	/*
+	 * section: "PASID"
+	 */
+	union __rte_packed_begin {
+		struct __rte_packed_begin { /* for amber */
+			__le32 pasid_flags;
+			__le32 pasid_id;
+		} __rte_packed_end;
+		__le32 pasid_section_dummy;
+	} __rte_packed_end;
+} __rte_packed_end;
+
+/* @nse_aqc_vsi_props.valid_sections */
+#define NSE_AQ_VSI_PROP_SECTION_SW_VALID	BIT(0)
+#define NSE_AQ_VSI_PROP_SECTION_RXMAX_VALID	BIT(2)
+#define NSE_AQ_VSI_PROP_SECTION_CTAG_VALID	BIT(3)
+#define NSE_AQ_VSI_PROP_SECTION_STAG_VALID	BIT(4)
+#define NSE_AQ_VSI_PROP_SECTION_PASID_VALID	BIT(5)
+#define NSE_AQ_VSI_PROP_SECTION_PE_VALID	BIT(6)
+#define NSE_AQ_VSI_PROP_SECTION_VALID_ALL (NSE_AQ_VSI_PROP_SECTION_SW_VALID | \
+					   NSE_AQ_VSI_PROP_SECTION_RXMAX_VALID | \
+					   NSE_AQ_VSI_PROP_SECTION_CTAG_VALID | \
+					   NSE_AQ_VSI_PROP_SECTION_STAG_VALID | \
+					   NSE_AQ_VSI_PROP_SECTION_PASID_VALID | \
+					   NSE_AQ_VSI_PROP_SECTION_PE_VALID)
+/* @nse_aqc_vsi_props.rpp_per_vsi_ctxt */
+#define NSE_AQ_VSI_SW_FLAG_RPP_RX_PRUNE		BIT(1) /* vlan rx filter en bit */
+#define NSE_AQ_VSI_SW_FLAG_RPP_SRC_PRUNE	BIT(3)
+#define NSE_AQ_VSI_SW_FLAG_RPP_VSI_EN		BIT(4)
+#define NSE_AQ_VSI_SW_FLAG_RPP_OVS_MISS		BIT(8)
+#define NSE_AQ_VSI_SW_FLAG_RPP_DFLT_VSI		BIT(9)
+#define NSE_AQ_VSI_SW_FLAG_RPP_MAC_SRC_PRUNE	BIT(10) /* rpp mac src prune used by VEPA Bridge */
+#define NSE_AQ_VSI_SW_FLAG_RPP_MIRR_EN		BIT(15)
+#define NSE_AQ_VSI_SW_FLAG_RPP_MIRR_VSI_S(v)	NSE_S((v), 0xFF, 16)
+#define NSE_AQ_VSI_SW_FLAG_RPP_MIRR_VSI_G(v)	NSE_G((v), 0xFF, 16)
+#define NSE_AQ_VSI_SW_FLAG_RPP_SW_ID_S(v)	NSE_S((v), 0xFF, 24)
+#define NSE_AQ_VSI_SW_FLAG_RPP_SW_ID_G(v)	NSE_G((v), 0xFF, 24)
+
+/* @nse_aqc_vsi_props.tpp_per_vsi_ctxt */
+/* NSE_AQ_VSI_SW_FLAG_TPP_TX_PRUNE is hard-code to 0 in driver,
+ *  tx prune always do, tx prune en flag influence lan_dis only
+ */
+#define NSE_AQ_VSI_SW_FLAG_TPP_TX_PRUNE		BIT(0)
+#define NSE_AQ_VSI_SW_FLAG_TPP_RX_PRUNE		BIT(1) /* vlan rx filter en bit */
+#define NSE_AQ_VSI_SW_FLAG_TPP_ALLOW_DEST_OVRD	BIT(2)
+#define NSE_AQ_VSI_SW_FLAG_TPP_SRC_PRUNE	BIT(3)
+#define NSE_AQ_VSI_SW_FLAG_TPP_VSI_EN		BIT(4)
+#define NSE_AQ_VSI_SW_FLAG_TPP_LAN_ENA		BIT(5)
+#define NSE_AQ_VSI_SW_FLAG_TPP_TX_ALLOW_LB	BIT(6)
+#define NSE_AQ_VSI_SW_FLAG_TPP_RX_ALLOW_LB	BIT(7)
+#define NSE_AQ_VSI_SW_FLAG_TPP_OVS_MISS		BIT(8)
+#define NSE_AQ_VSI_SW_FLAG_TPP_MAC_ANTI_SPOOF	BIT(10)
+#define NSE_AQ_VSI_SW_FLAG_TPP_VLAN_ANTI_SPOOF	BIT(11)
+#define NSE_AQ_VSI_SW_FLAG_TPP_MIRR_EN		BIT(15)
+#define NSE_AQ_VSI_SW_FLAG_TPP_MIRR_VSI_S(v)	NSE_S((v), 0xFF, 16)
+#define NSE_AQ_VSI_SW_FLAG_TPP_MIRR_VSI_G(v)	NSE_G((v), 0xFF, 16)
+#define NSE_AQ_VSI_SW_FLAG_TPP_SW_ID_S(v)	NSE_S((v), 0xFF, 24)
+#define NSE_AQ_VSI_SW_FLAG_TPP_SW_ID_G(v)	NSE_G((v), 0xFF, 24)
+
+/* @nse_aqc_vsi_props.rsw_per_vsi_l2ctxt */
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_UPE		BIT(0) /* Unicast promiscuous enable */
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_MPE		BIT(1) /* Multicast promiscuous enable */
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_BAM		BIT(2) /* Broadcast accept mode enable */
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_VPE		BIT(3) /* VLAN promiscuous enable */
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_VACCEPT		BIT(4)
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_AUPE		BIT(5)
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_RX_DEF		BIT(6)
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_MAC_SRC_PRUNE	BIT(7)
+#define NSE_AQ_VSI_L2_CTRL_FLAG_RSW_EG_MIRROR		BIT(8)
+
+#define NSE_AQ_VSI_CTAG_HOST_INSERTION_MODE_RSVD		0x00
+#define NSE_AQ_VSI_CTAG_HOST_INSERTION_MODE_ACCEPT_UNTAGGED	0x01
+#define NSE_AQ_VSI_CTAG_HOST_INSERTION_MODE_ACCEPT_TAGGED	0x02
+#define NSE_AQ_VSI_CTAG_HOST_INSERTION_MODE_ACCEPT_ALL		0x03
+#define NSE_AQ_VSI_CTAG_HOST_EXPOSE_MODE_SHOW_ALL_IN_DESC	0x00
+#define NSE_AQ_VSI_CTAG_HOST_EXPOSE_MODE_SHOW_UP_IN_DESC	0x01
+#define NSE_AQ_VSI_CTAG_HOST_EXPOSE_MODE_SHOW_NONE		0x02
+#define NSE_AQ_VSI_CTAG_HOST_EXPOSE_MODE_DO_NOTHING		0x03
+
+#define NSE_AQ_VSI_STAG_HOST_INSERTION_MODE_RSVD		0x00
+#define NSE_AQ_VSI_STAG_HOST_INSERTION_MODE_ACCEPT_UNTAGGED	0x01
+#define NSE_AQ_VSI_STAG_HOST_INSERTION_MODE_ACCEPT_TAGGED	0x02
+#define NSE_AQ_VSI_STAG_HOST_INSERTION_MODE_ACCEPT_ALL		0x03
+#define NSE_AQ_VSI_STAG_HOST_EXPOSE_MODE_SHOW_ALL_IN_DESC	0x00
+#define NSE_AQ_VSI_STAG_HOST_EXPOSE_MODE_SHOW_UP_IN_DESC	0x01
+#define NSE_AQ_VSI_STAG_HOST_EXPOSE_MODE_SHOW_NONE		0x02
+#define NSE_AQ_VSI_STAG_HOST_EXPOSE_MODE_DO_NOTHING		0x03
+
+/* struct for cmd: NSE_AQ_OPC_SWITCH_RPP_SET_BYPASS */
+struct __rte_packed_begin nse_aqc_switch_rpp_set_bypass {
+	nse_aqc_generic_common_hdr_t hdr;
+
+	/* boolean: bypass RPP or not, TRUE for bypass, FALSE for not bypass */
+	__le32 rpp_bypass;
+	__le32 ll_ctrl_val;
+} __rte_packed_end;
+
 struct __rte_packed_begin nse_aqc_sw_feature_elem {
 	__le16 feature; /* feature type */
 	__le16 param;  /* feature parameter, per feature type */
@@ -338,6 +492,28 @@ struct __rte_packed_begin nse_sch_node_param {
 #define NODE_SECTION_CIR_VALID			16
 #define NODE_SECTION_TC_VAL_VALID		32
 #define NODE_SECTION_PORT_ID_VALID		64
+#define NODE_ARB_MODE_WFQ			0
+#define NODE_ARB_MODE_SP			1
+#define NODE_ARB_MODE_WSP			2
+#define NODE_TYPE_LEAF				0
+#define NODE_TYPE_PARENT			1
+#define NODE_TYPE_LEAF_TC			2
+#define NODE_TYPE_ROOT				3
+
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_ADD_NODE_ONE */
+struct __rte_packed_begin nse_aqc_qos_sch_add_node_one {
+	nse_aqc_generic_common_hdr_t hdr;
+
+	__le32 parent_tnid;
+	__le32 parent_suid;
+	__le32 parent_logic_idx_in_su;
+	__le32 flags;
+	__le32 new_child_tnid; /* FW write back allocate node TNID to here */
+	__le32 prev_sibling_tnid;
+	__le32 next_sibling_tnid;
+	__le32 leaf_node_qid;
+	struct nse_sch_node_param sch_param;
+} __rte_packed_end;
 
 /* struct for cmd: NSE_AQ_OPC_QOS_SCH_DEL_NODE_ONE */
 struct __rte_packed_begin nse_aqc_qos_sch_del_node_one {
@@ -369,6 +545,7 @@ struct __rte_packed_begin nse_aqc_qos_sch_del_node_one {
 #define QID_TYPE_LAN_TXQ		0x1
 #define QID_TYPE_RDMA_QSET		0x2
 
+#define NODE_ONE_FLAG_SUG_CHILD_TNID			BIT(0)
 /* the whole child SE is gonna deleted, child_seid = (child_tnid >> 1) */
 #define NODE_ONE_FLAG_DEL_CHILD_SE			BIT(0)
 #define NODE_ONE_FLAG_SUG_PREV_SIBLING_TNID		BIT(1)
@@ -386,6 +563,17 @@ struct __rte_packed_begin nse_aqc_qos_sch_del_node_one {
 
 #define NODE_ONE_EXIST_SIB_TAIL_CHILD_SE_CNT_MAX	14
 #define NODE_ONE_EXIST_LEAF_SIB_QID2LNID_CNT_MAX	14
+
+/* struct for cmd: NSE_AQ_OPC_QOS_SCH_SUSPEND_RESUME_NODE_ONE */
+struct __rte_packed_begin nse_aqc_qos_sch_suspend_resume_node_one {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le16 suspend; /* 1 for suspend, 0 for resume */
+	__le16 resume_state;
+	__le32 tnid;
+} __rte_packed_end;
+
+#define RESUME_STATE_EIR	0x2
+#define RESUME_STATE_CIR	0x3
 
 /* struct for cmd: NSE_AQ_OPC_QOS_SCH_GET_SET_NODE_PARAM_ONE */
 struct __rte_packed_begin nse_aqc_qos_sch_get_set_node_param_one {
@@ -496,6 +684,32 @@ struct __rte_packed_begin nse_aqc_conf_tdm_legacy_wb_mode {
 	u32 val;
 } __rte_packed_end;
 
+/* struct for cmd: NSE_AQ_OPC_RSS_GET_CTL */
+/* struct for cmd: NSE_AQ_OPC_RSS_SET_CTL */
+struct __rte_packed_begin nse_aqc_rss_get_set_ctl {
+	nse_aqc_generic_common_hdr_t hdr;
+
+	__le32 ctl;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_RSS_GET_KEY */
+/* struct for cmd: NSE_AQ_OPC_RSS_SET_KEY */
+struct __rte_packed_begin nse_aqc_rss_get_set_key {
+	nse_aqc_generic_common_hdr_t hdr;
+
+	__le32 key[10];
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_RSS_GET_LUT */
+/* struct for cmd: NSE_AQ_OPC_RSS_SET_LUT */
+struct __rte_packed_begin nse_aqc_rss_get_set_lut {
+	nse_aqc_generic_common_hdr_t hdr;
+
+	__le16 lut_start;
+	__le16 lut_size;
+	__le16 lut_data[0]; /* actual size is determined by lut_size */
+} __rte_packed_end;
+
 enum nse_adminq_opc_category {
 	NSE_AQ_OPC_CATEGORY_BASIC	= 0x0,
 	NSE_AQ_OPC_CATEGORY_MISC	= 0x1,
@@ -532,8 +746,12 @@ enum nse_adminq_opc_category_misc_subcodes {
 
 enum nse_adminq_opc_category_switch_subcodes {
 	NSE_AQ_OPC_GET_SW_CFG			= 0x0,
+	NSE_AQ_OPC_SET_PORT_PARAMS		= 0x1,
+	NSE_AQ_OPC_CFG_VSI			= 0x2,
+	NSE_AQ_OPC_FREE_VSI			= 0x4,
 	NSE_AQ_OPC_CLEAR_PF_CFG			= 0x5,
 	NSE_AQ_OPC_GET_COUNTER			= 0x24,
+	NSE_AQ_OPC_SWITCH_RPP_SET_BYPASS	= 0x30,
 	NSE_AQ_OPC_SET_FEATURE			= 0x31,
 	NSE_AQ_OPC_GET_FEATURE			= 0x32,
 	NSE_AQ_OPC_CATEGORY_SWITCH_MAX,
@@ -542,7 +760,9 @@ enum nse_adminq_opc_category_switch_subcodes {
 enum nse_adminq_opc_category_qos_subcodes {
 	NSE_AQ_OPC_QOS_SCH_RW_CTL			= 0x10,
 	NSE_AQ_OPC_QOS_SCH_PER_PF_INIT			= 0x11,
+	NSE_AQ_OPC_QOS_SCH_ADD_NODE_ONE			= 0x12,
 	NSE_AQ_OPC_QOS_SCH_DEL_NODE_ONE			= 0x13,
+	NSE_AQ_OPC_QOS_SCH_SUSPEND_RESUME_NODE_ONE	= 0x14,
 	NSE_AQ_OPC_QOS_SCH_GET_SET_NODE_PARAM_ONE	= 0x18,
 	NSE_AQ_OPC_QOS_SCH_CONF_PIR			= 0x1C,
 	NSE_AQ_OPC_CATEGORY_QOS_MAX,
@@ -557,6 +777,16 @@ enum nse_adminq_opc_category_lan_subcodes {
 	NSE_AQ_OPC_SET_TSO_HSB				= 0xB,
 	NSE_AQ_OPC_CONF_TDM_LEGACY_WB_MODE		= 0x16,
 	NSE_AQ_OPC_CATEGORY_LAN_MAX,
+};
+
+enum nse_adminq_opc_category_rcf_subcodes {
+	NSE_AQ_OPC_RSS_GET_CTL			= 0x0,
+	NSE_AQ_OPC_RSS_SET_CTL			= 0x1,
+	NSE_AQ_OPC_RSS_GET_KEY			= 0x2,
+	NSE_AQ_OPC_RSS_SET_KEY			= 0x3,
+	NSE_AQ_OPC_RSS_GET_LUT			= 0x4,
+	NSE_AQ_OPC_RSS_SET_LUT			= 0x5,
+	NSE_AQ_OPC_CATEGORY_RCF_MAX,
 };
 
 #define NSE_SQ_CMD_RETRY_INTERVAL_US_MAX	100000	/* 100 ms */

@@ -61,4 +61,11 @@ static inline bool is_forward_twin(u32 prev_tnid, u32 next_tnid)
 int nse_sched_init(struct nse_hw *hw);
 void nse_sched_cleanup_all(struct nse_hw *hw);
 
+struct nse_sched_node *nse_sched_get_tc_node(struct nse_sched_info *si, u8 tc);
+int
+nse_sched_cfg_vsi(struct nse_sched_info *si, struct nse_sched_node *tc_node,
+		  u16 vsi_handle, u8 tc, u16 maxqs, u8 owner, bool enable);
+int
+nse_sched_rm_vsi_cfg(struct nse_hw *hw, u16 vsi_handle, u8 owner);
+
 #endif /* _NSE_SCHED_H_ */

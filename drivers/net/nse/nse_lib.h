@@ -4,6 +4,71 @@
 #ifndef _NSE_LIB_H_
 #define _NSE_LIB_H_
 
+#define NSE_INVAL_IRQ_ID	0xFFFF
+
+#define NSE_RES_VALID_BIT	0x8000
+
+#define NSE_VLAN_TX_FLAG_TAG_LOC_L2TAG1		BIT(0)
+#define NSE_VLAN_TX_FLAG_TAG_LOC_L2TAG2		BIT(1)
+
+#define NSE_VSI_RSS_CTL_EN			BIT(0)
+#define NSE_VSI_RSS_CTL_RSSBIT(v)		NSE_S((v), 0xF, 4)
+#define NSE_VSI_RSS_CTL_FIRST_LUT(v)		NSE_S((v), 0xFFF, 8)
+
+#define NSE_VSI_RSS_CTL_ALG_S			24
+#define NSE_VSI_RSS_CTL_ALG_M			NSE_M(0xFF, 24)
+
+#define NSE_VSI_RSS_CTL_ALG_IPV4_TCP		BIT(24)
+#define NSE_VSI_RSS_CTL_ALG_IPV4		BIT(25)
+#define NSE_VSI_RSS_CTL_ALG_IPV4_SCTP		BIT(26)
+#define NSE_VSI_RSS_CTL_ALG_IPV6_SCTP		BIT(27)
+#define NSE_VSI_RSS_CTL_ALG_IPV6		BIT(28)
+#define NSE_VSI_RSS_CTL_ALG_IPV6_TCP		BIT(29)
+#define NSE_VSI_RSS_CTL_ALG_IPV4_UDP		BIT(30)
+#define NSE_VSI_RSS_CTL_ALG_IPV6_UDP		BIT(31)
+
+enum nse_res_irq_id {
+	NSE_RES_IRQ_ID_MISC			= 0x0,
+	NSE_RES_IRQ_ID_RDMA			= 0x1,
+	NSE_RES_IRQ_ID_NONVF_VSI_BASE		= 0x100,
+};
+
+enum nse_res_vsi_id {
+	NSE_RES_VSI_ID_PF			= 0x0,
+	NSE_RES_VSI_ID_OFFLOAD_MACVLAN_BASE	= 0x100,
+	NSE_RES_VSI_ID_SWITCHDEV_CTRL		= 0x200,
+	NSE_RES_VSI_ID_LB			= 0x201,
+	NSE_RES_VSI_ID_VF_BASE			= 0x400, /* max 256 per-PF */
+};
+
+enum nse_res_lan_rxq_id {
+	NSE_RES_LAN_RXQ_ID_PF			= 0x0,
+	NSE_RES_LAN_RXQ_ID_OFFLOAD_MACVLAN_BASE	= 0x100,
+	NSE_RES_LAN_RXQ_ID_SWITCHDEV_CTRL	= 0x200,
+	NSE_RES_LAN_RXQ_ID_LB			= 0x201,
+	NSE_RES_LAN_RXQ_ID_FDIR_DROP_Q		= 0x202,
+	NSE_RES_LAN_RXQ_ID_VF_BASE		= 0x400, /* max 256 per-PF */
+};
+
+enum nse_res_lan_txq_id {
+	NSE_RES_LAN_TXQ_ID_PF			= 0x0, /* ID used for PF VSI's regular-txq */
+	NSE_RES_LAN_TXQ_ID_PF_XDP		= 0x1, /* ID used for PF VSI's xdp-txq */
+	NSE_RES_LAN_TXQ_ID_OFFLOAD_MACVLAN_BASE	= 0x100,
+	NSE_RES_LAN_TXQ_ID_SWITCHDEV_CTRL	= 0x200,
+	NSE_RES_LAN_TXQ_ID_LB			= 0x201,
+	NSE_RES_LAN_TXQ_ID_FDIR_DROP_Q		= 0x202,
+	NSE_RES_LAN_TXQ_ID_VF_BASE		= 0x400, /* max 256 per-PF */
+};
+
+enum nse_res_lan_txcq_id {
+	NSE_RES_LAN_TXCQ_ID_NONVF_VSI_BASE	= 0x100,
+	NSE_RES_LAN_TXCQ_ID_VF_BASE		= 0x200,
+};
+
+#define nse_for_each_vsi(pf, i) \
+	for ((i) = 0; (i) < (pf)->vsi_space_size; (i)++)
+
+const char *nse_vsi_type_str(enum nse_vsi_type vsi_type);
 int nse_init_vsi_scheme(struct nse_pf *pf);
 void nse_clear_vsi_scheme(struct nse_pf *pf);
 int nse_init_lanq_scheme(struct nse_pf *pf);
@@ -12,5 +77,15 @@ int nse_init_rss_scheme(struct nse_pf *pf);
 void nse_clear_rss_scheme(struct nse_pf *pf);
 int nse_init_interrupt_scheme(struct nse_pf *pf);
 void nse_clear_interrupt_scheme(struct nse_pf *pf);
+bool nse_is_vsi_valid(struct nse_hw *hw, u16 vsi_handle);
+u16 nse_get_hw_vsi_num(struct nse_hw *hw, u16 vsi_handle);
+struct nse_vsi_ctx *nse_get_vsi_ctx(struct nse_hw *hw, u16 vsi_handle);
+void nse_vsi_release_all(struct nse_pf *pf);
+int nse_setup_pf_sw(struct nse_pf *pf);
+
+int nse_vsi_update_switch(struct nse_vsi *vsi,
+			  void (*fill)(struct nse_vsi_ctx *));
+void nse_vsi_l2_ctrl_set_rx_bam(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_clear_rx_bam(struct nse_vsi_ctx *ctx);
 
 #endif /* !_NSE_LIB_H_ */

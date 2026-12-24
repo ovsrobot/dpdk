@@ -8,6 +8,7 @@
 #include "nse_hw_conf_am_asic.h"
 #include "nse_hw_conf_am_fpga.h"
 #include "nse_hw_conf_ms.h"
+#include "nse_lib.h"
 
 static int
 nse_sched_aqc_rw_ctl(struct nse_hw *hw, u32 rw_flag, u32 *sch_ctl_val)
@@ -1151,6 +1152,63 @@ static int nse_sched_set_port_node_pir(struct nse_hw *hw)
 	return status;
 }
 
+static void nse_link_parent_child(struct nse_sched_node *parent,
+				  struct nse_sched_node *child,
+				  struct nse_sched_node *prev_sibling)
+{
+	struct nse_sched_node *n;
+	u32 suid = 0;
+
+	child->parent = parent;
+	parent->num_children++;
+
+	if (!prev_sibling) /* new_child is new big_brother */
+		list_add(&child->direct_sibling, &parent->direct_children_list);
+	else /* add after prev_sibling */
+		list_add(&child->direct_sibling, &prev_sibling->direct_sibling);
+
+	/* Current big-brother, might be newly added child
+	 * Get its SU.
+	 */
+	n = list_first_entry(&parent->direct_children_list,
+			     struct nse_sched_node, direct_sibling);
+	suid = n->tnid >> 1;
+
+	list_for_each_entry(n, &parent->direct_children_list, direct_sibling) {
+		n->old_suid = n->suid;
+		n->old_logic_idx_in_su = n->logic_idx_in_su;
+		n->suid = suid;
+
+		if (n->direct_sibling.prev != &parent->direct_children_list)
+			prev_sibling = list_prev_entry(n, direct_sibling);
+		else
+			prev_sibling = NULL;
+
+		if (!prev_sibling) { /* n is big_brother */
+			n->logic_idx_in_su = n->tnid & 0x1;
+		} else if (is_forward_twin(prev_sibling->tnid, n->tnid)) {
+			n->logic_idx_in_su = prev_sibling->logic_idx_in_su + 1;
+		} else if (!(prev_sibling->tnid & 0x1)) {
+			/* prev_sibling is node-0 in prev_SE */
+			n->logic_idx_in_su = prev_sibling->logic_idx_in_su +
+						((n->tnid & 0x1) ? 3 : 2);
+		} else {
+			/* prev_sibling is node-1 in prev_SE */
+			n->logic_idx_in_su = prev_sibling->logic_idx_in_su +
+						((n->tnid & 0x1) ? 2 : 1);
+		}
+
+		/* newly add child have its old = new,
+		 * because it does not have any children for now,
+		 * then no need to update last children SE's NXT_PTR
+		 */
+		if (n == child) {
+			n->old_suid = n->suid;
+			n->old_logic_idx_in_su = n->logic_idx_in_su;
+		}
+	}
+}
+
 static void nse_unlink_parent_child(struct nse_sched_node *parent,
 				    struct nse_sched_node *child)
 {
@@ -1786,4 +1844,1020 @@ void nse_sched_cleanup_all(struct nse_hw *hw)
 
 	nse_sched_clear_port(hw);
 	nse_sched_clear_layers_info(hw);
+}
+
+struct nse_sched_node *nse_sched_get_tc_node(struct nse_sched_info *si, u8 tc)
+{
+	if (!si->root)
+		return NULL;
+
+	return si->tc_nodes[tc];
+}
+
+static struct nse_sched_node *
+nse_sched_get_vsi_node(struct nse_sched_info *si, struct nse_sched_node *tc_node,
+		       u16 vsi_handle)
+{
+	u8 vsi_layer = si->layer_id_vsi;
+	struct nse_sched_node *node;
+
+	node = nse_sched_get_first_node(si, tc_node, vsi_layer);
+
+	/* Check whether it already exists */
+	while (node) {
+		if (node->vsi_handle == vsi_handle)
+			return node;
+		node = node->layer_sibling;
+	}
+
+	return node;
+}
+
+static void
+nse_dump_aqc_suspend_resume_node_one(struct nse_hw *hw,
+				     struct nse_aqc_qos_sch_suspend_resume_node_one *cmd_data)
+{
+	nse_info(hw, "issue aq-cmd: NSE_AQ_OPC_QOS_SCH_SUSPEND_RESUME_NODE_ONE, cmd_data:");
+	nse_info(hw, "\t suspend=%d", le16_to_cpu(cmd_data->suspend));
+	nse_info(hw, "\t resume_state=%d", le16_to_cpu(cmd_data->resume_state));
+	nse_info(hw, "\t tnid=%d", le32_to_cpu(cmd_data->tnid));
+}
+
+static int
+nse_sched_aqc_suspend_resume_node_one(struct nse_hw *hw,
+				      struct nse_aqc_qos_sch_suspend_resume_node_one *cmd_data)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_QOS,
+			      NSE_AQ_OPC_QOS_SCH_SUSPEND_RESUME_NODE_ONE);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data->hdr, NSE_VSI_INVAL_ID);
+
+	if (hw->debug_mask & NSE_DBG_SCHED_AQC)
+		nse_dump_aqc_suspend_resume_node_one(hw, cmd_data);
+
+	return nse_aq_send_cmd(hw, &desc, cmd_data, sizeof(*cmd_data));
+}
+
+static int nse_sched_suspend_node_one(struct nse_hw *hw, u32 tnid)
+{
+	struct nse_aqc_qos_sch_suspend_resume_node_one cmd_data;
+
+	memset(&cmd_data, 0, sizeof(cmd_data));
+
+	cmd_data.suspend = cpu_to_le16(1);
+	cmd_data.tnid = cpu_to_le32(tnid);
+
+	return nse_sched_aqc_suspend_resume_node_one(hw, &cmd_data);
+}
+
+static int nse_sched_resume_node_one(struct nse_hw *hw, u32 tnid)
+{
+	struct nse_aqc_qos_sch_suspend_resume_node_one cmd_data;
+
+	memset(&cmd_data, 0, sizeof(cmd_data));
+
+	cmd_data.suspend = 0;
+	cmd_data.tnid = cpu_to_le32(tnid);
+	cmd_data.resume_state = cpu_to_le16(RESUME_STATE_EIR);
+
+	return nse_sched_aqc_suspend_resume_node_one(hw, &cmd_data);
+}
+
+/**
+ * nse_sched_calc_vsi_support_nodes - calculate number of VSI support nodes
+ * @si: Tx sched information structure
+ * @tc_node: pointer to TC node
+ * @num_nodes: pointer to num nodes array
+ *
+ * This function calculates the number of supported nodes needed to add this
+ * VSI into Tx tree including the VSI, parent and intermediate nodes in below
+ * layers
+ */
+static void
+nse_sched_calc_vsi_support_nodes(struct nse_sched_info *si,
+				 struct nse_sched_node *tc_node, u16 *num_nodes)
+{
+	struct nse_hw *hw = tc_node->hw;
+	struct nse_sched_node *node;
+	u16 vsil, i;
+
+	vsil = si->layer_id_vsi;
+	for (i = vsil; i >= si->layer_id_sw_entry_point; i--) {
+		/* Add intermediate nodes if TC has no children and
+		 * need at least one node for VSI
+		 */
+		if (!tc_node->num_children || i == vsil) {
+			num_nodes[i]++;
+		} else {
+			/* If intermediate nodes are reached max children
+			 * then add a new one.
+			 */
+			node = nse_sched_get_first_node(si, tc_node, (u8)i);
+			/* scan all the siblings */
+			while (node) {
+				if (node->num_children <
+				    si->max_children[i])
+					break;
+				node = node->layer_sibling;
+			}
+
+			/* tree has one intermediate node to add this new VSI.
+			 * So no need to calculate supported nodes for below
+			 * layers.
+			 */
+			if (node)
+				break;
+			/* all the nodes are full, allocate a new one */
+			num_nodes[i]++;
+		}
+	}
+
+	nse_debug(hw, NSE_DBG_SCHED, "[%s] computes num_nodes[] =", __func__);
+	for (i = si->layer_id_sw_entry_point; i <= vsil; i++)
+		nse_debug(hw, NSE_DBG_SCHED,
+			  "\t num_nodes[layer_id = %d (%s)] = %d",
+			  i, si->layers_info[i].layer_name, num_nodes[i]);
+}
+
+static void
+nse_sched_fill_cmd_data_add_node_one(struct nse_aqc_qos_sch_add_node_one *cmd_data,
+				     struct nse_sched_node *parent,
+				     struct nse_sched_node **prev_sibling_pptr,
+				     bool is_leaf, u16 qid)
+{
+	struct nse_sched_node *prev_sibling = NULL, *next_sibling = NULL, *cur = NULL;
+	bool exist_free_twin = false;
+	u32 new_child_tnid = 0;
+	u32 leaf_node_qid;
+
+	/* determine if can allocate a free twin-node of an existing node */
+
+	if (!parent->num_children) {
+		exist_free_twin = false;
+		prev_sibling = NULL;
+		next_sibling = NULL;
+
+		goto fill_cmd;
+	}
+
+	list_for_each_entry(cur, &parent->direct_children_list, direct_sibling) {
+		prev_sibling = NULL;
+		next_sibling = NULL;
+
+		if (!(cur->tnid & 0x1)) {
+			if (list_is_last(&cur->direct_sibling,
+					 &parent->direct_children_list)) {
+				exist_free_twin = true;
+				/* my twin-node-1 */
+				new_child_tnid = cur->tnid + 1;
+				/* new_child have prev_sibling, that is me as twin-node-0 */
+				prev_sibling = cur;
+				/* new_child have no next_silbing */
+				next_sibling = NULL;
+				break;
+			}
+
+			next_sibling = list_next_entry(cur, direct_sibling);
+
+			if (next_sibling->tnid != (cur->tnid + 1)) {
+				exist_free_twin = true;
+				/* my twin-node-1 */
+				new_child_tnid = cur->tnid + 1;
+				/* new_child would have prev_sibling, that is me as twin-node-0 */
+				prev_sibling = cur;
+				/* new_child would grab my next_sibling */
+				break;
+			}
+
+			exist_free_twin = false;
+		} else {
+			if (list_is_first(&cur->direct_sibling,
+					  &parent->direct_children_list)) {
+				exist_free_twin = true;
+				/* my twin-node-0 */
+				new_child_tnid = cur->tnid - 1;
+				/* new_child have no prev_sibling */
+				prev_sibling = NULL;
+				/* new_child have next_silbing, that is me as twin-node-1 */
+				next_sibling = cur;
+				break;
+			}
+
+			prev_sibling = list_prev_entry(cur, direct_sibling);
+			if (prev_sibling->tnid != (cur->tnid - 1)) {
+				exist_free_twin = true;
+				/* my twin-node-0 */
+				new_child_tnid = cur->tnid - 1;
+				/* new_child would grabe my prev_sibling */
+				next_sibling = cur;
+			} else {
+				exist_free_twin = false;
+			}
+		}
+	}
+
+fill_cmd:
+	/* fill in aq-cmd buff */
+	cmd_data->parent_tnid = cpu_to_le32(parent->tnid);
+	cmd_data->parent_suid = cpu_to_le32(parent->suid);
+	cmd_data->parent_logic_idx_in_su = cpu_to_le32(parent->logic_idx_in_su);
+
+	if (exist_free_twin) {
+		cmd_data->flags |= cpu_to_le32(NODE_ONE_FLAG_SUG_CHILD_TNID);
+		cmd_data->new_child_tnid = cpu_to_le32(new_child_tnid);
+
+		if (prev_sibling) {
+			cmd_data->flags |= cpu_to_le32(NODE_ONE_FLAG_SUG_PREV_SIBLING_TNID);
+			cmd_data->prev_sibling_tnid = cpu_to_le32(prev_sibling->tnid);
+		}
+		if (next_sibling) {
+			cmd_data->flags |= cpu_to_le32(NODE_ONE_FLAG_SUG_NEXT_SIBLING_TNID);
+			cmd_data->next_sibling_tnid = cpu_to_le32(next_sibling->tnid);
+		}
+	} else {
+		if (parent->num_children) {
+			prev_sibling = list_last_entry(&parent->direct_children_list,
+						       struct nse_sched_node, direct_sibling);
+			cmd_data->flags |= cpu_to_le32(NODE_ONE_FLAG_SUG_PREV_SIBLING_TNID);
+			cmd_data->prev_sibling_tnid = cpu_to_le32(prev_sibling->tnid);
+			next_sibling = NULL;
+		} else {
+			prev_sibling = NULL;
+			next_sibling = NULL;
+		}
+	}
+
+	if (is_leaf) {
+		cmd_data->flags |= cpu_to_le32(NODE_ONE_FLAG_LEAF);
+		leaf_node_qid = qid;
+		cmd_data->leaf_node_qid = cpu_to_le32(leaf_node_qid);
+	}
+
+	*prev_sibling_pptr = prev_sibling;
+}
+
+static void
+nse_sched_aqc_fill_node_default_sch_param(struct nse_sch_node_param *param,
+					  bool is_leaf, u8 tc, u8 lan_id)
+{
+	param->valid_section = cpu_to_le16(NODE_SECTION_ARB_MODE_VALID |
+					   NODE_SECTION_NODE_TYPE_VALID);
+	param->arb_mode = cpu_to_le16(NODE_ARB_MODE_WFQ);
+
+	if (is_leaf) {
+		param->node_type = cpu_to_le16(NODE_TYPE_LEAF_TC);
+		param->valid_section |= cpu_to_le16(NODE_SECTION_TC_VAL_VALID);
+		param->tc_val = cpu_to_le16(tc);
+		param->valid_section |= cpu_to_le16(NODE_SECTION_PORT_ID_VALID);
+		param->port_id = cpu_to_le16(lan_id);
+	} else {
+		param->node_type = cpu_to_le16(NODE_TYPE_PARENT);
+	}
+}
+
+static void
+nse_dump_aqc_add_node_one(struct nse_hw *hw,
+			  struct nse_aqc_qos_sch_add_node_one *cmd_data)
+{
+	nse_info(hw, "issue aq-cmd: NSE_AQ_OPC_QOS_SCH_ADD_NODE_ONE, cmd_data:");
+
+	nse_info(hw, "\t parent_tnid=%d", le32_to_cpu(cmd_data->parent_tnid));
+	nse_info(hw, "\t parent_suid=%d", le32_to_cpu(cmd_data->parent_suid));
+	nse_info(hw, "\t parent_logic_idx_in_su=%d",
+		 le32_to_cpu(cmd_data->parent_logic_idx_in_su));
+	nse_info(hw, "\t flags=%X", le32_to_cpu(cmd_data->flags));
+	nse_info(hw, "\t\t ADD_NODE_ONE_FLAG_SUGGEST_CHILD_TNID=%d",
+		 !!(le32_to_cpu(cmd_data->flags) & NODE_ONE_FLAG_SUG_CHILD_TNID));
+	nse_info(hw, "\t\t ADD_NODE_ONE_FLAG_SUGGEST_PREV_SIBLING_TNID=%d",
+		 !!(le32_to_cpu(cmd_data->flags) & NODE_ONE_FLAG_SUG_PREV_SIBLING_TNID));
+	nse_info(hw, "\t\t ADD_NODE_ONE_FLAG_SUGGEST_NEXT_SIBLING_TNID=%d",
+		 !!(le32_to_cpu(cmd_data->flags) & NODE_ONE_FLAG_SUG_NEXT_SIBLING_TNID));
+	nse_info(hw, "\t\t ADD_NODE_ONE_FLAG_LEAF=%d",
+		 !!(le32_to_cpu(cmd_data->flags) & NODE_ONE_FLAG_LEAF));
+	nse_info(hw, "\t new_child_tnid=%d", le32_to_cpu(cmd_data->new_child_tnid));
+	nse_info(hw, "\t prev_sibling_tnid=%d", le32_to_cpu(cmd_data->prev_sibling_tnid));
+	nse_info(hw, "\t next_sibling_tnid=%d", le32_to_cpu(cmd_data->next_sibling_tnid));
+	nse_info(hw, "\t leaf_node_qid=%d", le32_to_cpu(cmd_data->leaf_node_qid));
+
+	nse_dump_aqc_node_param(hw, &cmd_data->sch_param);
+}
+
+static int
+nse_sched_aqc_add_node_one(struct nse_hw *hw,
+			   struct nse_aqc_qos_sch_add_node_one *cmd_data)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_QOS,
+			      NSE_AQ_OPC_QOS_SCH_ADD_NODE_ONE);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data->hdr, NSE_VSI_INVAL_ID);
+
+	if (hw->debug_mask & NSE_DBG_SCHED_AQC)
+		nse_dump_aqc_add_node_one(hw, cmd_data);
+
+	return nse_aq_send_cmd(hw, &desc, cmd_data, sizeof(*cmd_data));
+}
+
+static bool sanity_check_se_cnt_in_su(struct nse_sched_node *parent)
+{
+	struct nse_sched_node *n = NULL, *prev_sibling = NULL;
+	u32 se_cnt = 0;
+
+	list_for_each_entry(n, &parent->direct_children_list, direct_sibling) {
+		if (n->direct_sibling.prev != &parent->direct_children_list)
+			prev_sibling = list_prev_entry(n, direct_sibling);
+		else
+			prev_sibling = NULL;
+
+		if (!prev_sibling)
+			se_cnt++; /* = 1 */
+		else if (!is_forward_twin(prev_sibling->tnid, n->tnid))
+			se_cnt++;
+	}
+
+	/* NSE_SCH_LAYER_MAX_CHILD_NUM_16 / 2 */
+	return (se_cnt <= 8);
+}
+
+static int
+nse_sched_add_one_sw_node(struct nse_sched_info *si,
+			  struct nse_sched_node *tc_node,
+			  struct nse_sched_node *parent, u8 layer,
+			  struct nse_sched_node *prev_sibling,
+			  u32 new_node_tnid,
+			  struct nse_aqc_qos_sch_add_node_one *cmd_data,
+			  struct nse_sched_node **new_node_pptr)
+{
+	struct nse_sched_node *new_node, *layer_prev_sibling;
+	struct nse_hw *hw = tc_node->hw;
+
+	new_node = rte_zmalloc(NULL, sizeof(*new_node), 0);
+	if (!new_node)
+		return NSE_ERR_NOMEM;
+
+	new_node->hw = hw;
+
+	init_list_head(&new_node->direct_children_list);
+	init_list_head(&new_node->direct_sibling);
+
+	new_node->layer_id = layer;
+	new_node->tnid = new_node_tnid;
+	new_node->in_use = true;
+
+	nse_sched_save_node_sch_param(hw, &new_node->sch_param, &cmd_data->sch_param);
+
+	nse_link_parent_child(parent, new_node, prev_sibling);
+
+	if (!sanity_check_se_cnt_in_su(parent)) {
+		nse_err(hw, "FAIL: sanity_check_se_cnt_in_su()");
+
+		/* like unlink_parent_child(), but don't use unlink_parent_child() */
+		list_del_init(&new_node->direct_sibling);
+		parent->num_children--;
+
+		rte_free(new_node);
+		return NSE_ERR_NOT_SUP;
+	}
+
+	new_node->layer_sibling = NULL;
+	new_node->tc_num = tc_node->tc_num;
+
+	if (layer != si->layer_id_leaf) {
+		layer_prev_sibling = nse_sched_get_first_node(si, tc_node, layer);
+		/* definitely we have this != */
+		if (layer_prev_sibling && layer_prev_sibling != new_node) {
+			while (layer_prev_sibling->layer_sibling)
+				layer_prev_sibling = layer_prev_sibling->layer_sibling;
+
+			layer_prev_sibling->layer_sibling = new_node;
+		}
+
+		if (!si->layer_sibling_head[tc_node->tc_num][layer])
+			si->layer_sibling_head[tc_node->tc_num][layer] = new_node;
+	}
+
+	if (new_node_pptr)
+		*new_node_pptr = new_node;
+
+	return NSE_SUCCESS;
+}
+
+static int nse_sched_add_one_inter_node(struct nse_sched_info *si,
+					struct nse_sched_node *tc_node,
+					struct nse_sched_node *parent,
+					u16 layer, u32 *new_node_tnid,
+					struct nse_aqc_qos_sch_add_node_one *cmd_data)
+{
+	struct nse_sched_node *prev_sibling = NULL;
+	struct nse_hw *hw = tc_node->hw;
+	int status = NSE_SUCCESS;
+
+	/* fill in cmd data for adding a inter_node */
+	memset(cmd_data, 0, sizeof(*cmd_data));
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data->hdr, NSE_VSI_INVAL_ID);
+	nse_sched_fill_cmd_data_add_node_one(cmd_data, parent,
+					     &prev_sibling, false, 0);
+	nse_sched_aqc_fill_node_default_sch_param(&cmd_data->sch_param, false,
+						  tc_node->tc_num, hw->lan_id);
+
+	status = nse_sched_aqc_add_node_one(hw, cmd_data);
+	if (status) {
+		nse_err_s(hw, status, "FAIL: sched_aqc_add_node_one()");
+		return status;
+	}
+
+	*new_node_tnid = le32_to_cpu(cmd_data->new_child_tnid);
+
+	/* HW-node created, then create SW-node in SW-tree */
+	status = nse_sched_add_one_sw_node(si, tc_node, parent, layer,
+					   prev_sibling, *new_node_tnid,
+					   cmd_data, NULL);
+
+	if (status)
+		nse_err_s(hw, status,
+			  "FAIL: sched_add_one_sw_node(), HW-node (tnid=%d) may leak",
+			  *new_node_tnid);
+
+	return status;
+}
+
+/**
+ * nse_sched_add_elems - add nodes to HW and SW DB
+ * @si: Tx sched information structure
+ * @tc_node: pointer to the branch node
+ * @parent: pointer to the parent node
+ * @layer: layer number to add nodes
+ * @num_nodes: number of nodes
+ * @num_nodes_added: pointer to num nodes added
+ * @first_node_tnid: if new nodes are added then return the TNID of first node
+ *
+ * This function add nodes to HW as well as to SW DB for a given layer
+ */
+static int
+nse_sched_add_elems(struct nse_sched_info *si, struct nse_sched_node *tc_node,
+		    struct nse_sched_node *parent, u16  layer, u16 num_nodes,
+		    u16 *num_nodes_added, u32 *first_node_tnid)
+{
+	struct nse_aqc_qos_sch_add_node_one *cmd_data = NULL;
+	struct nse_hw *hw = tc_node->hw;
+	u32 new_node_tnid;
+	int status = 0;
+	u16 i = 0;
+
+	cmd_data = rte_zmalloc(NULL, sizeof(*cmd_data), 0);
+	if (!cmd_data) {
+		nse_err(hw, "[%s] FAIL: memory allocation", __func__);
+		return NSE_ERR_NOMEM;
+	}
+
+	for (i = 0; i < num_nodes; i++) {
+		status = nse_sched_add_one_inter_node(si, tc_node, parent,
+						      layer, &new_node_tnid,
+						      cmd_data);
+		if (status) {
+			nse_err(hw,
+				"FAIL: nse_sched_add_one_inter_node(%d-th times)",
+				i);
+			goto out;
+		}
+
+		if (i == 0)
+			*first_node_tnid = new_node_tnid;
+	}
+
+	*num_nodes_added = num_nodes;
+
+out:
+	rte_free(cmd_data);
+	return status;
+}
+
+static int
+nse_sched_add_nodes_to_hw_layer(struct nse_sched_info *si,
+				struct nse_sched_node *tc_node,
+				struct nse_sched_node *parent, u16 layer,
+				u16 num_nodes, u32 *first_node_tnid,
+				u16 *num_nodes_added)
+{
+	u16 max_child_nodes;
+
+	*num_nodes_added = 0;
+
+	if (!num_nodes)
+		return 0;
+
+	if (!parent || layer < si->layer_id_sw_entry_point)
+		return NSE_ERR_PARAM;
+
+	/* max children per node per layer */
+	max_child_nodes = si->max_children[parent->layer_id];
+
+	/* current number of children + required nodes exceed max children */
+	if ((parent->num_children + num_nodes) > max_child_nodes) {
+		/* Fail if the parent is a TC node */
+		if (parent == tc_node)
+			return NSE_ERR_CFG;
+		return NSE_ERR_MAX_LIMIT;
+	}
+
+	return nse_sched_add_elems(si, tc_node, parent, layer, num_nodes,
+				   num_nodes_added, first_node_tnid);
+}
+
+/**
+ * nse_sched_add_nodes_to_layer - Add nodes to a given layer
+ * @si: Tx sched information structure
+ * @tc_node: pointer to TC node
+ * @parent: pointer to parent node
+ * @layer: layer number to add nodes
+ * @num_nodes: number of nodes to be added
+ * @first_node_tnid: pointer to the first node TNID
+ * @num_nodes_added: pointer to number of nodes added
+ *
+ * This function add nodes to a given layer.
+ */
+static int nse_sched_add_nodes_to_layer(struct nse_sched_info *si,
+					struct nse_sched_node *tc_node,
+					struct nse_sched_node *parent,
+					u16 layer, u16 num_nodes,
+					u32 *first_node_tnid,
+					u16 *num_nodes_added)
+{
+	u32 *first_tnid_ptr = first_node_tnid;
+	u16 new_num_nodes = num_nodes;
+	int status = NSE_SUCCESS;
+
+	*num_nodes_added = 0;
+	while (*num_nodes_added < num_nodes) {
+		u16 max_child_nodes, num_added = 0;
+		u32 temp;
+
+		status = nse_sched_add_nodes_to_hw_layer(si, tc_node, parent,
+							 layer, new_num_nodes,
+							 first_tnid_ptr,
+							 &num_added);
+		if (!status)
+			*num_nodes_added += num_added;
+		/* added more nodes than requested ? */
+		if (*num_nodes_added > num_nodes) {
+			nse_debug(tc_node->hw, NSE_DBG_SCHED,
+				  "added extra nodes %d %d",
+				  num_nodes, *num_nodes_added);
+			status = NSE_ERR_CFG;
+			break;
+		}
+		/* break if all the nodes are added successfully */
+		if (!status && (*num_nodes_added == num_nodes))
+			break;
+		/* break if the error is not max limit */
+		if (status && status != NSE_ERR_MAX_LIMIT)
+			break;
+		/* Exceeded the max children */
+		max_child_nodes = si->max_children[parent->layer_id];
+		/* utilize all the spaces if the parent is not full */
+		if (parent->num_children < max_child_nodes) {
+			new_num_nodes = max_child_nodes - parent->num_children;
+		} else {
+			/* This parent is full, try the next sibling */
+			parent = parent->layer_sibling;
+			/* Don't modify the first node TNID memory if the
+			 * first node was added already in the above call.
+			 * Instead send some temp memory for all other
+			 * recursive calls.
+			 */
+			if (num_added)
+				first_tnid_ptr = &temp;
+
+			new_num_nodes = num_nodes - *num_nodes_added;
+		}
+	}
+	return status;
+}
+
+/**
+ * nse_sched_add_vsi_support_nodes - add VSI supported nodes into Tx tree
+ * @si: Tx sched information structure
+ * @vsi_handle: software VSI handle
+ * @tc_node: pointer to TC node
+ * @num_nodes: pointer to num nodes array
+ *
+ * This function adds the VSI supported nodes into Tx tree including the
+ * VSI, its parent and intermediate nodes in below layers
+ */
+static int
+nse_sched_add_vsi_support_nodes(struct nse_sched_info *si, u16 vsi_handle,
+				struct nse_sched_node *tc_node, u16 *num_nodes)
+{
+	struct nse_sched_node *parent = tc_node;
+	u32 first_node_tnid;
+	u16 num_added = 0;
+	u16 i, vsil;
+
+	vsil = si->layer_id_vsi;
+	for (i = si->layer_id_sw_entry_point; i <= vsil; i++) {
+		int status;
+
+		status = nse_sched_add_nodes_to_layer(si, tc_node, parent,
+						      i, num_nodes[i],
+						      &first_node_tnid,
+						      &num_added);
+		if (status || num_nodes[i] != num_added)
+			return NSE_ERR_CFG;
+
+		/* The newly added node can be a new parent for the next
+		 * layer nodes
+		 */
+		if (num_added)
+			parent = nse_sched_find_node_by_tnid(tc_node,
+							     first_node_tnid);
+		else
+			parent = list_first_entry_or_null(&parent->direct_children_list,
+							  struct nse_sched_node,
+							  direct_sibling);
+
+		if (!parent)
+			return NSE_ERR_CFG;
+
+		if (i == vsil)
+			parent->vsi_handle = vsi_handle;
+	}
+
+	return NSE_SUCCESS;
+}
+
+/**
+ * nse_sched_add_vsi_to_topo - add a new VSI into tree
+ * @si: Tx sched information structure
+ * @tc_node: TC node pointer
+ * @vsi_handle: software VSI handle
+ *
+ * This function adds a new VSI into scheduler tree
+ */
+static int nse_sched_add_vsi_to_topo(struct nse_sched_info *si,
+				     struct nse_sched_node *tc_node,
+				     u16 vsi_handle)
+{
+	u16 num_nodes[NSE_SCH_TREE_MAX_LAYERS_NUM] = { 0 };
+
+	/* calculate number of supported nodes needed for this VSI */
+	nse_sched_calc_vsi_support_nodes(si, tc_node, num_nodes);
+
+	/* add VSI supported nodes to TC subtree */
+	return nse_sched_add_vsi_support_nodes(si, vsi_handle, tc_node, num_nodes);
+}
+
+/**
+ * nse_alloc_lan_q_ctx - allocate LAN queue contexts for the given VSI and TC
+ * @hw: pointer to the HW struct
+ * @vsi_handle: VSI handle
+ * @tc: TC number
+ * @new_numqs: number of queues
+ */
+static int
+nse_alloc_lan_q_ctx(struct nse_hw *hw, u16 vsi_handle, u8 tc, u16 new_numqs)
+{
+	struct nse_vsi_ctx *vsi_ctx;
+	struct nse_q_ctx *q_ctx;
+
+	vsi_ctx = nse_get_vsi_ctx(hw, vsi_handle);
+	if (!vsi_ctx)
+		return NSE_ERR_PARAM;
+
+	/* allocate LAN queue contexts */
+	if (!vsi_ctx->lan_q_ctx[tc]) {
+		vsi_ctx->lan_q_ctx[tc] = rte_calloc(NULL, new_numqs,
+						    sizeof(*q_ctx), 0);
+		if (!vsi_ctx->lan_q_ctx[tc])
+			return NSE_ERR_NOMEM;
+
+		vsi_ctx->lan_q_ctx[tc]->q_handle = NSE_INVAL_Q_HANDLE;
+		vsi_ctx->lan_q_ctx[tc]->q_tnid = NSE_SCHED_INVAL_TNID;
+		vsi_ctx->num_lan_q_entries[tc] = new_numqs;
+
+		return 0;
+	}
+
+	/* num queues are increased, update the queue contexts */
+	if (new_numqs > vsi_ctx->num_lan_q_entries[tc]) {
+		u16 prev_num = vsi_ctx->num_lan_q_entries[tc];
+
+		q_ctx = rte_calloc(NULL, new_numqs,
+				   sizeof(*q_ctx), 0);
+		if (!q_ctx)
+			return NSE_ERR_NOMEM;
+
+		memcpy(q_ctx, vsi_ctx->lan_q_ctx[tc],
+		       prev_num * sizeof(*q_ctx));
+		rte_free(vsi_ctx->lan_q_ctx[tc]);
+		vsi_ctx->lan_q_ctx[tc] = q_ctx;
+		vsi_ctx->num_lan_q_entries[tc] = new_numqs;
+	}
+
+	return 0;
+}
+
+/**
+ * nse_sched_calc_vsi_child_nodes - calculate number of VSI child nodes
+ * @hw: pointer to the HW struct
+ * @num_qs: number of queues
+ * @num_nodes: num nodes array
+ *
+ * This function calculates the number of VSI child nodes based on the
+ * number of queues.
+ */
+static void
+nse_sched_calc_vsi_child_nodes(struct nse_hw *hw, u16 num_qs, u16 *num_nodes)
+{
+	struct nse_sched_info *si = &hw->port_info->sched_info;
+	u16 qgl = si->layer_id_qgrp;
+	u16 vsil = si->layer_id_vsi;
+	u16 num = num_qs, i;
+
+	/* calculate num nodes from queue group to VSI layer */
+	for (i = qgl; i > vsil; i--) {
+		/* round to the next integer if there is a remainder */
+		num = DIV_ROUND_UP(num, si->max_children[i]);
+
+		/* need at least one node */
+		num_nodes[i] = num ? num : 1;
+	}
+
+	nse_debug(hw, NSE_DBG_SCHED, "[%s] computes num_nodes[] =", __func__);
+	for (i = vsil + 1; i <= qgl; i++)
+		nse_debug(hw, NSE_DBG_SCHED,
+			  "\t num_nodes[layer_id = %d (%s)] = %d",
+			  i, si->layers_info[i].layer_name, num_nodes[i]);
+}
+
+static int
+nse_sched_add_vsi_child_nodes(struct nse_sched_info *si, u16 vsi_handle,
+			      struct nse_sched_node *tc_node, u16 *num_nodes,
+			      u8 owner)
+{
+	struct nse_sched_node *parent, *node;
+	u16 qgl = si->layer_id_qgrp;
+	u16 vsil = si->layer_id_vsi;
+	u16 num_added = 0, i;
+	u32 first_node_tnid;
+
+	parent = nse_sched_get_vsi_node(si, tc_node, vsi_handle);
+
+	for (i = vsil + 1; i <= qgl; i++) {
+		int status;
+
+		if (!parent)
+			return NSE_ERR_CFG;
+
+		status = nse_sched_add_nodes_to_layer(si, tc_node, parent, i,
+						      num_nodes[i],
+						      &first_node_tnid,
+						      &num_added);
+		if (status || num_nodes[i] != num_added)
+			return NSE_ERR_CFG;
+
+		/* The newly added node can be a new parent for the next
+		 * layer nodes
+		 */
+		if (num_added) {
+			parent = nse_sched_find_node_by_tnid(tc_node,
+							     first_node_tnid);
+			node = parent;
+			while (node) {
+				node->owner = owner;
+				node = node->layer_sibling;
+			}
+		} else {
+			parent = list_first_entry_or_null(&parent->direct_children_list,
+							  struct nse_sched_node,
+							  direct_sibling);
+		}
+	}
+
+	return 0;
+}
+
+static int
+nse_sched_update_vsi_child_nodes(struct nse_hw *hw, u16 vsi_handle,
+				 u8 tc, u16 new_numqs, u8 owner)
+{
+	u16 new_num_nodes[NSE_SCH_TREE_MAX_LAYERS_NUM] = { 0 };
+	struct nse_sched_info *si = &hw->port_info->sched_info;
+	struct nse_sched_node *vsi_node;
+	struct nse_sched_node *tc_node;
+	struct nse_vsi_ctx *vsi_ctx;
+	int status = NSE_SUCCESS;
+	u16 prev_numqs;
+
+	tc_node = nse_sched_get_tc_node(si, tc);
+	if (!tc_node)
+		return NSE_ERR_CFG;
+
+	vsi_node = nse_sched_get_vsi_node(si, tc_node, vsi_handle);
+	if (!vsi_node)
+		return NSE_ERR_CFG;
+
+	vsi_ctx = nse_get_vsi_ctx(hw, vsi_handle);
+	if (!vsi_ctx)
+		return NSE_ERR_PARAM;
+
+	prev_numqs = vsi_ctx->sched.max_lanq[tc];
+
+	/* num queues are not changed or less than the previous number */
+	if (new_numqs <= prev_numqs)
+		return status;
+
+	status = nse_alloc_lan_q_ctx(hw, vsi_handle, tc, new_numqs);
+	if (status)
+		return status;
+
+	if (new_numqs)
+		nse_sched_calc_vsi_child_nodes(hw, new_numqs, new_num_nodes);
+
+	/* Keep the max number of queue configuration all the time. Update the
+	 * tree only if number of queues > previous number of queues. This may
+	 * leave some extra nodes in the tree if number of queues < previous
+	 * number but that wouldn't harm anything. Removing those extra nodes
+	 * may complicate the code if those nodes are part of SRL or
+	 * individually rate limited.
+	 */
+	status = nse_sched_add_vsi_child_nodes(si, vsi_handle, tc_node,
+					       new_num_nodes, owner);
+	if (status)
+		return status;
+
+	vsi_ctx->sched.max_lanq[tc] = new_numqs;
+
+	return NSE_SUCCESS;
+}
+
+/**
+ * nse_sched_cfg_vsi - configure the new/existing VSI
+ * @si: Tx sched information structure
+ * @tc_node: TC node pointer
+ * @vsi_handle: software VSI handle
+ * @tc: TC number
+ * @maxqs: max number of queues
+ * @owner: LAN or RDMA
+ * @enable: TC enabled or disabled
+ *
+ * This function adds/updates VSI nodes based on the number of queues. If TC is
+ * enabled and VSI is in suspended state then resume the VSI back. If TC is
+ * disabled then suspend the VSI if it is not already.
+ */
+int
+nse_sched_cfg_vsi(struct nse_sched_info *si, struct nse_sched_node *tc_node,
+		  u16 vsi_handle, u8 tc, u16 maxqs, u8 owner, bool enable)
+{
+	struct nse_hw *hw = tc_node->hw;
+	struct nse_sched_node *vsi_node;
+	struct nse_vsi_ctx *vsi_ctx;
+	int status = NSE_SUCCESS;
+
+	nse_debug(hw, NSE_DBG_SCHED,
+		  "sched_cfg_vsi(vsi_handle=%d, tc=%d, maxqs=%d, owner=%d, enable=%d)",
+		  vsi_handle, tc, maxqs, owner, enable);
+
+	vsi_ctx = nse_get_vsi_ctx(hw, vsi_handle);
+	if (!vsi_ctx)
+		return NSE_ERR_PARAM;
+
+	vsi_node = nse_sched_get_vsi_node(si, tc_node, vsi_handle);
+
+	/* suspend the VSI if TC is not enabled */
+	if (!enable) {
+		if (vsi_node && vsi_node->in_use) {
+			status = nse_sched_suspend_node_one(hw, vsi_node->tnid);
+			if (!status)
+				vsi_node->in_use = false;
+		}
+		return status;
+	}
+
+	/* TC is enabled, if it is a new VSI then add it to the tree */
+	if (!vsi_node) {
+		status = nse_sched_add_vsi_to_topo(si, tc_node, vsi_handle);
+		if (status)
+			return status;
+
+		vsi_node = nse_sched_get_vsi_node(si, tc_node, vsi_handle);
+		if (!vsi_node)
+			return NSE_ERR_CFG;
+
+		vsi_ctx->sched.vsi_node[tc] = vsi_node;
+		vsi_node->in_use = true;
+		/* invalidate the max queues whenever VSI gets added first time
+		 * into the scheduler tree (boot or after reset). We need to
+		 * recreate the child nodes all the time in these cases.
+		 */
+		vsi_ctx->sched.max_lanq[tc] = 0;
+	}
+
+	/* update the VSI child nodes */
+	status = nse_sched_update_vsi_child_nodes(hw, vsi_handle, tc, maxqs,
+						  owner);
+	if (status)
+		return status;
+
+	/* TC is enabled, resume the VSI if it is in the suspend state */
+	if (!vsi_node->in_use) {
+		status = nse_sched_resume_node_one(hw, vsi_node->tnid);
+		if (!status)
+			vsi_node->in_use = true;
+	}
+
+	return status;
+}
+
+/**
+ * nse_sched_is_leaf_node_present - check for a leaf node in the sub-tree
+ * @node: pointer to the sub-tree node
+ *
+ * This function checks for a leaf node presence in a given sub-tree node.
+ */
+static bool nse_sched_is_leaf_node_present(struct nse_sched_node *node)
+{
+	struct nse_hw *hw = node->hw;
+	struct nse_sched_node *child;
+	struct nse_sched_info *si;
+
+	si = &hw->port_info->sched_info;
+	list_for_each_entry(child, &node->direct_children_list,
+			    direct_sibling) {
+		if (nse_sched_is_leaf_node_present(child))
+			return true;
+	}
+
+	/* check for a leaf node */
+	return (node->layer_id == si->layer_id_leaf);
+}
+
+/**
+ * nse_sched_rm_vsi_cfg - remove the VSI and its children nodes
+ * @hw: pointer to the HW struct
+ * @vsi_handle: software VSI handle
+ * @owner: LAN or RDMA
+ *
+ * This function removes the VSI and its LAN or RDMA children nodes from the
+ * scheduler tree.
+ */
+int
+nse_sched_rm_vsi_cfg(struct nse_hw *hw, u16 vsi_handle, u8 owner)
+{
+	struct nse_sched_info *si = &hw->port_info->sched_info;
+	struct nse_vsi_ctx *vsi_ctx;
+	int status = NSE_ERR_PARAM;
+	u8 i;
+
+	nse_debug(hw, NSE_DBG_SCHED, "[%s]: (vsi_handle=%d, owner=%d)",
+		  __func__, vsi_handle, owner);
+
+	if (!nse_is_vsi_valid(hw, vsi_handle))
+		return status;
+
+	nse_acquire_lock(&si->sched_lock);
+
+	vsi_ctx = nse_get_vsi_ctx(hw, vsi_handle);
+	if (!vsi_ctx)
+		goto unlock;
+
+	for (i = 0; i < NSE_MAX_TRAFFIC_CLASS; i++) {
+		struct nse_sched_node *vsi_node, *tc_node, *child;
+		struct list_head *child_ptr, *tmp_ptr;
+
+		tc_node = nse_sched_get_tc_node(si, i);
+		if (!tc_node)
+			continue;
+
+		vsi_node = nse_sched_get_vsi_node(si, tc_node, vsi_handle);
+		if (!vsi_node)
+			continue;
+
+		if (nse_sched_is_leaf_node_present(vsi_node)) {
+			nse_err(hw, "VSI has leaf nodes in TC %d", i);
+			status = NSE_ERR_IN_USE;
+			goto unlock;
+		}
+
+		list_for_each_prev_safe(child_ptr, tmp_ptr,
+					&vsi_node->direct_children_list) {
+			child = list_entry(child_ptr, struct nse_sched_node,
+					   direct_sibling);
+			if (child->owner == owner)
+				nse_free_sched_node(hw, child, NULL);
+		}
+
+		/* remove the VSI if it has no children */
+		if (!vsi_node->num_children) {
+			nse_free_sched_node(hw, vsi_node, NULL);
+			vsi_ctx->sched.vsi_node[i] = NULL;
+		}
+
+		vsi_ctx->sched.max_lanq[i] = 0;
+	}
+	status = NSE_SUCCESS;
+
+unlock:
+	nse_release_lock(&si->sched_lock);
+	return status;
 }

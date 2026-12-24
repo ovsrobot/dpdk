@@ -350,6 +350,7 @@ __nse_dev_close(struct rte_eth_dev *dev)
 	struct nse_hw *hw = &ad->hw;
 	struct nse_pf *pf = &ad->pf;
 
+	nse_vsi_release_all(pf);
 	nse_clear_interrupt_scheme(pf);
 	nse_clear_rss_scheme(pf);
 	nse_clear_lanq_scheme(pf);

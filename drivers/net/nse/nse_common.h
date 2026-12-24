@@ -35,4 +35,7 @@ int nse_lmac_phy_init_early(struct nse_hw *hw);
 int nse_init_pf(struct nse_pf *pf);
 void nse_deinit_pf(struct nse_pf *pf);
 
+int nse_switch_rpp_set_bypass(struct nse_hw *hw, bool en,
+			      u16 vsi_abs_num, u8 ll_tc_map);
+
 #endif /* _NSE_COMMON_H_ */

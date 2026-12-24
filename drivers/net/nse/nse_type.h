@@ -25,10 +25,22 @@
 #define NSE_RESET_WAIT_TICK			10	/* ms */
 
 #define NSE_MAX_TRAFFIC_CLASS	8
+#define NSE_DFLT_TRAFFIC_CLASS	BIT(0)
 
 #define NSE_VSI_INVAL_ID	0xFFFF
 /* this is static max-max value, sometimes should use nse_hw_conf->max_vsi_space */
 #define NSE_MAX_VSI		256
+#define NSE_NO_VSI		0xFFFF
+#define NSE_MAIN_VSI_MAX_QPS	256
+
+#define NSE_INVAL_Q_ID		0xFFFF
+#define NSE_INVAL_Q_HANDLE	0xFFFF
+#define NSE_IRQLL_INVALD_MSIX	0xFFFF
+#define NSE_SCHED_INVAL_TNID	0xFFFFFFFF
+
+#define NSE_RSS_KEY_SIZE	40 /* size of RSS Hash Key in bytes */
+
+#define NSE_FRAME_SIZE_MAX	9500
 
 enum nse_pf_flags {
 	NSE_PF_FW_LLDP_AGENT_DFLT_ENA,	/* FW-LLDP-agent default running from NVM setting */
@@ -47,6 +59,14 @@ struct nse_res_tracker {
 	u16 list[];
 };
 
+struct nse_sw {
+	u16 sw_id; /* switch ID for this switch */
+	u16 bridge_mode; /* VEB/VEPA/Port Virtualizer */
+};
+
+#define BRIDGE_MODE_VEB		0 /* Default loopback mode */
+#define BRIDGE_MODE_VEPA	1 /* 802.1Qbg defined VEPA mode */
+
 struct nse_pf {
 	struct nse_adapter *adapter;
 	nse_declare_bitmap(flags, NSE_PF_FLAGS_NBITS);
@@ -58,6 +78,7 @@ struct nse_pf {
 	u16 vxlan_gpe_port;
 	u16 geneve_port;
 
+	struct nse_vsi *main_vsi;
 	u16 vsi_space_start;
 	u16 vsi_space_size;
 	struct nse_res_tracker *vsi_tracker;
@@ -94,9 +115,197 @@ struct nse_pf {
 
 	struct nse_dma_mem tso_hsb;
 	bool tso_hsb_usable;
+
+	struct nse_sw first_sw; /* first switch created by firmware */
 };
 
 #define NSE_RXQ_RSS_LUT_SCALE	4
+
+enum nse_rxdid {
+	NSE_RXDID_FLEX_BLANK		= 0,
+	NSE_RXDID_FLEX_NIC		= 1,
+	NSE_RXDID_FLEX_SWITCHDEV	= 2,
+	NSE_RXDID_MAX			= 16,
+};
+
+/* Software VSI types. */
+enum nse_vsi_type {
+	NSE_VSI_PF = 0,
+	NSE_VSI_VF = 1,
+	NSE_VSI_SWITCHDEV_CTRL = 2,
+};
+
+enum nse_bw_type {
+	NSE_BW_TYPE_PIR,
+	NSE_BW_TYPE_CIR,
+	NSE_BW_TYPE_CNT /* This must be last */
+};
+
+struct nse_bw_type_info {
+	nse_declare_bitmap(bw_t_bitmap, NSE_BW_TYPE_CNT);
+	u32 pir_user_bw; /* in kbps */
+	u32 cir_user_bw; /* in kbps */
+};
+
+/* VSI queue context structure for given TC */
+struct nse_q_ctx {
+	u16  q_handle;
+	u32  q_tnid;
+	/* bw_t_info saves queue BW information */
+	struct nse_bw_type_info bw_t_info;
+};
+
+struct nse_sched_vsi_info {
+	struct nse_sched_node *vsi_node[NSE_MAX_TRAFFIC_CLASS];
+	struct nse_sched_node *ag_node[NSE_MAX_TRAFFIC_CLASS];
+	u16 max_lanq[NSE_MAX_TRAFFIC_CLASS];
+	/* bw_t_info saves VSI BW information */
+	struct nse_bw_type_info bw_t_info[NSE_MAX_TRAFFIC_CLASS];
+};
+
+/* VSI context structure for add/get/update/free operations */
+struct nse_vsi_ctx {
+	u16 vsi_abs_num; /* VSI abs ID, always set to be nse_vsi->vsi_abs_num */
+	struct nse_aqc_vsi_props info;
+	struct nse_sched_vsi_info sched;
+	u16 num_lan_q_entries[NSE_MAX_TRAFFIC_CLASS];
+	struct nse_q_ctx *lan_q_ctx[NSE_MAX_TRAFFIC_CLASS];
+};
+
+struct nse_vsi_sw_conf {
+	bool lan_tx_use_cq; /* fixed, set from pf_sw_conf */
+};
+
+/* MAC filter structure */
+struct nse_mac_filter_info {
+	struct rte_ether_addr mac_addr;
+};
+
+/* MAC filter list structure */
+struct nse_mac_filter {
+	TAILQ_ENTRY(nse_mac_filter) next;
+	struct nse_mac_filter_info mac_info;
+};
+
+TAILQ_HEAD(nse_mac_filter_list, nse_mac_filter);
+
+struct nse_vlan {
+	u16 tpid;
+	u16 vid;
+	u8 prio;
+};
+
+/* VLAN filter structure */
+struct nse_vlan_filter_info {
+	struct nse_vlan vlan;
+};
+
+/* VLAN filter list structure */
+struct nse_vlan_filter {
+	TAILQ_ENTRY(nse_vlan_filter) next;
+	struct nse_vlan_filter_info vlan_info;
+};
+
+TAILQ_HEAD(nse_vlan_filter_list, nse_vlan_filter);
+
+struct nse_tc_cfg {
+	u8 numtc; /* Total number of enabled TCs */
+	u16 ena_tc; /* Tx map */
+};
+
+struct nse_vsi {
+	struct nse_adapter *adapter;
+	struct nse_pf *pf;
+	struct nse_hw *hw;
+	struct nse_sw *vsw; /* switch this VSI is on */
+	struct nse_port_info *port_info;
+
+	struct nse_aqc_vsi_props info; /* VSI properties */
+	enum nse_vsi_type type; /* VSI types */
+	struct nse_vsi_sw_conf sw_conf;
+	u32 rxdid;
+
+	struct nse_mac_filter_list main_vsi_mac_list; /* mac filter list */
+	u16 main_vsi_mac_num; /* Total mac number */
+	struct nse_vlan_filter_list main_vsi_vlan_list; /* vlan filter list */
+	u16 main_vsi_vlan_num; /* Total VLAN number */
+
+	struct nse_ring **rx_rings;
+	struct nse_ring **tx_rings;
+	struct nse_ring **txcq_rings;
+
+	/* queue information */
+	u16 vsi_rxq_space_start; /* relative ID in PF rxq/txq space */
+	u16 vsi_txq_space_start;
+	u16 vsi_txcq_space_start; /* rel ID in PF space */
+	u16 alloc_rxq; /* Allocated Rx queues */
+	u16 alloc_txq; /* Allocated Tx queues */
+	u16 alloc_txcq;
+	u16 num_rxq; /* Used Rx queues */
+	u16 num_txq; /* Used Tx queues */
+	u16 num_txcq;
+	u16 *rxq_vec_map;
+	u16 *txq_vec_map;
+	u16 *txcq_vec_map;
+
+	u16 base_vector;
+	u16 num_q_vectors;
+
+	u16 vsi_abs_num; /* HW (absolute) index of this VSI */
+	u16 vsi_rel_num; /* relative index of this VSI, inside PF VSI space */
+	u16 idx; /* vsi_handle: SW index in hw->vsi_ctx, relative index in pf */
+	u16 nonvf_vsi_res_owner_id; /* from nse_nonvf_vsi_owner_id(), only for nonVF VSI */
+
+	u8 vlan_tx_flag;
+
+	struct nse_tc_cfg tc_cfg;
+
+	/* rss information */
+	u16 rss_key_size;
+	u16 rss_lut_start;
+	u16 rss_lut_size;
+	u16 rss_lut_size_log2;
+	u16 rss_lut_size_aligned; /* 1 << log2 */
+	u32 rss_ctl;
+	u32 rss_ctl_user_req_alg;
+	u16 *rss_lut;
+	u8 *rss_key;
+};
+
+struct nse_ring {
+	struct nse_vsi *vsi; /* Backreference to associated VSI */
+	struct nse_pf *pf; /* Backreference to associated VSI's owner PF */
+	struct nse_hw *hw;
+
+	/* only used for non-VF VSI */
+	union {
+		void *rxq; /* struct nse_rx_queue */
+		void *txq; /* struct nse_tx_queue */
+		void *txcq; /* struct nse_txcq_queue */
+	};
+
+	/* Note, below fields are not common to rxq/txq/txcq */
+
+	volatile u8 *tail; /* register address of tail */
+	u64 dma;
+	u32 count; /* Number of descriptors, CQ count should be u32 to accommodate */
+	u16 q_index; /* Queue number of ring */
+	u16 q_handle; /* Queue handle per TC */
+	u16 reg_idx; /* HW register index of the ring */
+	u16 abs_id; /* lan-channel absolute ID */
+	u32 txq_tnid; /* Added Tx queue TNID */
+
+	bool need_irqll;
+	u16 irqll_msix;
+	bool already_in_irqll;
+
+	/* from nse_rx_queue */
+	u16 rx_buf_len; /* The packet buffer size */
+	u16 rx_hdr_len; /* The header buffer size */
+	u16 max_pkt_len; /* Maximum packet length */
+	u32 rxseg_split_proto_hdr;
+	bool enabled; /* is Q enabled, from HW prospective */
+};
 
 enum nse_probe_remove_state {
 	NSE_PROBE_REMOVE_STATE_IN_PROBE  = 1,  /* in probe_first, not probe_again */
@@ -216,6 +425,10 @@ struct nse_mac_info {
 #define NSE_SCH_TREE_SCHEME_8_LAYERS	8
 #define NSE_SCH_TREE_SCHEME_10_LAYERS	10
 
+#define NSE_SCHED_NODE_OWNER_LAN	0
+#define NSE_SCHED_NODE_OWNER_AE		1
+#define NSE_SCHED_NODE_OWNER_RDMA	2
+
 struct nse_sched_node {
 	void *hw;
 	struct nse_sched_node *parent;
@@ -234,6 +447,9 @@ struct nse_sched_node {
 	u32 old_logic_idx_in_su;
 	u32 flags;
 	u8 in_use; /* suspended or in use */
+
+	u16 vsi_handle;
+	u16 vsi_abs_id;
 
 	/* only make sense to LEAF-node */
 	u16 qid;
@@ -402,6 +618,7 @@ struct nse_hw {
 	struct nse_port_info *port_info;
 	struct nse_switch_info *switch_info; /* switch filter lists */
 	struct nse_legacy_switch *legacy_switch; /*legacy switch filters*/
+	struct nse_vsi_ctx *vsi_ctx[NSE_MAX_VSI];
 	u8 evb_veb; /* true for VEB, false for VEPA */
 
 	unsigned int probe_remove_state;

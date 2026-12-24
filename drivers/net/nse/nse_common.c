@@ -986,3 +986,34 @@ void nse_deinit_pf(struct nse_pf *pf)
 	nse_lan_deinit_tso_hsb(pf);
 	nse_deinit_pf_fw_opt_features(pf);
 }
+
+int nse_switch_rpp_set_bypass(struct nse_hw *hw, bool en,
+			      u16 vsi_abs_num, u8 ll_tc_map)
+{
+	struct nse_aqc_switch_rpp_set_bypass buf;
+	struct nse_aq_desc desc;
+	u32 ll_ctrl;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return NSE_SUCCESS;
+
+	memset(&buf, 0, sizeof(buf));
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_SWITCH,
+			      NSE_AQ_OPC_SWITCH_RPP_SET_BYPASS);
+	nse_fill_dflt_aq_common_hdr(hw, &buf.hdr, vsi_abs_num);
+
+	if (en) {
+		buf.rpp_bypass = cpu_to_le32(1);
+		ll_ctrl = BIT(27) | /* vsi_en = TRUE */
+			  NSE_S(vsi_abs_num, 0xFF, 19) | /* vsi */
+			  ll_tc_map;
+	} else {
+		buf.rpp_bypass = cpu_to_le32(0);
+		ll_ctrl = 0;
+	}
+
+	buf.ll_ctrl_val = cpu_to_le32(ll_ctrl);
+
+	return nse_aq_send_cmd(hw, &desc, &buf, sizeof(buf));
+}

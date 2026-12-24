@@ -40,7 +40,16 @@ typedef int64_t         s64;
 #define le64_to_cpu(k) rte_le_to_cpu_64(k)
 
 #define ETH_ALEN	RTE_ETHER_ADDR_LEN
+#define ETHER_ADDR_PRT_FMT	RTE_ETHER_ADDR_PRT_FMT
+#define ETHER_ADDR_BYTES(addr) \
+	RTE_ETHER_ADDR_BYTES((const struct rte_ether_addr *)(addr))
 
+#define ether_addr_copy(x, y) memcpy(x, y, RTE_ETHER_ADDR_LEN)
+#define ether_addr_equal(x, y) rte_is_same_ether_addr((const struct rte_ether_addr *)x, \
+						      (const struct rte_ether_addr *)y)
+#define is_zero_ether_addr(x) rte_is_zero_ether_addr((const struct rte_ether_addr *)x)
+#define is_broadcast_ether_addr(x) rte_is_broadcast_ether_addr((const struct rte_ether_addr *)x)
+#define is_unicast_ether_addr(x) rte_is_unicast_ether_addr((const struct rte_ether_addr *)x)
 
 static inline uint32_t
 readl(volatile void *addr)
@@ -81,7 +90,9 @@ writeq(uint64_t value, volatile void *addr)
 #define NSE_S(v, m, s)          (((v) & (m)) << (s)) /* value set in the field */
 #define NSE_G(v, m, s)          (((v) >> (s)) & (m)) /* value get from the field */
 
+#define min(a, b)               RTE_MIN(a, b)
 #define MIN_T(_t, _a, _b)       RTE_MIN_T(_a, _b, _t)
+#define DIV_ROUND_UP(n, d)      (((n) + (d) - 1) / (d))
 
 #ifndef ETH_P_8021Q
 #define ETH_P_8021Q      0x8100
@@ -89,6 +100,10 @@ writeq(uint64_t value, volatile void *addr)
 
 #ifndef ETH_P_8021AD
 #define ETH_P_8021AD     0x88A8
+#endif
+
+#ifndef ETH_P_LLDP
+#define ETH_P_LLDP       0x88CC
 #endif
 
 /* SW spinlock */
