@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <ethdev_pci.h>
+#include <rte_interrupts.h>
 #include <rte_kvargs.h>
 #include <rte_log.h>
 
@@ -13,6 +14,7 @@
 #include "nse_logs.h"
 #include "nse_common.h"
 #include "nse_ethdev.h"
+#include "nse_lib.h"
 
 #define NSE_HW_DEBUG_MASK_ARG		"hw_debug_mask"
 #define NSE_TIMEOUT_SCALE_ARG		"timeout_scale"
@@ -261,16 +263,64 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		goto err_deinit_pf;
 	}
 
+	ret = nse_init_vsi_scheme(pf);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: init_vsi_scheme(), ret=%d", ret);
+		goto err_deinit_pf;
+	}
+
+	ret = nse_init_lanq_scheme(pf);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: init_lanq_scheme(), ret=%d", ret);
+		goto err_clear_vsi;
+	}
+
+	ret = nse_init_rss_scheme(pf);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: init_rss_scheme(), ret=%d", ret);
+		goto err_clear_lanq;
+	}
+
+	ret = nse_init_interrupt_scheme(pf);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: init_interrupt_scheme(), ret=%d", ret);
+		goto err_clear_rss;
+	}
+
+	if (pf->irq_tracker_self_region_size > rte_intr_nb_intr_get(pci_dev->intr_handle)) {
+		ret = rte_intr_event_list_update(pci_dev->intr_handle,
+						 pf->irq_tracker_self_region_size);
+		if (ret) {
+			PMD_INIT_LOG(ERR, "FAIL: intr_event_list_update(), ret=%d", ret);
+			goto err_clear_interrupt;
+		}
+	}
+
+	ret = rte_intr_max_intr_set(pci_dev->intr_handle,
+				   pf->irq_tracker_self_region_size);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: intr_max_intr_set(), ret=%d", ret);
+		goto err_clear_interrupt;
+	}
+
 	ret = nse_init_mac_address(dev);
 	if (ret) {
 		PMD_INIT_LOG(ERR, "FAIL: init_mac_address(), ret=%d", ret);
-		goto err_deinit_pf;
+		goto err_clear_interrupt;
 	}
 
 	hw->probe_remove_state = 0;
 
 	return 0;
 
+err_clear_interrupt:
+	nse_clear_interrupt_scheme(pf);
+err_clear_rss:
+	nse_clear_rss_scheme(pf);
+err_clear_lanq:
+	nse_clear_lanq_scheme(pf);
+err_clear_vsi:
+	nse_clear_vsi_scheme(pf);
 err_deinit_pf:
 	nse_deinit_pf(pf);
 	nse_deinit_hw(hw);
@@ -299,6 +349,11 @@ __nse_dev_close(struct rte_eth_dev *dev)
 	struct nse_adapter *ad = dev->data->dev_private;
 	struct nse_hw *hw = &ad->hw;
 	struct nse_pf *pf = &ad->pf;
+
+	nse_clear_interrupt_scheme(pf);
+	nse_clear_rss_scheme(pf);
+	nse_clear_lanq_scheme(pf);
+	nse_clear_vsi_scheme(pf);
 
 	nse_deinit_pf(pf);
 	nse_deinit_hw(hw);

@@ -41,6 +41,12 @@ struct nse_pf_sw_conf {
 	bool lan_tx_use_cq_for_vf;
 };
 
+struct nse_res_tracker {
+	u16 num_entries;
+	u16 end;
+	u16 list[];
+};
+
 struct nse_pf {
 	struct nse_adapter *adapter;
 	nse_declare_bitmap(flags, NSE_PF_FLAGS_NBITS);
@@ -54,6 +60,11 @@ struct nse_pf {
 
 	u16 vsi_space_start;
 	u16 vsi_space_size;
+	struct nse_res_tracker *vsi_tracker;
+	struct nse_lock vsi_tracker_mutex;
+	struct nse_vsi **vsi; /* VSIs created by the driver */
+	u16 next_nonvf_vsi; /* Next free slot in pf->vsi[], for non-VF VSI - 0-based */
+	u16 nonvf_vsi_region_size;
 
 	u16 lan_rxq_space_start;
 	u16 lan_rxq_space_size;
@@ -62,12 +73,24 @@ struct nse_pf {
 	u16 lan_txcq_space_start;
 	u16 lan_txcq_space_size;
 	u16 lan_txcq_space_valid;
+	struct nse_res_tracker *lan_rxq_tracker;
+	struct nse_res_tracker *lan_txq_tracker;
+	struct nse_res_tracker *lan_txcq_tracker;
+	struct nse_lock lan_rxq_tracker_mutex;
+	struct nse_lock lan_txq_tracker_mutex;
+	struct nse_lock lan_txcq_tracker_mutex;
 
 	u16 rss_lut_start;
 	u16 rss_lut_size;
+	struct nse_res_tracker *rss_lut_tracker;
+	struct nse_lock rss_lut_tracker_mutex;
 
 	u16 irq_space_start;
 	u16 irq_space_size;
+
+	struct nse_res_tracker *irq_tracker_self_region;
+	u16 irq_tracker_self_region_size;
+	struct nse_lock irq_tracker_self_region_mutex;
 
 	struct nse_dma_mem tso_hsb;
 	bool tso_hsb_usable;
