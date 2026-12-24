@@ -869,6 +869,145 @@ struct __rte_packed_begin nse_aqc_lmac_phy_event {
 #define NSE_AQC_LMAC_PHY_EVT_SRC_EPHY		0x4
 #define NSE_AQC_LMAC_PHY_EVT_SRC_ETH		0x5 /* overall */
 
+struct __rte_packed_begin nse_aqc_ephy_cmd_sfp {
+	__le32 cmd;
+	__le32 mng_if_type;	/* enum xsfp_mng_if_type */
+	union {
+		/* cmd: TX_DISABLE  */
+		__le32 tx_disable;	/* 1 or 0 */
+		/* cmd: RATE_SELECT */
+		struct __rte_packed_begin {
+			__le32 rs0;
+			__le32 rs1;
+		} __rte_packed_end rs;
+		/* cmd: READ_BYTES, WRITE_BYTES */
+		struct __rte_packed_begin {
+			u8 address;	/* 0xA0 or 0xA2 */
+			u8 bank;	/* CMIS only */
+			u8 page;
+			u8 bytes_offset;
+			u8 bytes_len;
+			u8 pad_0[3];
+			u8 bytes[256];
+		} __rte_packed_end rw_bytes;
+		/* cmd: GET_PIN_STATUS */
+		struct __rte_packed_begin {
+			__le32 mod_abs;
+			__le32 tx_fault;
+			__le32 rx_los;
+		} __rte_packed_end pin_status;
+		/* cmd: ADDR_CHANGE */
+		struct __rte_packed_begin {
+			u8 address;	/* 0xA0 or 0xA2 */
+		} __rte_packed_end addr_change;
+		/* cmd: QUERY_BYTES_READY_IN_CBUF */
+		struct __rte_packed_begin {
+			__le32 ready;
+		} __rte_packed_end query_bytes_ready_in_cbuf;
+	};
+} __rte_packed_end;
+
+#define EPHY_CMD_SFP_READ_BYTES			0x2
+#define EPHY_CMD_SFP_WRITE_BYTES		0x3
+#define EPHY_CMD_SFP_GET_PIN_STATUS		0x4
+/* similar to READ_BYTES, but read cached bytes in buffer */
+#define EPHY_CMD_SFP_READ_BYTES_IN_CBUF	0x5
+#define EPHY_CMD_SFP_QUERY_BYTES_READY_IN_CBUF	0x7
+
+#define EPHY_CMD_QSFP_READ_BYTES	0x2
+#define EPHY_CMD_QSFP_WRITE_BYTES	0x3
+#define EPHY_CMD_QSFP_GET_PIN_STATUS	0x4
+/* similar to READ_BYTES, but read cached bytes in buffer */
+#define EPHY_CMD_QSFP_READ_BYTES_IN_CBUF		0x5
+/* reserved - 0x6 */
+#define EPHY_CMD_QSFP_QUERY_BYTES_READY_IN_CBUF	0x7
+
+struct __rte_packed_begin nse_aqc_ephy_cmd_qsfp {
+	__le32 cmd;
+	__le32 mng_if_type;	/* enum xsfp_mng_if_type */
+	union {
+		/* cmd: SET_LPMODE  */
+		__le32 lpmode;	/* 1 or 0 */
+		/* cmd: READ_BYTES, WRITE_BYTES */
+		struct __rte_packed_begin {
+			u8 address;	/* 0xA0 or 0xA2 */
+			u8 bank;	/* CMIS only */
+			u8 page;
+			u8 bytes_offset;
+			u8 bytes_len;
+			u8 pad_0[3];
+			u8 bytes[256];
+		} __rte_packed_end rw_bytes;
+		/* cmd: GET_PIN_STATUS */
+		struct __rte_packed_begin {
+			__le32 modprsl;
+			__le32 intl;
+		} __rte_packed_end pin_status;
+		/* cmd: QUERY_BYTES_READY_IN_CBUF */
+		struct __rte_packed_begin {
+			__le32 ready;
+		} __rte_packed_end query_bytes_ready_in_cbuf;
+	};
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_EPHY_CMD */
+struct __rte_packed_begin nse_aqc_ephy_cmd {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 ephy_type;
+	__le32 result;
+	union {
+		struct nse_aqc_ephy_cmd_sfp sfp;
+		struct nse_aqc_ephy_cmd_qsfp qsfp;
+	};
+} __rte_packed_end;
+
+struct __rte_packed_begin amber_txeq_info {
+	__le32 flags;
+	__le32 main;
+	__le32 pre;
+	__le32 post;
+} __rte_packed_end;
+
+struct __rte_packed_begin amber_rxeq_info {
+	__le32 flags;
+	__le32 dfe_bypass;
+	__le32 att_lvl;
+	__le32 ctle_boost;
+	__le32 ctle_pole;
+	__le32 buf_gain;
+	__le32 vga_gain;
+	__le32 dfe_tap1;
+	__le32 dfe_tap2;
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_eth_set_link_amber {
+	__le32 flags;
+	__le32 speed;		/* a single NSE_ETH_LINK_SPEED_XXX */
+	__le64 link_type;	/* a single NSE_ETH_LINK_TYPE_XXX */
+	__le32 fec;		/* enum nse_eth_fec */
+	struct amber_txeq_info txeq;
+	struct amber_rxeq_info rxeq;
+} __rte_packed_end;
+
+#define AMBER_ETH_SET_LINK_FLAG_POST_TURN_ON_LMAC	BIT(1)
+#define AMBER_ETH_SET_LINK_FLAG_POST_TUNE_LMAC_SS	BIT(2)
+
+struct __rte_packed_begin nse_aqc_eth_set_link_ms {
+	__le32 speed;
+	__le64 link_type;
+	__le32 fec;		/* enum nse_eth_fec */
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_ETH_SET_LINK */
+struct __rte_packed_begin nse_aqc_eth_set_link {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 result;
+	union {
+		struct nse_aqc_eth_set_link_amber amber;
+		struct nse_aqc_eth_set_link_ms ms;
+	};
+} __rte_packed_end;
+
 /* struct for cmd: NSE_AQ_OPC_ETH_GET_LINK_STATUS */
 struct __rte_packed_begin nse_aqc_eth_get_link_status {
 	nse_aqc_generic_common_hdr_t hdr;
@@ -877,6 +1016,36 @@ struct __rte_packed_begin nse_aqc_eth_get_link_status {
 	/* if link UP, return current local FEC setting: FEC_NONE, FEC_BASR, FEC_RS */
 	__le32 fec;
 } __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_eth_start_an_amber {
+	__le32 flags;	/* borrow set_link_amber -> flags */
+	__le32 speeds_set;
+	__le64 link_types_set;
+	__le32 fec_adv;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_ETH_START_AN */
+struct __rte_packed_begin nse_aqc_eth_start_an {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 result;
+	union {
+		struct nse_aqc_eth_start_an_amber amber;
+		u8 rsv[256];
+	};
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_ETH_STOP_AN_OR_SET_LINK */
+struct __rte_packed_begin nse_aqc_eth_stop_an_or_set_link {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 flags;
+	__le32 result;
+	union {
+		u8 rsv[256];
+	};
+} __rte_packed_end;
+
+#define FLAG_STOP_AN			0x1
+#define FLAG_STOP_SET_LINK		0x2
 
 /* struct for cmd: NSE_AQ_OPC_FPGA_PHY_LSE */
 struct __rte_packed_begin nse_aqc_fpga_phy_lse {
@@ -1047,7 +1216,12 @@ enum nse_adminq_opc_category_qos_subcodes {
 enum nse_adminq_opc_category_lmac_phy_subcodes {
 	NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG		= 0x0,
 	NSE_AQ_OPC_LMAC_PHY_EVENT			= 0x2,
+	NSE_AQ_OPC_EPHY_CMD				= 0x3,
+	NSE_AQ_OPC_ETH_SET_LINK				= 0x4,
 	NSE_AQ_OPC_ETH_GET_LINK_STATUS			= 0x5,
+	NSE_AQ_OPC_ETH_START_AN				= 0x6,
+	NSE_AQ_OPC_ETH_STOP_AN_OR_SET_LINK		= 0x7,
+	NSE_AQ_OPC_FPGA_PHY_STARTUP			= 0x10,
 	NSE_AQ_OPC_FPGA_PHY_GET_LINK_STATUS		= 0x11,
 	NSE_AQ_OPC_FPGA_PHY_LSE				= 0x13,
 	NSE_AQ_OPC_CATEGORY_LMAC_PHY_MAX,

@@ -28,6 +28,59 @@ enum nse_ephy_type {
 	NSE_EPHY_TYPE_GEN_1G, /* used by Amber FPGA or any future FPGA */
 };
 
+/* <<SFF-8024>> /4.2 Transceiver References /Table 4-1 Identifier Values */
+#define SFF_DEV_ID_SFP_SFF8472		0x3
+#define SFF_DEV_ID_QSFP				0xC
+#define SFF_DEV_ID_QSFP_PLUS		0xD
+#define SFF_DEV_ID_QSFP28			0x11
+#define SFF_DEV_ID_QSFP_PLUS_CMIS	0x1E
+#define SFF_DEV_ID_SFP_PLUS_CMIS	0x20
+#define SFF_EXT_COMPLIANCE_100GAOC_TYPE_1						0x1
+#define SFF_EXT_COMPLIANCE_25GAOC_TYPE_1						0x1
+#define SFF_EXT_COMPLIANCE_100GbaseSR4							0x2
+#define SFF_EXT_COMPLIANCE_25GbaseSR							0x2
+#define SFF_EXT_COMPLIANCE_100GbaseLR4							0x3
+#define SFF_EXT_COMPLIANCE_25GbaseLR							0x3
+#define	SFF_EXT_COMPLIANCE_100GbaseER4							0x4
+#define	SFF_EXT_COMPLIANCE_25GbaseER							0x4
+#define SFF_EXT_COMPLIANCE_100GCWDM4							0x6
+#define SFF_EXT_COMPLIANCE_100GACC_TYPE_1						0x8
+#define SFF_EXT_COMPLIANCE_25GACC_TYPE_1						0x8
+#define SFF_EXT_COMPLIANCE_100GbaseCR4								0xB
+#define SFF_EXT_COMPLIANCE_25GbaseCR_RS_FEC							0xB
+#define SFF_EXT_COMPLIANCE_25GbaseCR_BASER_FEC					0xC
+#define SFF_EXT_COMPLIANCE_25GbaseCR_NO_FEC						0xD
+#define SFF_EXT_COMPLIANCE_40GbaseER4							0x10
+#define SFF_EXT_COMPLIANCE_100GAOC_TYPE_2						0x18
+#define SFF_EXT_COMPLIANCE_25GAOC_TYPE_2						0x18
+#define SFF_EXT_COMPLIANCE_100GACC_TYPE_2						0x19
+#define SFF_EXT_COMPLIANCE_25GACC_TYPE_2						0x19
+#define SFF_EXT_COMPLIANCE_100GWDM_1500NM						0x1B
+#define SFF_EXT_COMPLIANCE_40GSWDM4							0x1F
+#define SFF_EXT_COMPLIANCE_100GSWDM4							0x20
+#define SFF_EXT_COMPLIANCE_400GbaseCR4							0x3F
+#define SFF_EXT_COMPLIANCE_200GbaseCR4							0x40
+#define SFF_EXT_COMPLIANCE_200GbaseSR4							0x41
+#define SFF_EXT_COMPLIANCE_200GbaseDR4							0x42
+#define SFF_EXT_COMPLIANCE_200GbaseLR4							0x46
+#define SFF_EXT_COMPLIANCE_400GbaseDR4							0x47
+#define SFF_EXT_COMPLIANCE_400GbaseFR4							0x48
+#define SFF_EXT_COMPLIANCE_400GbaseLR4							0x49
+#define ETH_MODULE_SFF_8079		0x1
+#define ETH_MODULE_SFF_8079_LEN		256
+#define ETH_MODULE_SFF_8472		0x2
+#define ETH_MODULE_SFF_8472_LEN		512
+#define ETH_MODULE_SFF_8636		0x3
+#define ETH_MODULE_SFF_8436		0x4
+#define ETH_MODULE_SFF_8436_LEN		256
+#define ETH_MODULE_SFF_8636_MAX_LEN     640
+
+static inline bool is_sff_dev_id_is_cmis(u8 dev_id)
+{
+	return dev_id == SFF_DEV_ID_QSFP_PLUS_CMIS ||
+	       dev_id == SFF_DEV_ID_SFP_PLUS_CMIS;
+}
+
 struct sfp_pin_status {
 	bool valid;
 	/* current status pins's value - reported by aq-event or aq-cmd get status */
@@ -272,6 +325,7 @@ struct nse_fc_info {
 struct nse_an_info {
 	bool an_supported;
 	bool an_enabled;
+	bool an_enabled_changed;
 };
 
 struct nse_link_info {
@@ -294,6 +348,9 @@ struct nse_lmac_phy_info {
 
 	unsigned long poll_link_info_prev;
 	unsigned long poll_link_info_period;
+
+	unsigned long start_link_or_an_prev;
+	unsigned long start_link_or_an_period;
 
 	/* link down too long time, retry deep */
 	unsigned long link_down_retry_whole_subtask_prev;
@@ -344,10 +401,11 @@ struct nse_lmac_phy_info {
 
 #define LMAC_PHY_POLL_LINK_INFO_PERIOD	(5 * rte_get_timer_hz())
 
+#define LMAC_PHY_START_LINK_OR_AN_PERIOD	(5 * rte_get_timer_hz())
+#define LMAC_PHY_START_LINK_OR_AN_PERIOD_RANDOM_DELTA	(1 * rte_get_timer_hz())
+
 /* used when AN enabled */
 #define LMAC_PHY_RETRY_WHOLE_SUBTASK_PERIOD		(30 * rte_get_timer_hz())
-/* used when AN disabled... */
-#define LMAC_PHY_RETRY_WHOLE_SUBTASK_PERIOD_SHORT	(10 * rte_get_timer_hz())
 /* random delta */
 #define LMAC_PHY_RETRY_WHOLE_SUBTASK_PERIOD_RANDOM_DELTA	(3 * rte_get_timer_hz())
 

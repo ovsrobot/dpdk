@@ -32,6 +32,7 @@ enum nse_status {
 	NSE_ERR_BUSY				= -21,
 	NSE_ERR_IN_PROG				= -22,
 	NSE_ERR_IO				= -23,
+	NSE_ERR_SW_AGAIN			= -24,	/* like AGAIN, pure SW decision */
 
 	/* special error codes related to FW: Range: -80, -99*/
 	NSE_ERR_FW_IN_UPDATE			= -80,
@@ -100,6 +101,8 @@ static inline const char *nse_stat_str(int stat_err)
 		return "ERR_IN_PROGRESS";
 	case NSE_ERR_IO:
 		return "ERR_IO";
+	case NSE_ERR_SW_AGAIN:
+		return "ERR_SW_AGAIN";
 	case NSE_ERR_FW_IN_UPDATE:
 		return "ERR_FW_IN_UPDATE";
 	case NSE_ERR_AQ_ERROR:
