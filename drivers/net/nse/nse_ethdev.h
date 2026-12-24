@@ -6,6 +6,24 @@
 
 #define NSE_BUF_SIZE_MIN		1024
 
+#define NSE_MAX_INTR_QUEUE_NUM		256
+
+#define NSE_MISC_VEC_ID			RTE_INTR_VEC_ZERO_OFFSET
+
+#define NSE_ITR_INTERVAL_MAX_USEC	8190
+#define NSE_ITR_INTERVAL_20K		50
+#define NSE_ITR_INTERVAL_DEFAULT	NSE_ITR_INTERVAL_20K
+
+static inline uint16_t
+nse_calc_itr_interval(int16_t interval_in_us)
+{
+	if (interval_in_us > NSE_ITR_INTERVAL_MAX_USEC)
+		interval_in_us = NSE_ITR_INTERVAL_DEFAULT;
+
+	/* Convert to hardware count, as writing each 1 represents 2 us */
+	return interval_in_us / 2;
+}
+
 #define NSE_DEFAULT_RX_FREE_THRESH	32
 #define NSE_DEFAULT_RX_PTHRESH		8
 #define NSE_DEFAULT_RX_HTHRESH		8
@@ -71,6 +89,15 @@ nse_dev_adapter(struct rte_eth_dev *dev)
 	return ad;
 }
 
+static inline struct nse_pf *
+nse_dev_pf(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct nse_pf *pf = &ad->pf;
+
+	return pf;
+}
+
 static inline struct nse_hw *
 nse_dev_hw(struct rte_eth_dev *dev)
 {
@@ -90,5 +117,7 @@ nse_pf_hw(struct nse_pf *pf)
 }
 
 #define NSE_MAIN_VSI_NUM_MACADDR_MAX		64
+
+void nse_set_no_poll(struct nse_hw *hw, bool link_change);
 
 #endif /* _NSE_ETHDEV_H_ */

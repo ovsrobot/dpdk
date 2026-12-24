@@ -18,6 +18,7 @@ Features
 - Scattered and gather for TX and RX
 - Checksum offload
 - TSO offload
+- Interrupt mode for RX
 
 Configuration
 -------------

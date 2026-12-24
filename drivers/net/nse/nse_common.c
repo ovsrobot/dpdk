@@ -151,6 +151,30 @@ static int nse_pf_reset(struct nse_hw *hw)
 	return nse_reset_wait_complete(hw, reset_wait_flags);
 }
 
+bool nse_is_reset_in_progress(struct nse_hw *hw)
+{
+	return nse_is_bit_set(NSE_RESET_STATE_PFR_IN_PROGRESS, hw->reset_state) ||
+	       nse_is_bit_set(NSE_RESET_STATE_PFLR_IN_PROGRESS, hw->reset_state) ||
+	       nse_is_bit_set(NSE_RESET_STATE_OICR_RECV, hw->reset_state) ||
+	       nse_is_bit_set(NSE_RESET_STATE_HIGH_RESET_CORER_REQ, hw->reset_state) ||
+	       nse_is_bit_set(NSE_RESET_STATE_HIGH_RESET_CORER_RECV, hw->reset_state);
+}
+
+void nse_high_reset_detect_on_oicr_core_reset(struct nse_hw *hw)
+{
+	nse_info(hw, "[%s] detect high_reset", __func__);
+
+	hw->high_reset_oicr_corer_count++;
+
+	if (!nse_test_and_set_bit(NSE_RESET_STATE_OICR_RECV, hw->reset_state)) {
+		nse_set_bit(NSE_RESET_STATE_HIGH_RESET_CORER_RECV, hw->reset_state);
+
+		nse_set_no_poll(hw, false);
+
+		hw->high_reset_ongoing = true;
+	}
+}
+
 /**
  * nse_aq_discover_func_caps
  * @hw: pointer to the HW struct

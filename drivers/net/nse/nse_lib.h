@@ -85,6 +85,9 @@ struct nse_vsi_ctx *nse_get_vsi_ctx(struct nse_hw *hw, u16 vsi_handle);
 int nse_vsi_cfg_rx_max(struct nse_vsi *vsi, u32 rxmax);
 void nse_vsi_map_rings_to_vectors_default(struct nse_vsi *vsi);
 void nse_vsi_release_all(struct nse_pf *pf);
+void nse_vsi_dis_irq(struct nse_vsi *vsi);
+int nse_get_res(struct nse_res_tracker *res, u16 needed, u16 id, u16 *index);
+void nse_free_res(struct nse_res_tracker *res, u16 index, u16 id);
 int nse_setup_pf_sw(struct nse_pf *pf);
 
 int nse_vsi_update_switch(struct nse_vsi *vsi,

@@ -11,6 +11,7 @@
 #include "nse_osdep.h"
 #include "nse_devids.h"
 #include "nse_type.h"
+#include "nse_hw_reg.h"
 #include "nse_logs.h"
 #include "nse_common.h"
 #include "nse_ethdev.h"
@@ -218,14 +219,370 @@ nse_init_mac_address(struct rte_eth_dev *dev)
 	return 0;
 }
 
+void
+nse_set_no_poll(struct nse_hw *hw, bool link_change)
+{
+	hw->no_poll = (link_change && !hw->link_up) ||
+		      hw->high_reset_ongoing ||
+		      nse_is_reset_in_progress(hw) ||
+		      nse_is_bit_set(NSE_RESET_STATE_PREPARED_FOR_RESET,
+				     hw->reset_state) ||
+		      nse_is_bit_set(NSE_RESET_STATE_IN_AUTO_RESET_REBUILD,
+				     hw->reset_state);
+
+	nse_debug(hw, NSE_DBG_SYS,
+		  "[%s] no_poll=%d, link_up=%d, reset_in_progress=%d, "
+		  "prepared_for_reset=%d, auto_reset_rebuild=%d",
+		  __func__,
+		  hw->no_poll, hw->link_up,
+		  nse_is_reset_in_progress(hw),
+		  nse_is_bit_set(NSE_RESET_STATE_PREPARED_FOR_RESET,
+				 hw->reset_state),
+		  nse_is_bit_set(NSE_RESET_STATE_IN_AUTO_RESET_REBUILD,
+				 hw->reset_state));
+}
+
+static void
+nse_pf_enable_irq0(struct nse_pf *pf)
+{
+	struct nse_hw *hw = &pf->adapter->hw;
+	u32 val;
+
+	/* reset the registers */
+	wr32(hw, NSE_REG_OICR_ENA, 0); /* disable all first */
+	wr32(hw, NSE_REG_OICR, 0xFFFFFFFF); /* write one to clear */
+	nse_flush(hw);
+
+	val = (NSE_REG_OICR_CORE_RESET |
+	       NSE_REG_OICR_OVERHEAT |
+	       NSE_REG_OICR_REG_TIMEOUT |
+	       NSE_REG_OICR_HI_INT |
+	       NSE_REG_OICR_ME_INT |
+	       NSE_REG_OICR_LO_INT |
+	       NSE_REG_OICR_PCORE_EVENT |
+	       NSE_REG_OICR_TSC_REKEY |
+	       NSE_REG_OICR_FDIR |
+	       NSE_REG_OICR_HMC_ERR |
+	       NSE_REG_OICR_PEC_WDT |
+	       NSE_REG_OICR_MAL_DETECT);
+
+	pf->oicr_ena = val;
+
+	wr32(hw, NSE_REG_OICR_ENA, val);
+	wr32(hw, NSE_REG_OICR_MASK, ~val); /* unmask all ENA, mask !ENA */
+	nse_flush(hw);
+
+	val = NSE_REG_OICR_CTL_MSIX_INDEX_S(pf->misc_irq_idx) |
+	      NSE_REG_OICR_CTL_CAUSE_ENA;
+	wr32(hw, NSE_REG_OICR_CTL, val);
+
+	val = NSE_REG_PMBX_CTL_MSIX_IDX(pf->misc_irq_idx) |
+	      NSE_REG_PMBX_CTL_CAUSE_EN |
+	      NSE_REG_PMBX_CTL_PF_IDX_S(hw->pcore_pf_id);
+	wr32(hw, NSE_REG_PMBX_CTL, val);
+	nse_flush(hw);
+
+	wr32(hw, NSE_REG_INT_DYN_CTLN(pf->misc_irq_idx),
+	     NSE_REG_INT_DYN_CTLN_CLEARPBA | NSE_REG_INT_DYN_CTLN_INTMSK_VLD);
+	nse_flush(hw);
+}
+
+static void
+nse_pf_disable_irq0(struct nse_pf *pf)
+{
+	struct nse_hw *hw = &pf->adapter->hw;
+
+	/* Disable all interrupt types */
+	wr32(hw, NSE_REG_INT_DYN_CTLN(pf->misc_irq_idx),
+	     NSE_REG_INT_DYN_CTLN_WB_ON_ITR |
+	     NSE_REG_INT_DYN_CTLN_INTMSK_VLD |
+	     NSE_REG_INT_DYN_CTLN_INTMSK);
+
+	nse_flush(hw);
+}
+
+static void
+nse_init_interrupt_irqvec(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	u32 i;
+	u32 regval;
+	u32 itr;
+
+	nse_ftrace(hw, NSE_DBG_SYS);
+
+	itr = nse_calc_itr_interval(NSE_ITR_INTERVAL_DEFAULT);
+
+	regval = (NSE_REG_INT_DYN_CTLN_INTMSK_VLD |
+		  NSE_REG_INT_DYN_CTLN_INTMSK |
+		  NSE_REG_INT_DYN_CTLN_CLEARPBA |
+		  NSE_REG_INT_DYN_CTLN_ITR_VALID |
+		  NSE_REG_INT_DYN_CTLN_ITR_INTERVAL_S(itr) |
+		  NSE_REG_INT_DYN_CTLN_WB_ON_ITR);
+
+	for (i = 0; i < pf->irq_space_size; i++)
+		wr32(hw, NSE_REG_INT_DYN_CTLN(i), regval);
+}
+
+static void
+nse_interrupt_handler(void *param)
+{
+	struct rte_eth_dev *dev = param;
+	u32 oicr, oicr_ena, oicr_remain;
+	struct nse_hw *hw;
+	struct nse_pf *pf;
+
+	hw = nse_dev_hw(dev);
+	pf = nse_dev_pf(dev);
+
+	/* Disable interrupt */
+	nse_pf_disable_irq0(pf);
+
+	/* read out interrupt causes */
+	oicr = rd32(hw, NSE_REG_OICR);
+	oicr_ena = rd32(hw, NSE_REG_OICR_ENA);
+
+	if (oicr_ena != pf->oicr_ena) {
+		nse_warn(hw, "configuration mismatch between OICR_ENA register and pf->oicr_ena");
+		nse_warn(hw, "\t OICR_ENA register: %X", oicr_ena);
+		nse_warn(hw, "\t pf->oicr_ena: %X", pf->oicr_ena);
+	}
+
+	if (oicr & (NSE_REG_OICR_HI_INT | NSE_REG_OICR_ME_INT |
+		    NSE_REG_OICR_LO_INT)) {
+		oicr_ena &= ~(NSE_REG_OICR_HI_INT | NSE_REG_OICR_ME_INT |
+			      NSE_REG_OICR_LO_INT);
+
+		if (oicr & NSE_REG_OICR_HI_INT)
+			nse_err(hw,
+				"[%s] receive HI_INT, expect FW should start high-reset flow soon",
+				__func__);
+		if (oicr & NSE_REG_OICR_ME_INT)
+			nse_info(hw, "[%s] receive ME_INT, can ignore",
+				 __func__);
+		if (oicr & NSE_REG_OICR_LO_INT)
+			nse_info(hw, "[%s] receive LO_INT, can ignore",
+				 __func__);
+	}
+
+	if (oicr & NSE_REG_OICR_CORE_RESET) {
+		/* we have a reset warning */
+		oicr_ena &= ~NSE_REG_OICR_CORE_RESET;
+		nse_high_reset_detect_on_oicr_core_reset(hw);
+	}
+
+	/* Report any remaining unexpected interrupts */
+	oicr_remain = oicr & oicr_ena;
+	if (oicr_remain)
+		nse_err(hw, "unhandled interrupt oicr=0x%08x", oicr_remain);
+
+	wr32(hw, NSE_REG_OICR, oicr); /* write one to clear */
+
+	nse_set_bit(NSE_ADMINQ_EVENT_PENDING, pf->state);
+
+	/* Enable interrupt */
+	nse_pf_enable_irq0(pf);
+	rte_intr_ack(dev->intr_handle);
+}
+
+static void
+nse_vsi_queues_bind_intr(struct nse_vsi *vsi, struct rte_eth_dev *dev)
+{
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
+	u16 nb_msix = RTE_MIN(vsi->num_q_vectors,
+			      rte_intr_nb_efd_get(intr_handle));
+	u16 msix_vect = vsi->base_vector;
+	u16 queue_idx = 0;
+	int record = 0;
+	int i;
+
+	/* PF bind interrupt */
+	if (rte_intr_dp_is_en(intr_handle)) {
+		queue_idx = 0;
+		record = 1;
+	}
+
+	/* bind RXQ to lan-irq-vector */
+	for (i = 0; i < vsi->num_rxq; i++) {
+		if (nb_msix <= 1) {
+			if (!rte_intr_allow_others(intr_handle))
+				msix_vect = NSE_MISC_VEC_ID;
+
+			/* uio mapping all queue to one msix_vect */
+			for (; i < vsi->num_rxq; i++) {
+				vsi->rxq_vec_map[i] = msix_vect;
+
+				if (!!record)
+					rte_intr_vec_list_index_set(intr_handle,
+								    queue_idx + i,
+								    msix_vect);
+			}
+
+			break;
+		}
+
+		vsi->rxq_vec_map[i] = msix_vect;
+
+		/* vfio 1:1 queue/msix_vect mapping */
+		if (!!record)
+			rte_intr_vec_list_index_set(intr_handle,
+						    queue_idx + i,
+						    msix_vect);
+
+		msix_vect++;
+		nb_msix--;
+	}
+}
+
+static void
+nse_vsi_disable_queues_intr(struct nse_vsi *vsi, struct rte_eth_dev *dev)
+{
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
+	struct nse_hw *hw = vsi->hw;
+
+	if (rte_intr_allow_others(intr_handle))
+		/* vfio-pci */
+		nse_vsi_dis_irq(vsi);
+	else
+		/* igb_uio */
+		wr32(hw, NSE_REG_INT_DYN_CTLN(0),
+		     NSE_REG_INT_DYN_CTLN_INTMSK_VLD |
+		     NSE_REG_INT_DYN_CTLN_INTMSK |
+		     NSE_REG_INT_DYN_CTLN_WB_ON_ITR);
+}
+
+static void
+nse_vsi_enable_queues_intr(struct nse_vsi *vsi, struct rte_eth_dev *dev)
+{
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
+	struct nse_hw *hw = vsi->hw;
+	u16 msix_intr, i;
+	u32 regval;
+
+	if (dev->data->dev_conf.intr_conf.rxq)
+		regval = NSE_REG_INT_DYN_CTLN_CLEARPBA |
+			 NSE_REG_INT_DYN_CTLN_INTMSK_VLD |
+			 NSE_REG_INT_DYN_CTLN_WB_ON_ITR;
+	else
+		regval = NSE_REG_INT_DYN_CTLN_CLEARPBA |
+			 NSE_REG_INT_DYN_CTLN_INTMSK_VLD |
+			 NSE_REG_INT_DYN_CTLN_INTMSK |
+			 NSE_REG_INT_DYN_CTLN_WB_ON_ITR;
+
+	if (rte_intr_allow_others(intr_handle)) {
+		for (i = 0; i < vsi->num_rxq; i++) {
+			msix_intr = vsi->base_vector + i;
+			wr32(hw, NSE_REG_INT_DYN_CTLN(msix_intr), regval);
+		}
+	} else {
+		wr32(hw, NSE_REG_INT_DYN_CTLN(0), regval);
+	}
+}
+
+static int
+nse_rxq_intr_setup(struct rte_eth_dev *dev)
+{
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
+	struct nse_vsi *vsi = nse_dev_adapter(dev)->pf.main_vsi;
+	u32 intr_vector = 0;
+
+	rte_intr_disable(intr_handle);
+
+	/* check and configure queue intr-vector mapping */
+	if ((rte_intr_cap_multiple(intr_handle) ||
+	     dev->data->dev_conf.intr_conf.rxq != 0)) {
+		intr_vector = dev->data->nb_rx_queues;
+		if (intr_vector > NSE_MAX_INTR_QUEUE_NUM ||
+		    intr_vector > vsi->num_q_vectors) {
+			PMD_DRV_LOG(ERR, "At most %d or %d intr queues supported",
+				    NSE_MAX_INTR_QUEUE_NUM, vsi->num_q_vectors);
+			return -ENOTSUP;
+		}
+		if (rte_intr_efd_enable(intr_handle, intr_vector))
+			return -1;
+	}
+
+	if (rte_intr_dp_is_en(intr_handle)) {
+		if (rte_intr_vec_list_alloc(intr_handle, NULL,
+					    dev->data->nb_rx_queues)) {
+			PMD_DRV_LOG(ERR,
+				    "Failed to allocate %d rx_queues intr_vec",
+				    dev->data->nb_rx_queues);
+			return -ENOMEM;
+		}
+	}
+
+	/* Map queues with MSIX interrupt */
+	nse_vsi_queues_bind_intr(vsi, dev);
+
+	/* Enable interrupts for all the queues */
+	nse_vsi_enable_queues_intr(vsi, dev);
+
+	rte_intr_enable(intr_handle);
+
+	return 0;
+}
+
+static int
+nse_rx_queue_intr_disable(struct rte_eth_dev *dev, u16 queue_id)
+{
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
+	struct nse_hw *hw = nse_dev_hw(dev);
+	u16 msix_intr;
+
+	msix_intr = rte_intr_vec_list_index_get(intr_handle, queue_id);
+
+	if (msix_intr == NSE_MISC_VEC_ID) {
+		/* don't disable misc-irq-vector */
+		return 0;
+	}
+
+	wr32(hw, NSE_REG_INT_DYN_CTLN(msix_intr),
+	     NSE_REG_INT_DYN_CTLN_INTMSK_VLD |
+	     NSE_REG_INT_DYN_CTLN_INTMSK |
+	     NSE_REG_INT_DYN_CTLN_WB_ON_ITR);
+
+	nse_flush(hw);
+
+	return 0;
+}
+
+static int
+nse_rx_queue_intr_enable(struct rte_eth_dev *dev, u16 queue_id)
+{
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
+	struct nse_hw *hw = nse_dev_hw(dev);
+	u16 msix_intr;
+
+	msix_intr = rte_intr_vec_list_index_get(intr_handle, queue_id);
+
+	wr32(hw, NSE_REG_INT_DYN_CTLN(msix_intr),
+	     NSE_REG_INT_DYN_CTLN_CLEARPBA |
+	     NSE_REG_INT_DYN_CTLN_INTMSK_VLD);
+
+	nse_flush(hw);
+
+	rte_intr_ack(pci_dev->intr_handle);
+
+	return 0;
+}
+
 static int
 nse_dev_init(struct rte_eth_dev *dev, void *param)
 {
 	struct nse_adapter_init_param *init_param = (struct nse_adapter_init_param *)param;
 	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
 	struct nse_adapter *ad = dev->data->dev_private;
 	struct nse_hw *hw = &ad->hw;
 	struct nse_pf *pf = &ad->pf;
+	u16 misc_irq_idx;
 	int ret = 0;
 
 	dev->dev_ops = &nse_eth_dev_ops;
@@ -263,6 +620,9 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 
 	if (dev->data->dev_conf.lpbk_mode)
 		hw->devargs.loopback_mode = NSE_LOOPBACK_MODE_SWITCH;
+
+	/* pre set here, actually request later in local var: misc_irq_idx */
+	pf->misc_irq_idx = 0;
 
 	ret = nse_init_hw(hw);
 	if (ret) {
@@ -327,10 +687,26 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		goto err_clear_interrupt;
 	}
 
+	nse_init_interrupt_irqvec(pf);
+
+	ret = nse_get_res(pf->irq_tracker_self_region, 1,
+			  NSE_RES_IRQ_ID_MISC, &misc_irq_idx);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: get_res() for misc irq, ret=%d", ret);
+		goto err_clear_interrupt;
+	}
+	if (misc_irq_idx != 0) {
+		PMD_INIT_LOG(ERR, "FAIL: misc irq idx %u is not 0", misc_irq_idx);
+		nse_free_res(pf->irq_tracker_self_region, misc_irq_idx,
+			     NSE_RES_IRQ_ID_MISC);
+		ret = -EIO;
+		goto err_clear_interrupt;
+	}
+
 	ret = nse_init_mac_address(dev);
 	if (ret) {
 		PMD_INIT_LOG(ERR, "FAIL: init_mac_address(), ret=%d", ret);
-		goto err_clear_interrupt;
+		goto err_free_misc_irq;
 	}
 
 	ret = nse_setup_pf_sw(pf);
@@ -339,13 +715,40 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		goto err_free_mac_addr;
 	}
 
+	/* register callback func to eal lib */
+	ret = rte_intr_callback_register(intr_handle,
+					 nse_interrupt_handler, dev);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: intr_callback_register(), ret=%d", ret);
+		goto err_release_vsi;
+	}
+
+	nse_pf_enable_irq0(pf);
+
+	/* enable uio intr after callback register */
+	ret = rte_intr_enable(intr_handle);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: intr_enable(), ret=%d", ret);
+		goto err_unregister_intr;
+	}
+
 	hw->probe_remove_state = 0;
 
 	return 0;
 
+err_unregister_intr:
+	rte_intr_disable(intr_handle);
+	nse_pf_disable_irq0(pf);
+	rte_intr_callback_unregister(intr_handle, nse_interrupt_handler, dev);
+err_release_vsi:
+	nse_vsi_release_all(pf);
+	pf->main_vsi = NULL;
 err_free_mac_addr:
 	rte_free(dev->data->mac_addrs);
 	dev->data->mac_addrs = NULL;
+err_free_misc_irq:
+	nse_free_res(pf->irq_tracker_self_region, misc_irq_idx,
+		     NSE_RES_IRQ_ID_MISC);
 err_clear_interrupt:
 	nse_clear_interrupt_scheme(pf);
 err_clear_rss:
@@ -410,12 +813,22 @@ nse_dev_configure(struct rte_eth_dev *dev)
 	vsi->num_txq = data->nb_tx_queues;
 
 	nse_vsi_map_rings_to_vectors_default(vsi);
+
+	/* enable Rx interrupt and mapping Rx queue to interrupt vector */
+	ret = nse_rxq_intr_setup(dev);
+	if (ret) {
+		PMD_DRV_LOG(ERR, "FAIL: rxq_intr_setup(), ret=%d", ret);
+		return ret;
+	}
+
 	return 0;
 }
 
 static int
 nse_dev_stop(struct rte_eth_dev *dev)
 {
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
 	struct nse_adapter *ad = nse_dev_adapter(dev);
 	struct rte_eth_dev_data *data = dev->data;
 	struct nse_pf *pf = &ad->pf;
@@ -426,6 +839,13 @@ nse_dev_stop(struct rte_eth_dev *dev)
 
 	for (i = data->nb_tx_queues; i > 0; i--)
 		nse_tx_queue_stop(dev, i - 1);
+
+	/* disable all queue interrupts */
+	nse_vsi_disable_queues_intr(pf->main_vsi, dev);
+
+	/* Clean datapath event and queue/vec mapping */
+	rte_intr_efd_disable(intr_handle);
+	rte_intr_vec_list_free(intr_handle);
 
 	pf->adapter_stopped = true;
 	data->dev_started = 0;
@@ -469,6 +889,8 @@ nse_dev_start(struct rte_eth_dev *dev)
 static int
 __nse_dev_close(struct rte_eth_dev *dev)
 {
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
 	struct nse_adapter *ad = dev->data->dev_private;
 	struct nse_hw *hw = &ad->hw;
 	struct nse_pf *pf = &ad->pf;
@@ -476,6 +898,16 @@ __nse_dev_close(struct rte_eth_dev *dev)
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
+
+	/* Since stop will make link down, then the link event will be
+	 * triggered, disable the irq firstly to avoid the port_info etc
+	 * resources deallocation causing the interrupt service thread
+	 * crash.
+	 */
+	nse_pf_disable_irq0(pf);
+
+	rte_intr_callback_unregister_sync(intr_handle,
+					  nse_interrupt_handler, dev);
 
 	ret = nse_dev_stop(dev);
 	if (ret)
@@ -487,6 +919,9 @@ __nse_dev_close(struct rte_eth_dev *dev)
 	nse_clear_rss_scheme(pf);
 	nse_clear_lanq_scheme(pf);
 	nse_clear_vsi_scheme(pf);
+
+	/* disable uio intr before deinit_hw */
+	rte_intr_disable(intr_handle);
 
 	nse_deinit_pf(pf);
 	nse_deinit_hw(hw);
@@ -811,6 +1246,8 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.tx_queue_stop = nse_tx_queue_stop,
 	.rx_queue_setup = nse_dev_rx_queue_setup,
 	.rx_queue_release = nse_dev_rx_queue_release,
+	.rx_queue_intr_enable = nse_rx_queue_intr_enable,
+	.rx_queue_intr_disable = nse_rx_queue_intr_disable,
 	.tx_queue_setup = nse_dev_tx_queue_setup,
 	.tx_queue_release = nse_dev_tx_queue_release,
 	.tx_done_cleanup = nse_tx_done_cleanup,

@@ -12,6 +12,7 @@
 #include "nse_logs.h"
 #include "nse_lib.h"
 #include "nse_common.h"
+#include "nse_hw_reg.h"
 
 const char *nse_vsi_type_str(enum nse_vsi_type vsi_type)
 {
@@ -257,7 +258,7 @@ static int nse_search_res(struct nse_res_tracker *res, u16 needed, u16 id)
  *
  * Returns 0 on success, or a negative error code on failure
  */
-static int
+int
 nse_get_res(struct nse_res_tracker *res, u16 needed, u16 id, u16 *index)
 {
 	int ret;
@@ -286,7 +287,7 @@ nse_get_res(struct nse_res_tracker *res, u16 needed, u16 id, u16 *index)
  * @index: starting index previously provided by nse_get_res
  * @id: identifier to track owner
  */
-static void
+void
 nse_free_res(struct nse_res_tracker *res, u16 index, u16 id)
 {
 	int i;
@@ -2174,12 +2175,41 @@ clear_vsi:
 	return NULL;
 }
 
+static u16
+nse_calc_lan_irq_vector_reg_idx(struct nse_vsi *vsi, u16 v_idx)
+{
+	return v_idx + vsi->base_vector;
+}
+
+void nse_vsi_dis_irq(struct nse_vsi *vsi)
+{
+	struct nse_hw *hw = vsi->hw;
+	u16 reg_idx, i;
+
+	if (!vsi->base_vector || vsi->base_vector == NSE_INVAL_IRQ_ID)
+		return;
+
+	for (i = 0; i < vsi->num_q_vectors; i++) {
+		reg_idx = nse_calc_lan_irq_vector_reg_idx(vsi, i);
+
+		/* mask it: INTMSK_VLD=1, INTMSK=1 */
+		wr32(hw, NSE_REG_INT_DYN_CTLN(reg_idx),
+		     (NSE_REG_INT_DYN_CTLN_INTMSK_VLD |
+		      NSE_REG_INT_DYN_CTLN_INTMSK |
+		      NSE_REG_INT_DYN_CTLN_WB_ON_ITR));
+	}
+
+	nse_flush(hw);
+}
+
 static void nse_vsi_release(struct nse_vsi *vsi)
 {
 	struct nse_hw *hw = vsi->hw;
 
 	nse_debug(hw, NSE_DBG_SYS, "[%s] VSI (idx=%d, rel_id=%d, abs_id=%d)",
 		  __func__, vsi->idx, vsi->vsi_rel_num, vsi->vsi_abs_num);
+
+	nse_vsi_dis_irq(vsi);
 
 	if (vsi->type != NSE_VSI_VF)
 		nse_vsi_release_lanq_irq_space(vsi);

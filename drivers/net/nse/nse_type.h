@@ -53,6 +53,17 @@ enum nse_pf_flags {
 	NSE_PF_FLAGS_NBITS		/* must be last */
 };
 
+enum nse_pf_state {
+	NSE_NEEDS_RESTART,
+	NSE_ADMINQ_EVENT_PENDING,
+	NSE_VF_DIS,
+	NSE_SERVICE_SCHED,
+	NSE_SERVICE_DIS,
+	NSE_OICR_INTR_DIS,		/* Global OICR interrupt disabled */
+	NSE_VF_RESETS_DISABLED,		/* disable resets during remove */
+	NSE_STATE_NBITS			/* must be last */
+};
+
 struct nse_pf_sw_conf {
 	/* fixed, only set at init time, not changed after */
 	bool lan_tx_use_cq;
@@ -78,6 +89,7 @@ struct nse_pf {
 	struct rte_eth_dev_data *dev_data;
 	bool adapter_stopped;
 	nse_declare_bitmap(flags, NSE_PF_FLAGS_NBITS);
+	nse_declare_bitmap(state, NSE_STATE_NBITS);
 
 	struct nse_pf_sw_conf sw_conf;
 
@@ -120,6 +132,9 @@ struct nse_pf {
 	struct nse_res_tracker *irq_tracker_self_region;
 	u16 irq_tracker_self_region_size;
 	struct nse_lock irq_tracker_self_region_mutex;
+
+	u16 misc_irq_idx;
+	u32 oicr_ena;
 
 	struct nse_dma_mem tso_hsb;
 	bool tso_hsb_usable;
@@ -593,6 +608,18 @@ struct nse_legacy_switch {
 	struct nse_legacy_ethtype_fltr ethtype_table[NSE_LEGACY_ETHTYPE_TALBE_ENTRY_NUM];
 };
 
+enum nse_reset_state {
+	NSE_RESET_STATE_PREPARED_FOR_RESET,
+	NSE_RESET_STATE_PFR_IN_PROGRESS,	/* PFR */
+	NSE_RESET_STATE_PFLR_IN_PROGRESS,	/* PFLR */
+	NSE_RESET_STATE_OICR_RECV,
+	NSE_RESET_STATE_HIGH_RESET_CORER_REQ,	/* this driver instance is requesting core-reset */
+	NSE_RESET_STATE_HIGH_RESET_CORER_RECV,	/* set by OICR handler */
+	NSE_RESET_STATE_IN_AUTO_RESET_REBUILD,
+	NSE_RESET_STATE_FAILED,			/* set by reset/rebuild */
+	NSE_RESET_STATE_NBITS			/* must be last */
+};
+
 /* Port hardware description */
 struct nse_hw {
 	u8 *hw_addr;
@@ -644,8 +671,13 @@ struct nse_hw {
 	struct nse_aqc_xchg_ver_fw_ver fw_ver;
 	bool refused_by_fw;
 
+	nse_declare_bitmap(reset_state, NSE_RESET_STATE_NBITS);
 	bool high_reset_ongoing;
+	u16 high_reset_oicr_corer_count;
 	u16 reset_wait_flags_mask;
+
+	bool no_poll;
+	bool link_up;
 
 	struct nse_aqm adminq; /* Also use it to acchieve PF mailboxq */
 };
