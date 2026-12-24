@@ -15,6 +15,7 @@
 #include "nse_common.h"
 #include "nse_ethdev.h"
 #include "nse_lib.h"
+#include "nse_rxtx.h"
 
 #define NSE_HW_DEBUG_MASK_ARG		"hw_debug_mask"
 #define NSE_TIMEOUT_SCALE_ARG		"timeout_scale"
@@ -224,6 +225,9 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
 
+	ad->eth_dev = dev;
+	ad->pci_dev = pci_dev;
+
 	hw->hw_addr = (uint8_t *)pci_dev->mem_resource[0].addr;
 	hw->vendor_id = pci_dev->id.vendor_id;
 	hw->device_id = pci_dev->id.device_id;
@@ -256,6 +260,9 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		     hw->fw_ver.build_ver);
 
 	pf->adapter = ad;
+	pf->dev_data = dev->data;
+	pf->adapter_stopped = true;
+
 	ret = nse_init_pf(pf);
 	if (ret) {
 		PMD_INIT_LOG(ERR, "FAIL: init_pf(), ret=%d", ret);
@@ -353,11 +360,89 @@ nse_pci_probe_first(struct rte_pci_device *pci_dev)
 }
 
 static int
+nse_dev_configure(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct rte_eth_dev_data *data = dev->data;
+	struct nse_pf *pf = &ad->pf;
+	struct nse_vsi *vsi;
+	int ret = 0;
+
+	vsi = pf->main_vsi;
+	if (!vsi)
+		return -ENODEV;
+
+	if (data->dev_conf.rxmode.mq_mode & RTE_ETH_MQ_RX_RSS_FLAG)
+		data->dev_conf.rxmode.offloads |= RTE_ETH_RX_OFFLOAD_RSS_HASH;
+
+	if (data->nb_rx_queues) {
+		ret = nse_init_rss_for_main_vsi(pf);
+		if (ret) {
+			PMD_DRV_LOG(ERR, "FAIL: init_rss_for_main_vsi()");
+			return -EINVAL;
+		}
+	}
+
+	vsi->num_rxq = data->nb_rx_queues;
+	vsi->num_txq = data->nb_tx_queues;
+
+	nse_vsi_map_rings_to_vectors_default(vsi);
+	return 0;
+}
+
+static int
+nse_dev_stop(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct rte_eth_dev_data *data = dev->data;
+	struct nse_pf *pf = &ad->pf;
+
+	pf->adapter_stopped = true;
+	data->dev_started = 0;
+	return 0;
+}
+
+static int
+nse_dev_start(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct rte_eth_dev_data *data = dev->data;
+	struct nse_vsi *vsi = ad->pf.main_vsi;
+	struct nse_pf *pf = &ad->pf;
+	u32 max_frame_size;
+	int ret;
+
+	if (!vsi)
+		return -ENODEV;
+	if (!pf->adapter_stopped)
+		return 0;
+
+	max_frame_size = data->mtu + NSE_ETH_OVERHEAD;
+	if (max_frame_size > NSE_FRAME_SIZE_MAX)
+		return -EINVAL;
+
+	ret = nse_vsi_cfg_rx_max(vsi, max_frame_size);
+	if (ret)
+		return -EIO;
+
+	pf->adapter_stopped = false;
+	return 0;
+}
+
+static int
 __nse_dev_close(struct rte_eth_dev *dev)
 {
 	struct nse_adapter *ad = dev->data->dev_private;
 	struct nse_hw *hw = &ad->hw;
 	struct nse_pf *pf = &ad->pf;
+	int ret;
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return 0;
+
+	ret = nse_dev_stop(dev);
+	if (ret)
+		return ret;
 
 	nse_vsi_release_all(pf);
 	nse_clear_interrupt_scheme(pf);
@@ -368,6 +453,213 @@ __nse_dev_close(struct rte_eth_dev *dev)
 	nse_deinit_pf(pf);
 	nse_deinit_hw(hw);
 
+	return 0;
+}
+
+static int
+nse_dev_close(struct rte_eth_dev *dev)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+
+	hw->probe_remove_state = NSE_PROBE_REMOVE_STATE_IN_REMOVE;
+	return __nse_dev_close(dev);
+}
+
+static u32
+nse_dev_get_speed_capa(struct nse_hw *hw)
+{
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	u32 ret = 0;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_10MB)
+		ret |= RTE_ETH_LINK_SPEED_10M;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_100MB)
+		ret |= RTE_ETH_LINK_SPEED_100M;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_1000MB)
+		ret |= RTE_ETH_LINK_SPEED_1G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_2500MB)
+		ret |= RTE_ETH_LINK_SPEED_2_5G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_5GB)
+		ret |= RTE_ETH_LINK_SPEED_5G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_10GB)
+		ret |= RTE_ETH_LINK_SPEED_10G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_20GB)
+		ret |= RTE_ETH_LINK_SPEED_20G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_25GB)
+		ret |= RTE_ETH_LINK_SPEED_25G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_40GB)
+		ret |= RTE_ETH_LINK_SPEED_40G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_50GB)
+		ret |= RTE_ETH_LINK_SPEED_50G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_100GB)
+		ret |= RTE_ETH_LINK_SPEED_100G;
+
+	if (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_200GB)
+		ret |= RTE_ETH_LINK_SPEED_200G;
+
+	if ((lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_400GB) ||
+	    (lpinfo->supported_link_speeds & NSE_ETH_LINK_SPEED_800GB))
+		ret |= RTE_ETH_LINK_SPEED_400G;
+
+	return ret;
+}
+
+static int
+nse_dev_info_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *dev_info)
+{
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct nse_vsi *vsi = ad->pf.main_vsi;
+	struct nse_hw *hw = &ad->hw;
+	struct nse_pf *pf = &ad->pf;
+
+	if (!vsi)
+		return -ENODEV;
+
+	dev_info->min_rx_bufsize = NSE_BUF_SIZE_MIN;
+	dev_info->max_rx_pktlen = NSE_FRAME_SIZE_MAX;
+	dev_info->max_rx_queues = vsi->alloc_rxq;
+	dev_info->max_tx_queues = vsi->alloc_txq;
+	dev_info->max_mac_addrs = NSE_MAIN_VSI_NUM_MACADDR_MAX;
+	dev_info->max_vfs = pci_dev->max_vfs;
+	dev_info->max_mtu = dev_info->max_rx_pktlen - NSE_ETH_OVERHEAD;
+	dev_info->min_mtu = RTE_ETHER_MIN_MTU;
+
+	dev_info->rx_offload_capa = RTE_ETH_RX_OFFLOAD_VLAN_STRIP |
+				    RTE_ETH_RX_OFFLOAD_VLAN_EXTEND |
+				    RTE_ETH_RX_OFFLOAD_SCATTER |
+				    RTE_ETH_RX_OFFLOAD_VLAN_FILTER |
+				    RTE_ETH_RX_OFFLOAD_IPV4_CKSUM |
+				    RTE_ETH_RX_OFFLOAD_UDP_CKSUM |
+				    RTE_ETH_RX_OFFLOAD_TCP_CKSUM |
+				    RTE_ETH_RX_OFFLOAD_RSS_HASH;
+
+	dev_info->tx_offload_capa = RTE_ETH_TX_OFFLOAD_VLAN_INSERT |
+				    RTE_ETH_TX_OFFLOAD_MULTI_SEGS |
+				    RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE |
+				    RTE_ETH_TX_OFFLOAD_IPV4_CKSUM |
+				    RTE_ETH_TX_OFFLOAD_UDP_CKSUM |
+				    RTE_ETH_TX_OFFLOAD_TCP_CKSUM;
+
+#ifndef RTE_LIBRTE_NSE_16BYTE_RX_DESC
+	dev_info->rx_offload_capa |= RTE_ETH_RX_OFFLOAD_QINQ_STRIP;
+	dev_info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_QINQ_INSERT;
+#endif
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_MISC_SUPPORT_SCTP_CRC))
+		dev_info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_SCTP_CKSUM;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_TDM_SUPPORT_TNL_CSUM)) {
+		dev_info->rx_offload_capa |= RTE_ETH_RX_OFFLOAD_OUTER_IPV4_CKSUM;
+
+		dev_info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_OUTER_IPV4_CKSUM |
+					     RTE_ETH_TX_OFFLOAD_OUTER_UDP_CKSUM;
+	}
+
+	if (pf->tso_hsb_usable) {
+		dev_info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_TCP_TSO |
+					     RTE_ETH_TX_OFFLOAD_UDP_TSO;
+
+		if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_TDM_SUPPORT_TNL_TSO)) {
+			dev_info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_VXLAN_TNL_TSO |
+						     RTE_ETH_TX_OFFLOAD_GRE_TNL_TSO |
+						     RTE_ETH_TX_OFFLOAD_IPIP_TNL_TSO |
+						     RTE_ETH_TX_OFFLOAD_GENEVE_TNL_TSO;
+		}
+	}
+
+	dev_info->flow_type_rss_offloads |= NSE_RSS_OFFLOAD_ALL;
+	dev_info->reta_size = vsi->rss_lut_size_aligned;
+	dev_info->hash_key_size = NSE_RSS_KEY_SIZE;
+
+	dev_info->default_rxconf = (struct rte_eth_rxconf) {
+		.rx_thresh = {
+			.pthresh = NSE_DEFAULT_RX_PTHRESH,
+			.hthresh = NSE_DEFAULT_RX_HTHRESH,
+			.wthresh = NSE_DEFAULT_RX_WTHRESH,
+		},
+		.rx_free_thresh = NSE_DEFAULT_RX_FREE_THRESH,
+		.rx_drop_en = 0,
+		.offloads = 0,
+	};
+
+	dev_info->default_txconf = (struct rte_eth_txconf) {
+		.tx_thresh = {
+			.pthresh = NSE_DEFAULT_TX_PTHRESH,
+			.hthresh = NSE_DEFAULT_TX_HTHRESH,
+			.wthresh = NSE_DEFAULT_TX_WTHRESH,
+		},
+		.tx_free_thresh = NSE_DEFAULT_TX_FREE_THRESH,
+		.tx_rs_thresh = NSE_DEFAULT_TX_RSBIT_THRESH,
+		.offloads = 0,
+	};
+
+	dev_info->rx_desc_lim = (struct rte_eth_desc_lim) {
+		.nb_max = NSE_MAX_RING_DESC,
+		.nb_min = NSE_MIN_RING_DESC,
+		.nb_align = NSE_ALIGN_RING_DESC,
+	};
+
+	dev_info->tx_desc_lim = (struct rte_eth_desc_lim) {
+		.nb_max = NSE_MAX_RING_DESC,
+		.nb_min = NSE_MIN_RING_DESC,
+		.nb_align = NSE_ALIGN_RING_DESC,
+		.nb_mtu_seg_max = NSE_TX_MAX_MTU_SEG,
+		.nb_seg_max = NSE_MAX_RING_DESC,
+	};
+
+	dev_info->speed_capa = nse_dev_get_speed_capa(hw);
+
+	dev_info->default_rxportconf.burst_size = NSE_RX_MAX_BURST;
+	dev_info->default_txportconf.burst_size = NSE_TX_MAX_BURST;
+	dev_info->default_rxportconf.nb_queues = 1;
+	dev_info->default_txportconf.nb_queues = 1;
+	dev_info->default_rxportconf.ring_size = NSE_BUF_SIZE_MIN;
+	dev_info->default_txportconf.ring_size = NSE_BUF_SIZE_MIN;
+
+	dev_info->rx_seg_capa.max_nseg = NSE_RX_MAX_NSEG;
+	dev_info->rx_seg_capa.multi_pools = 1;
+	dev_info->rx_seg_capa.offset_allowed = 0;
+	dev_info->rx_seg_capa.offset_align_log2 = 0;
+
+	dev_info->err_handle_mode = RTE_ETH_ERROR_HANDLE_MODE_PASSIVE;
+
+	return 0;
+}
+
+static int
+nse_fw_version_get(struct rte_eth_dev *dev, char *fw_version, size_t fw_size)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+	int ret;
+
+	ret = snprintf(fw_version, fw_size,
+		       "%x.%x.%x.%x-%x.%x.%x.%x",
+		       hw->fw_ver.major_ver,
+		       hw->fw_ver.minor_ver,
+		       hw->fw_ver.mini_ver,
+		       hw->fw_ver.build_ver,
+		       hw->fw_ver.private_major_ver,
+		       hw->fw_ver.private_minor_ver,
+		       hw->fw_ver.private_mini_ver,
+		       hw->fw_ver.private_build_ver);
+	if (ret < 0)
+		return -EINVAL;
+
+	/* add the size of '\0' */
+	ret += 1;
+	if (fw_size < (size_t)ret)
+		return ret;
 	return 0;
 }
 
@@ -429,6 +721,12 @@ static struct rte_pci_driver rte_nse_pmd = {
 };
 
 static const struct eth_dev_ops nse_eth_dev_ops = {
+	.dev_configure = nse_dev_configure,
+	.dev_start = nse_dev_start,
+	.dev_stop = nse_dev_stop,
+	.dev_close = nse_dev_close,
+	.dev_infos_get = nse_dev_info_get,
+	.fw_version_get = nse_fw_version_get,
 };
 
 RTE_PMD_REGISTER_PCI(net_nse, rte_nse_pmd);

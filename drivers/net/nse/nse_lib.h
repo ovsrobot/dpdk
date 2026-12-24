@@ -77,9 +77,12 @@ int nse_init_rss_scheme(struct nse_pf *pf);
 void nse_clear_rss_scheme(struct nse_pf *pf);
 int nse_init_interrupt_scheme(struct nse_pf *pf);
 void nse_clear_interrupt_scheme(struct nse_pf *pf);
+int nse_init_rss_for_main_vsi(struct nse_pf *pf);
 bool nse_is_vsi_valid(struct nse_hw *hw, u16 vsi_handle);
 u16 nse_get_hw_vsi_num(struct nse_hw *hw, u16 vsi_handle);
 struct nse_vsi_ctx *nse_get_vsi_ctx(struct nse_hw *hw, u16 vsi_handle);
+int nse_vsi_cfg_rx_max(struct nse_vsi *vsi, u32 rxmax);
+void nse_vsi_map_rings_to_vectors_default(struct nse_vsi *vsi);
 void nse_vsi_release_all(struct nse_pf *pf);
 int nse_setup_pf_sw(struct nse_pf *pf);
 

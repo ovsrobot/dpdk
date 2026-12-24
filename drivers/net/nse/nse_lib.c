@@ -1148,6 +1148,39 @@ static int nse_rss_set_ctl(struct nse_vsi *vsi)
 	return 0;
 }
 
+static int nse_rss_set_hf(struct nse_vsi *vsi, u64 rss_hf)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	/* RSS hash configuration */
+	vsi->rss_ctl_user_req_alg = 0;
+	if (rss_hf & NSE_ETH_RSS_IPV4)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV4;
+	if (rss_hf & NSE_ETH_RSS_IPV6)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV6;
+	if (rss_hf & RTE_ETH_RSS_NONFRAG_IPV4_TCP)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV4_TCP;
+	if (rss_hf & RTE_ETH_RSS_NONFRAG_IPV6_TCP)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV6_TCP;
+	if (rss_hf & RTE_ETH_RSS_NONFRAG_IPV4_UDP)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV4_UDP;
+	if (rss_hf & RTE_ETH_RSS_NONFRAG_IPV6_UDP)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV6_UDP;
+	if (rss_hf & RTE_ETH_RSS_NONFRAG_IPV4_SCTP)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV4_SCTP;
+	if (rss_hf & RTE_ETH_RSS_NONFRAG_IPV6_SCTP)
+		vsi->rss_ctl_user_req_alg |= NSE_VSI_RSS_CTL_ALG_IPV6_SCTP;
+
+	status = nse_rss_set_ctl(vsi);
+	if (status)
+		nse_err(hw, "[%s] FAIL: rss_set_ctl()", __func__);
+
+	vsi->rss_hf = rss_hf & NSE_RSS_OFFLOAD_ALL;
+
+	return status;
+}
+
 static int nse_rss_set_key(struct nse_vsi *vsi, u8 *seed)
 {
 	struct nse_hw *hw = vsi->hw;
@@ -1242,6 +1275,53 @@ static int nse_vsi_rss_cfg_dflt(struct nse_vsi *vsi, bool init)
 	}
 
 	return 0;
+}
+
+int nse_init_rss_for_main_vsi(struct nse_pf *pf)
+{
+	struct rte_eth_dev_data *dev_data = pf->dev_data;
+	struct nse_vsi *vsi = pf->main_vsi;
+	struct nse_hw *hw = nse_pf_hw(pf);
+	struct rte_eth_rss_conf *rss_conf;
+	u16 nb_q, i;
+	int ret = 0;
+
+	rss_conf = &dev_data->dev_conf.rx_adv_conf.rss_conf;
+	nb_q = dev_data->nb_rx_queues;
+
+	/* RSS hash configuration */
+	ret = nse_rss_set_hf(vsi, rss_conf->rss_hf);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: rss_hash_set_hf()", __func__);
+		return ret;
+	}
+
+	/* configure RSS key */
+	if (!rss_conf->rss_key) {
+		for (i = 0; i < vsi->rss_key_size; i++)
+			vsi->rss_key[i] = (u8)rte_rand();
+	} else {
+		rte_memcpy(vsi->rss_key, rss_conf->rss_key,
+			   min(rss_conf->rss_key_len, vsi->rss_key_size));
+	}
+
+	ret = nse_rss_set_key(vsi, vsi->rss_key);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: set_rss_key()", __func__);
+		return ret;
+	}
+
+	/* init RSS LUT table */
+	for (i = 0; i < vsi->rss_lut_size_aligned; i++)
+		vsi->rss_lut[i] = i % nb_q;
+
+	ret = nse_rss_set_lut(vsi, vsi->rss_lut, vsi->rss_lut_size_aligned);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: rss_set_lut()", __func__);
+		return ret;
+	}
+
+	return ret;
 }
 
 static void nse_vsi_set_tc_cfg(struct nse_vsi *vsi)
@@ -1685,6 +1765,27 @@ nse_update_vsi(struct nse_hw *hw, u16 vsi_handle, struct nse_vsi_ctx *vsi_ctx)
 	return nse_aq_update_vsi(hw, vsi_ctx);
 }
 
+int nse_vsi_cfg_rx_max(struct nse_vsi *vsi, u32 rxmax)
+{
+	struct nse_vsi_ctx ctxt = { 0 };
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	ctxt.vsi_abs_num = vsi->vsi_abs_num;
+	ctxt.info = vsi->info;
+	ctxt.info.rxmax = cpu_to_le32(rxmax);
+	ctxt.info.valid_sections = cpu_to_le16(NSE_AQ_VSI_PROP_SECTION_RXMAX_VALID);
+
+	status = nse_update_vsi(hw, vsi->idx, &ctxt);
+	if (status) {
+		nse_err_s(hw, status, "Failed to update VSI maximum frame size");
+		return status;
+	}
+
+	vsi->info.rxmax = ctxt.info.rxmax;
+	return 0;
+}
+
 static int nse_vsi_init(struct nse_vsi *vsi, bool init_vsi)
 {
 	struct nse_vsi_ctx ctxt = { 0 };
@@ -1841,7 +1942,7 @@ err_out:
 	return -ENOMEM;
 }
 
-static void nse_vsi_map_rings_to_vectors_default(struct nse_vsi *vsi)
+void nse_vsi_map_rings_to_vectors_default(struct nse_vsi *vsi)
 {
 	u16 i;
 

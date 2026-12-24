@@ -69,6 +69,8 @@ struct nse_sw {
 
 struct nse_pf {
 	struct nse_adapter *adapter;
+	struct rte_eth_dev_data *dev_data;
+	bool adapter_stopped;
 	nse_declare_bitmap(flags, NSE_PF_FLAGS_NBITS);
 
 	struct nse_pf_sw_conf sw_conf;
@@ -270,6 +272,7 @@ struct nse_vsi {
 	u32 rss_ctl_user_req_alg;
 	u16 *rss_lut;
 	u8 *rss_key;
+	u64 rss_hf;
 };
 
 struct nse_ring {

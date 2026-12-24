@@ -4,6 +4,47 @@
 #ifndef _NSE_ETHDEV_H_
 #define _NSE_ETHDEV_H_
 
+#define NSE_BUF_SIZE_MIN		1024
+
+#define NSE_DEFAULT_RX_FREE_THRESH	32
+#define NSE_DEFAULT_RX_PTHRESH		8
+#define NSE_DEFAULT_RX_HTHRESH		8
+#define NSE_DEFAULT_RX_WTHRESH		0
+
+#define NSE_DEFAULT_TX_FREE_THRESH	32
+#define NSE_DEFAULT_TX_PTHRESH		32
+#define NSE_DEFAULT_TX_HTHRESH		0
+#define NSE_DEFAULT_TX_WTHRESH		0
+#define NSE_DEFAULT_TX_RSBIT_THRESH	32
+
+#define NSE_RSS_OFFLOAD_ALL ( \
+	RTE_ETH_RSS_IPV4 | \
+	RTE_ETH_RSS_FRAG_IPV4 | \
+	RTE_ETH_RSS_NONFRAG_IPV4_TCP | \
+	RTE_ETH_RSS_NONFRAG_IPV4_UDP | \
+	RTE_ETH_RSS_NONFRAG_IPV4_SCTP | \
+	RTE_ETH_RSS_NONFRAG_IPV4_OTHER | \
+	RTE_ETH_RSS_IPV6 | \
+	RTE_ETH_RSS_FRAG_IPV6 | \
+	RTE_ETH_RSS_NONFRAG_IPV6_TCP | \
+	RTE_ETH_RSS_NONFRAG_IPV6_UDP | \
+	RTE_ETH_RSS_NONFRAG_IPV6_SCTP | \
+	RTE_ETH_RSS_NONFRAG_IPV6_OTHER)
+
+#define NSE_ETH_RSS_IPV4 ( \
+	RTE_ETH_RSS_IPV4 | \
+	RTE_ETH_RSS_FRAG_IPV4 | \
+	RTE_ETH_RSS_NONFRAG_IPV4_OTHER)
+
+#define NSE_ETH_RSS_IPV6 ( \
+	RTE_ETH_RSS_IPV6 | \
+	RTE_ETH_RSS_FRAG_IPV6 | \
+	RTE_ETH_RSS_NONFRAG_IPV6_OTHER)
+
+/* Maximum L2 overhead supported by the device, including two VLAN tags. */
+#define NSE_ETH_OVERHEAD \
+	(RTE_ETHER_HDR_LEN + RTE_ETHER_CRC_LEN + RTE_VLAN_HLEN * 2)
+
 struct nse_adapter_init_param {
 	bool in_probe_first;
 };
@@ -15,6 +56,8 @@ struct nse_adapter {
 	/* Common for both PF and VF */
 	struct nse_hw hw;
 	struct nse_pf pf;
+	struct rte_eth_dev *eth_dev;
+	struct rte_pci_device *pci_dev;
 };
 
 static inline struct nse_adapter *
