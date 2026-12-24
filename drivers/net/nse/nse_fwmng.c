@@ -32,3 +32,29 @@ void nse_fwmng_clear_rsp(struct nse_hw *hw, bool fwmng_locked, unsigned int clea
 	if (!fwmng_locked)
 		nse_release_lock(&hw->fwmng_lock);
 }
+
+void nse_fwmng_read_clear_rsp(struct nse_hw *hw,
+			      nse_fwmng_cmd_rsq_generic_t *cmd_rsp,
+			      bool fwmng_locked,
+			      unsigned int clear_rsp_op)
+{
+	if (!fwmng_locked)
+		nse_acquire_lock(&hw->fwmng_lock);
+
+	cmd_rsp->rsp = rd32(hw, NSE_REG_RSP);
+	cmd_rsp->rsp_buf[0] = rd32(hw, NSE_REG_RSP_BUF(0));
+	cmd_rsp->rsp_buf[1] = rd32(hw, NSE_REG_RSP_BUF(1));
+	cmd_rsp->rsp_buf[2] = rd32(hw, NSE_REG_RSP_BUF(2));
+	cmd_rsp->rsp_buf[3] = rd32(hw, NSE_REG_RSP_BUF(3));
+
+	rte_mb();
+
+	/* if at this moment, a rsp is coming, then there is nothing we can do */
+	if (clear_rsp_op)
+		nse_fwmng_clear_rsp(hw, true, clear_rsp_op);
+
+	nse_flush(hw);
+
+	if (!fwmng_locked)
+		nse_release_lock(&hw->fwmng_lock);
+}

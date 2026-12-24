@@ -14,6 +14,10 @@
 #define DRV_VERSION_PATCH	0
 #define DRV_VERSION_BUILD	0
 
+#define NSE_HIGH_RESET_WAIT_TIMEOUT_BASE	2000	/* 2000 x 10 ms = 20 s */
+#define NSE_PF_RESET_WAIT_TIMEOUT_BASE		1000	/* 1000 x 10 ms = 10 s */
+#define NSE_RESET_WAIT_TICK			10	/* ms */
+
 enum nse_probe_remove_state {
 	NSE_PROBE_REMOVE_STATE_IN_PROBE  = 1,  /* in probe_first, not probe_again */
 	NSE_PROBE_REMOVE_STATE_IN_REMOVE = 2,
@@ -51,6 +55,7 @@ struct nse_hw {
 	bool refused_by_fw;
 
 	bool high_reset_ongoing;
+	u16 reset_wait_flags_mask;
 
 	struct nse_aqm adminq; /* Also use it to acchieve PF mailboxq */
 };

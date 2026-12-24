@@ -14,6 +14,12 @@
 #define NSE_REG_RSP_VLD_M		BIT(31)
 
 #define NSE_REG_ST			0x8
+#define NSE_REG_ST_MNG_INIT_DN		BIT(29)
+#define NSE_REG_ST_MNG_INIT_FAIL	BIT(25)
+
+#define NSE_REG_CTL			0xc
+#define NSE_REG_CTL_SET_FRTRIG		BIT(8)
+#define NSE_REG_CTL_FRTRIG_STATUS	BIT(0)
 
 #define NSE_REG_RSP_BUF(_i)		(0x30 + ((_i) * 4))
 

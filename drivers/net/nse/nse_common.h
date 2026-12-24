@@ -4,6 +4,16 @@
 #ifndef _NSE_COMMON_H_
 #define _NSE_COMMON_H_
 
+#define NSE_RESET_WAIT_FLAG_WAIT_FRTRIG		BIT(0)
+/*
+ * WAIT_FWMNG is meaningful for high reset only. Waiting for it after any
+ * other reset type may hang the software, so set this flag only when the
+ * reset is known to be a high reset.
+ */
+#define NSE_RESET_WAIT_FLAG_WAIT_FWMNG		BIT(1)
+#define NSE_RESET_WAIT_FLAG_WAIT_ST_MNG		BIT(2)
+#define NSE_RESET_WAIT_FLAG_WAIT_ST_PEC		BIT(3)
+
 bool nse_check_sq_alive(struct nse_hw *hw, struct nse_aqm_ring *sq);
 int nse_aq_send_cmd(struct nse_hw *hw, struct nse_aq_desc *desc,
 		    void *buf, u16 buf_size);

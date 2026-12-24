@@ -115,6 +115,7 @@ enum nse_adminq_opc_category_basic_subcodes {
 };
 
 enum nse_adminq_opc_category_switch_subcodes {
+	NSE_AQ_OPC_CLEAR_PF_CFG			= 0x5,
 	NSE_AQ_OPC_GET_COUNTER			= 0x24,
 	NSE_AQ_OPC_CATEGORY_SWITCH_MAX,
 };
