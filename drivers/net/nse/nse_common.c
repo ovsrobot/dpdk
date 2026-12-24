@@ -12,6 +12,7 @@
 #include "nse_fwmng.h"
 #include "nse_common.h"
 #include "nse_ethdev.h"
+#include "nse_switch.h"
 
 static int nse_set_mac_type(struct nse_hw *hw)
 {
@@ -561,17 +562,33 @@ int nse_init_hw(struct nse_hw *hw)
 	/* set the back pointer to HW */
 	hw->port_info->hw = hw;
 
+	status = nse_get_initial_sw_cfg(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to get initial sw cfg");
+		goto err_free_port_info;
+	}
+
+	hw->evb_veb = true;
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_ONLY_VEPA))
+		hw->evb_veb = false;
+
+	status = nse_init_sw_fltr_mgmt(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to init sw fltr mgmt");
+		goto err_free_port_info;
+	}
+
 	status = nse_lmac_phy_init_early(hw);
 	if (status) {
 		nse_err_s(hw, status, "FAIL to init lmac phy");
-		goto err_free_port_info;
+		goto err_clean_fltr_mgmt;
 	}
 
 	/* Get MAC information */
 	status = nse_manage_mac_read(hw, factory_addr);
 	if (status) {
 		nse_err_s(hw, status, "FAIL to read manage MAC");
-		goto err_free_port_info;
+		goto err_clean_fltr_mgmt;
 	}
 
 	if (rte_is_valid_assigned_ether_addr((struct rte_ether_addr *)factory_addr) &&
@@ -595,12 +612,14 @@ int nse_init_hw(struct nse_hw *hw)
 		if (status) {
 			nse_err_s(hw, status,
 				  "FAIL to write manage MAC to set LAN/WoL address");
-			goto err_free_port_info;
+			goto err_clean_fltr_mgmt;
 		}
 	}
 
 	return NSE_SUCCESS;
 
+err_clean_fltr_mgmt:
+	nse_cleanup_sw_fltr_mgmt(hw);
 err_free_port_info:
 	if (hw->port_info)
 		rte_free(hw->port_info);
@@ -612,6 +631,8 @@ err_shutdown_adminq:
 
 void nse_deinit_hw(struct nse_hw *hw)
 {
+	nse_cleanup_sw_fltr_mgmt(hw);
+
 	if (hw->port_info) {
 		rte_free(hw->port_info);
 		hw->port_info = NULL;

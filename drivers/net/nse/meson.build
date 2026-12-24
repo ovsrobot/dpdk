@@ -10,6 +10,7 @@ sources = files(
         'nse_hw_conf.c',
         'nse_fw_conf.c',
         'nse_lmac_phy.c',
+        'nse_switch.c',
 )
 
 deps += ['hash', 'net']

@@ -221,6 +221,57 @@ enum nse_aqc_psr_ctrl_type {
 	NSE_AQC_PSR_CTRL_TYPE_MAX,
 };
 
+struct __rte_packed_begin nse_aqc_get_sw_cfg_resp_elem {
+	/* VSI/Port Number */
+	__le16 vsi_port_num;
+	/* SWID VSI/Port belongs to */
+	__le16 swid;
+	/* Bit 14..0 : PF/VF number VSI belongs to
+	 * Bit 15 : VF indication bit
+	 */
+	__le16 pf_vf_num;
+} __rte_packed_end;
+
+#define NSE_AQC_GET_SW_CFG_VSI_PORT_NUM(v)	NSE_G((v), 0x3FF, 0)
+#define NSE_AQC_GET_SW_CFG_TYPE(v)		NSE_G((v), 0x3, 14)
+#define NSE_AQC_GET_SW_CFG_PHYS_PORT		0
+#define NSE_AQC_GET_SW_CFG_VIRT_PORT		1
+#define NSE_AQC_GET_SW_CFG_VSI			2
+#define NSE_AQC_GET_SW_CFG_FUNC_NUM(v)		NSE_G((v), 0x7FFF, 0)
+#define NSE_AQC_GET_SW_CFG_IS_VF		BIT(15)
+
+/* struct for cmd: NSE_AQ_OPC_GET_SW_CFG */
+struct __rte_packed_begin nse_aqc_get_sw_cfg {
+	/* element number in buf, 0 means get all */
+	__le16 count;
+	/* request: it is the start element id to get
+	 * response: if there are element left, it is the next element id
+	 * if there is no element left, it is set to zero by FW
+	 */
+	__le16 start_id;
+	struct nse_aqc_get_sw_cfg_resp_elem elems[0];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_sw_feature_elem {
+	__le16 feature; /* feature type */
+	__le16 param;  /* feature parameter, per feature type */
+} __rte_packed_end;
+
+#define NSE_AQC_FEATURE_TYPE_SW_MODE	0
+#define NSE_AQC_FEATURE_TYPE_GOTO	1
+#define NSE_AQC_FEATURE_TYPE_AU_DUP	2
+#define NSE_AQC_SW_MODE_LEGACY		0
+#define NSE_AQC_SW_MODE_SWITCHDEV	1
+#define NSE_AQC_GOTO_DISABLE		0
+#define NSE_AQC_GOTO_ENABLE		1
+
+/* struct for cmd: NSE_AQ_OPC_SET_FEATURE */
+struct __rte_packed_begin nse_aqc_sw_feature {
+	__le16 count; /* element number in one buf */
+	__le16 rsvd;
+	struct nse_aqc_sw_feature_elem elem[0];
+} __rte_packed_end;
+
 struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg_type1 {
 	nse_aqc_generic_common_hdr_t hdr;
 	u8 rw;
@@ -339,8 +390,11 @@ enum nse_adminq_opc_category_misc_subcodes {
 };
 
 enum nse_adminq_opc_category_switch_subcodes {
+	NSE_AQ_OPC_GET_SW_CFG			= 0x0,
 	NSE_AQ_OPC_CLEAR_PF_CFG			= 0x5,
 	NSE_AQ_OPC_GET_COUNTER			= 0x24,
+	NSE_AQ_OPC_SET_FEATURE			= 0x31,
+	NSE_AQ_OPC_GET_FEATURE			= 0x32,
 	NSE_AQ_OPC_CATEGORY_SWITCH_MAX,
 };
 

@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
+
+#ifndef _NSE_SWITCH_H_
+#define _NSE_SWITCH_H_
+
+#define NSE_MAX_FLOW_ENCAP_CNT		2
+
+enum nse_sw_mode {
+	NSE_SW_MODE_LEGACY = 0,
+	NSE_SW_MODE_SWITCHDEV,
+	NSE_SW_MODE_MAX
+};
+
+enum nse_vsi_list_type {
+	NSE_VSI_LIST_TYPE_LEGACY = 0,
+	NSE_VSI_LIST_TYPE_ADVANCED,
+	NSE_VSI_LIST_TYPE_MAX
+};
+
+struct nse_vsi_list_map_info {
+	struct list_head list_entry;
+	nse_declare_bitmap(vsi_map, NSE_MAX_VSI);
+	u16 vsi_list_id;
+	/* counter to track how many rules are reusing this VSI list */
+	RTE_ATOMIC(uint32_t)ref_cnt;
+	u16 vsi_cnt; /* used by advanced filter */
+	enum nse_vsi_list_type type;
+};
+
+/* Switch lut ID enum values are specific to hardware */
+enum nse_sw_lkup_type {
+	NSE_SW_LKUP_ETHERTYPE = 0,
+	NSE_SW_LKUP_ROCE_MAC,
+	NSE_SW_LKUP_MAC,
+	NSE_SW_LKUP_MAC_VLAN,
+	NSE_SW_LKUP_ETHERTYPE_MAC,
+	NSE_SW_LKUP_VLAN,
+	NSE_SW_LKUP_PROMISC,
+	NSE_SW_LKUP_PROMISC_VLAN,
+	NSE_SW_LKUP_BMC_MAC,
+	NSE_SW_LKUP_LAST,
+};
+
+/* nse_sw_fwd_act_type is related to lut node only,
+ * that means signal action in lut node.
+ * If node state, NSE_LARGE_ACT is used.
+ */
+enum nse_sw_fwd_act_type {
+	NSE_FWD_TO_VSI = 0,
+	NSE_FWD_TO_VSI_LIST,
+	NSE_FWD_TO_Q,
+	NSE_FWD_TO_QGRP,
+	NSE_DROP_PACKET,
+	NSE_FWD_TO_LAN, /* to Lan only */
+	NSE_LARGE_ACT,
+	NSE_FAST_ACT,
+	NSE_FWD_BMC,
+	NSE_INVAL_ACT
+};
+
+struct nse_fltr_info {
+	/* Look up type means LUT id fixed by firmware */
+	enum nse_sw_lkup_type lkup_type;
+	enum nse_sw_fwd_act_type fltr_act;
+	/* rule ID returned by firmware once filter rule is created */
+	u16 fltr_node_id;
+	/* key0 in LUT */
+	u16 sw_id;
+	/* only valid in such LUT, which extract directioin MD as key */
+	u16 dir;
+	union {
+		struct {
+			u8 mac_addr[ETH_ALEN];
+			u16 mactype;
+		} mac;
+		struct {
+			u8 mac_addr[ETH_ALEN];
+			u16 vlan_id;
+		} mac_vlan;
+		struct {
+			u16 vlan_id;
+			u16 tpid;
+			u8 tpid_valid;
+		} vlan;
+		struct {
+			u16 ethertype;
+			u8 mac_addr[ETH_ALEN];
+		} ethertype_mac;
+		struct {
+			u16 mactype;
+			u16 vlan_id;
+		} promisc;
+	} l_data;
+	/* Depending on filter action type */
+	union {
+		u16 q_id:10;
+		u16 hw_vsi_id:10;
+		u16 vsi_list_id:10;
+	} fwd_id;
+
+	/* Software VSI handle*/
+	u16 vsi_handle;
+	/* valid only in Tx Direction */
+	u8 lb_en;
+	u8 lan_en;
+};
+
+struct nse_fltr_mgmt_list_entry {
+	/* back pointer to VSI list ID to VSI list mapping */
+	struct nse_vsi_list_map_info *vsi_list_info;
+	u16 vsi_count;
+	u16 node_state_id;
+	struct list_head list_entry;
+	struct nse_fltr_info fltr_info;
+};
+
+int nse_get_initial_sw_cfg(struct nse_hw *hw);
+int nse_init_sw_fltr_mgmt(struct nse_hw *hw);
+void nse_cleanup_sw_fltr_mgmt(struct nse_hw *hw);
+
+#endif /* _NSE_SWITCH_H_ */

@@ -105,4 +105,7 @@ struct nse_lock {
 
 #define nse_calloc(a, b)        rte_calloc(NULL, a, b, 0)
 
+#define nse_struct_size(ptr, field, num) \
+	(sizeof(*(ptr)) + sizeof(*(ptr)->field) * (num))
+
 #endif /* _NSE_OSDEP_H_ */

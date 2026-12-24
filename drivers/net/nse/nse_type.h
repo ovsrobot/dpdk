@@ -5,6 +5,7 @@
 #define _NSE_TYPE_H_
 
 #include "nse_osdep.h"
+#include "nse_list.h"
 #include "nse_adminq.h"
 #include "nse_aqm.h"
 #include "nse_mem.h"
@@ -24,6 +25,8 @@
 #define NSE_RESET_WAIT_TICK			10	/* ms */
 
 #define NSE_VSI_INVAL_ID	0xFFFF
+/* this is static max-max value, sometimes should use nse_hw_conf->max_vsi_space */
+#define NSE_MAX_VSI		256
 
 enum nse_pf_flags {
 	NSE_PF_FW_LLDP_AGENT_DFLT_ENA,	/* FW-LLDP-agent default running from NVM setting */
@@ -181,6 +184,65 @@ struct nse_port_info {
 	struct nse_hw *hw;		/* back pointer to HW instance */
 	struct nse_mac_info mac;
 	struct nse_lmac_phy_info lmac_phy_info;
+	u16 sw_id;
+	u16 pf_vf_num;
+	u8 lport;
+	u8 is_vf;
+};
+
+/* member of hw->switch_info->lut_list array, indexed by lut_id
+ * multi recipes in different profile will be mapping to one lut info
+ * so this lut_info struct represent for recipe template
+ */
+struct nse_lut_info {
+	u16 lut_id;
+	struct list_head filt_rules;
+	struct nse_lock filt_rule_lock;
+	struct list_head filt_replay_rules;
+};
+
+#define NSE_MAX_NUM_LUTS	256
+
+struct nse_switch_info {
+	struct nse_hw *hw; /*back to hw*/
+	struct list_head vsi_list_map_head;
+	struct nse_lock vsi_list_lock;
+	struct nse_lut_info *lut_list; /* it is array */
+};
+
+#define NSE_LEGACY_MAC_TALBE_ENTRY_NUM 16
+#define NSE_LEGACY_VLAN_TALBE_ENTRY_NUM 8
+#define NSE_LEGACY_ETHTYPE_TALBE_ENTRY_NUM 8
+
+struct nse_legacy_mac_fltr {
+	u8 addr[ETH_ALEN];
+	u16 state; /* bitmask */
+	u8 vsi_list;
+};
+
+struct nse_legacy_vlan_fltr {
+	u16 vid;
+	u16 state; /* bitmask */
+	u8 vsi_list;
+};
+
+struct nse_legacy_ethtype_fltr {
+	u16 ethtype;
+	u16 state; /* bitmask */
+	u8 vsi_list;
+};
+
+struct nse_legacy_switch {
+	struct nse_hw *hw; /*back to hw*/
+	struct nse_lock mac_tbl_lock;
+	u32 num_mac_entries;
+	struct nse_legacy_mac_fltr mac_table[NSE_LEGACY_MAC_TALBE_ENTRY_NUM];
+	struct nse_lock vlan_tbl_lock;
+	u32 num_vlan_entries;
+	struct nse_legacy_vlan_fltr vlan_table[NSE_LEGACY_VLAN_TALBE_ENTRY_NUM];
+	struct nse_lock ethtype_tbl_lock;
+	u32 num_ethtype_entries;
+	struct nse_legacy_ethtype_fltr ethtype_table[NSE_LEGACY_ETHTYPE_TALBE_ENTRY_NUM];
 };
 
 /* Port hardware description */
@@ -223,6 +285,9 @@ struct nse_hw {
 	struct nse_fw_conf fw_conf;
 
 	struct nse_port_info *port_info;
+	struct nse_switch_info *switch_info; /* switch filter lists */
+	struct nse_legacy_switch *legacy_switch; /*legacy switch filters*/
+	u8 evb_veb; /* true for VEB, false for VEPA */
 
 	unsigned int probe_remove_state;
 
