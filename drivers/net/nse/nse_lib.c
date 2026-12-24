@@ -2330,8 +2330,45 @@ int nse_vsi_update_switch(struct nse_vsi *vsi,
 
 	vsi->info.rpp_per_vsi_ctxt = ctx.info.rpp_per_vsi_ctxt;
 	vsi->info.tpp_per_vsi_ctxt = ctx.info.tpp_per_vsi_ctxt;
+	vsi->info.rsw_per_vsi_l2ctxt = ctx.info.rsw_per_vsi_l2ctxt;
 
 	return NSE_SUCCESS;
+}
+
+/**
+ * nse_vsi_l2_ctrl_set_rx_upe - turn on UPE in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void nse_vsi_l2_ctrl_set_rx_upe(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt |= cpu_to_le32(NSE_AQ_VSI_L2_CTRL_FLAG_RSW_UPE);
+}
+
+/**
+ * nse_vsi_l2_ctrl_clear_rx_upe - turn off UPE in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void nse_vsi_l2_ctrl_clear_rx_upe(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt &= cpu_to_le32(~NSE_AQ_VSI_L2_CTRL_FLAG_RSW_UPE);
+}
+
+/**
+ * nse_vsi_l2_ctrl_set_rx_mpe - turn on MPE in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void nse_vsi_l2_ctrl_set_rx_mpe(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt |= cpu_to_le32(NSE_AQ_VSI_L2_CTRL_FLAG_RSW_MPE);
+}
+
+/**
+ * nse_vsi_l2_ctrl_clear_rx_mpe - turn off MPE in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void nse_vsi_l2_ctrl_clear_rx_mpe(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt &= cpu_to_le32(~NSE_AQ_VSI_L2_CTRL_FLAG_RSW_MPE);
 }
 
 /**

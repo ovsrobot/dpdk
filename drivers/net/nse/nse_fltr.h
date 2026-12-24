@@ -17,5 +17,9 @@ void
 nse_fltr_cfg_sw_lldp(struct nse_vsi *vsi, bool tx, bool create);
 void
 nse_fltr_remove_all(struct nse_vsi *vsi);
+int
+nse_fltr_set_vsi_promisc(struct nse_vsi *vsi, u8 promisc_mask, u16 vid);
+int
+nse_fltr_clear_vsi_promisc(struct nse_vsi *vsi, u8 promisc_mask, u16 vid);
 
 #endif /* _NSE_FLTR_H_ */

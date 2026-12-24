@@ -92,6 +92,10 @@ int nse_setup_pf_sw(struct nse_pf *pf);
 
 int nse_vsi_update_switch(struct nse_vsi *vsi,
 			  void (*fill)(struct nse_vsi_ctx *));
+void nse_vsi_l2_ctrl_set_rx_upe(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_clear_rx_upe(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_set_rx_mpe(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_clear_rx_mpe(struct nse_vsi_ctx *ctx);
 void nse_vsi_l2_ctrl_set_rx_bam(struct nse_vsi_ctx *ctx);
 void nse_vsi_l2_ctrl_clear_rx_bam(struct nse_vsi_ctx *ctx);
 

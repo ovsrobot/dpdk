@@ -1496,3 +1496,211 @@ nse_remove_vsi_fltr_rule(struct nse_hw *hw, u16 vsi_handle)
 	nse_remove_vsi_lkup_fltr(hw, vsi_handle,
 				 NSE_SW_LKUP_PROMISC_VLAN);
 }
+
+/**
+ * nse_determine_promisc_mask - determine promiscuous mask from filter info
+ * @fi: filter info to parse
+ */
+static u8
+nse_determine_promisc_mask(struct nse_fltr_info *fi)
+{
+	u16 mactype = fi->l_data.promisc.mactype;
+	u16 vid = fi->l_data.promisc.vlan_id;
+	bool is_tx_fltr = false;
+	u8 promisc_mask = 0;
+
+	/* replace dir with flag */
+	if (fi->dir == NSE_FILTER_DIR_TX)
+		is_tx_fltr = true;
+
+	if (mactype == NSE_PROMISC_MACTYPE_BCAST)
+		promisc_mask |= is_tx_fltr ?
+			NSE_PROMISC_BCAST_TX : NSE_PROMISC_BCAST_RX;
+	else if (mactype == NSE_PROMISC_MACTYPE_MCAST)
+		promisc_mask |= is_tx_fltr ?
+			NSE_PROMISC_MCAST_TX : NSE_PROMISC_MCAST_RX;
+	else if (mactype == NSE_PROMISC_MACTYPE_UCAST)
+		promisc_mask |= is_tx_fltr ?
+			NSE_PROMISC_UCAST_TX : NSE_PROMISC_UCAST_RX;
+	if (vid)
+		promisc_mask |= is_tx_fltr ?
+			NSE_PROMISC_VLAN_TX : NSE_PROMISC_VLAN_RX;
+
+	return promisc_mask;
+}
+
+/**
+ * _nse_clear_vsi_promisc - clear specified promiscuous mode(s)
+ * @hw: pointer to the hardware structure
+ * @vsi_handle: VSI handle to clear mode
+ * @promisc_mask: mask of promiscuous config bits to clear
+ * @vid: VLAN ID to clear VLAN promiscuous
+ */
+int
+nse_clear_vsi_promisc(struct nse_hw *hw, u16 vsi_handle, u8 promisc_mask,
+		      u16 vid)
+{
+	struct nse_switch_info *sw = hw->switch_info;
+	struct nse_fltr_list_entry *fm_entry, *tmp;
+	struct nse_fltr_mgmt_list_entry *itr;
+	struct list_head remove_list_head;
+	struct list_head *rule_head;
+	struct nse_lock *rule_lock;
+	int status = NSE_SUCCESS;
+	u8 lut_id;
+
+	if (!nse_is_vsi_valid(hw, vsi_handle))
+		return NSE_ERR_PARAM;
+
+	if (promisc_mask & (NSE_PROMISC_VLAN_RX | NSE_PROMISC_VLAN_TX))
+		lut_id = NSE_SW_LKUP_PROMISC_VLAN;
+	else
+		lut_id = NSE_SW_LKUP_PROMISC;
+
+	rule_head = &sw->lut_list[lut_id].filt_rules;
+	rule_lock = &sw->lut_list[lut_id].filt_rule_lock;
+
+	init_list_head(&remove_list_head);
+
+	nse_acquire_lock(rule_lock);
+	list_for_each_entry(itr, rule_head, list_entry) {
+		struct nse_fltr_info *fltr_info;
+		u8 fltr_promisc_mask = 0;
+
+		if (!nse_vsi_uses_fltr(itr, vsi_handle))
+			continue;
+		fltr_info = &itr->fltr_info;
+
+		if (lut_id == NSE_SW_LKUP_PROMISC_VLAN &&
+		    vid != fltr_info->l_data.promisc.vlan_id)
+			continue;
+
+		fltr_promisc_mask |= nse_determine_promisc_mask(fltr_info);
+
+		/* Skip if filter is not completely specified by given mask */
+		if (fltr_promisc_mask & ~promisc_mask)
+			continue;
+
+		status = nse_add_entry_to_vsi_fltr_list(hw, vsi_handle,
+							&remove_list_head,
+							fltr_info);
+		if (status) {
+			nse_release_lock(rule_lock);
+			goto free_fltr_list;
+		}
+	}
+	nse_release_lock(rule_lock);
+
+	status = nse_remove_rule_list(hw, &remove_list_head, RTE_BIT32(lut_id));
+
+free_fltr_list:
+	list_for_each_entry_safe(fm_entry, tmp, &remove_list_head, list_entry) {
+		list_del(&fm_entry->list_entry);
+		rte_free(fm_entry);
+	}
+
+	return status;
+}
+
+/**
+ * nse_set_vsi_promisc - set given VSI to given promiscuous mode(s)
+ * @hw: pointer to the hardware structure
+ * @vsi_handle: VSI handle to configure
+ * @promisc_mask: mask of promiscuous config bits
+ * @vid: VLAN ID to set VLAN promiscuous
+ */
+int
+nse_set_vsi_promisc(struct nse_hw *hw, u16 vsi_handle, u8 promisc_mask,
+		    u16 vid)
+{
+	enum { UCAST_FLTR = 1, MCAST_FLTR, BCAST_FLTR };
+	struct nse_fltr_list_entry f_list_entry = { 0 };
+	struct nse_switch_info *sw = hw->switch_info;
+	struct nse_fltr_info new_fltr = { 0 };
+	struct nse_vsi_ctx *vsi_ctx;
+	int status = NSE_SUCCESS;
+	bool is_tx_fltr;
+	u16 hw_vsi_id;
+	int pkt_type;
+	u8 lut_id;
+
+	if (!nse_is_vsi_valid(hw, vsi_handle))
+		return NSE_ERR_PARAM;
+	hw_vsi_id = nse_get_hw_vsi_num(hw, vsi_handle);
+	vsi_ctx = nse_get_vsi_ctx(hw, vsi_handle);
+	if (!vsi_ctx)
+		return NSE_ERR_PARAM;
+
+	if (promisc_mask & (NSE_PROMISC_VLAN_RX | NSE_PROMISC_VLAN_TX)) {
+		new_fltr.lkup_type = NSE_SW_LKUP_PROMISC_VLAN;
+		new_fltr.l_data.promisc.vlan_id = vid;
+		lut_id = NSE_SW_LKUP_PROMISC_VLAN;
+	} else {
+		new_fltr.lkup_type = NSE_SW_LKUP_PROMISC;
+		lut_id = NSE_SW_LKUP_PROMISC;
+	}
+
+	while (promisc_mask) {
+		struct nse_lut_info *lut_list;
+
+		pkt_type = 0;
+		is_tx_fltr = false;
+
+		if (promisc_mask & NSE_PROMISC_UCAST_RX) {
+			promisc_mask &= ~NSE_PROMISC_UCAST_RX;
+			pkt_type = UCAST_FLTR;
+		} else if (promisc_mask & NSE_PROMISC_UCAST_TX) {
+			promisc_mask &= ~NSE_PROMISC_UCAST_TX;
+			pkt_type = UCAST_FLTR;
+			is_tx_fltr = true;
+		} else if (promisc_mask & NSE_PROMISC_MCAST_RX) {
+			promisc_mask &= ~NSE_PROMISC_MCAST_RX;
+			pkt_type = MCAST_FLTR;
+		} else if (promisc_mask & NSE_PROMISC_MCAST_TX) {
+			promisc_mask &= ~NSE_PROMISC_MCAST_TX;
+			pkt_type = MCAST_FLTR;
+			is_tx_fltr = true;
+		} else if (promisc_mask & NSE_PROMISC_BCAST_RX) {
+			promisc_mask &= ~NSE_PROMISC_BCAST_RX;
+			pkt_type = BCAST_FLTR;
+		} else if (promisc_mask & NSE_PROMISC_BCAST_TX) {
+			promisc_mask &= ~NSE_PROMISC_BCAST_TX;
+			pkt_type = BCAST_FLTR;
+			is_tx_fltr = true;
+		}
+
+		if (promisc_mask & NSE_PROMISC_VLAN_RX) {
+			promisc_mask &= ~NSE_PROMISC_VLAN_RX;
+		} else if (promisc_mask & NSE_PROMISC_VLAN_TX) {
+			promisc_mask &= ~NSE_PROMISC_VLAN_TX;
+			is_tx_fltr = true;
+		}
+
+		if (pkt_type == BCAST_FLTR)
+			new_fltr.l_data.promisc.mactype = NSE_PROMISC_MACTYPE_BCAST;
+		else if (pkt_type == MCAST_FLTR)
+			new_fltr.l_data.promisc.mactype = NSE_PROMISC_MACTYPE_MCAST;
+		else
+			new_fltr.l_data.promisc.mactype = NSE_PROMISC_MACTYPE_UCAST;
+
+		if (is_tx_fltr)
+			new_fltr.dir = NSE_FILTER_DIR_TX;
+		else
+			new_fltr.dir = NSE_FILTER_DIR_RX;
+
+		new_fltr.sw_id = NSE_AQ_VSI_SW_FLAG_TPP_SW_ID_G
+					(le32_to_cpu(vsi_ctx->info.tpp_per_vsi_ctxt));
+		new_fltr.fltr_act = NSE_FWD_TO_VSI;
+		new_fltr.vsi_handle = vsi_handle;
+		new_fltr.fwd_id.hw_vsi_id = hw_vsi_id;
+
+		f_list_entry.fltr_info = new_fltr;
+		lut_list = &sw->lut_list[lut_id];
+
+		status = nse_add_rule_internal(hw, lut_list, &f_list_entry);
+		if (status)
+			return status;
+	}
+
+	return status;
+}

@@ -607,3 +607,149 @@ nse_fltr_remove_all(struct nse_vsi *vsi)
 	else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
 		nse_fltr_remove_all_legacy(vsi);
 }
+
+static int
+nse_fltr_set_vsi_promisc_flex(struct nse_hw *hw, u16 vsi_handle,
+			      u8 promisc_mask, u16 vid)
+{
+	int status;
+
+	nse_ftrace(hw, NSE_DBG_SW);
+
+	status = nse_set_vsi_promisc(hw, vsi_handle, promisc_mask, vid);
+	if (status && status != NSE_ERR_ALREADY_EXISTS)
+		nse_err_s(hw, status,
+			  "[%s]: Error setting promisc mode on VSI %i for VID %u",
+			  __func__, nse_get_hw_vsi_num(hw, vsi_handle), vid);
+
+	if (status == NSE_ERR_ALREADY_EXISTS) {
+		nse_debug(hw, NSE_DBG_SW, "[%s] already exist, consider OK", __func__);
+		status = NSE_SUCCESS;
+	}
+
+	return status;
+}
+
+static int
+nse_fltr_set_vsi_promisc_legacy(struct nse_vsi *vsi, u8 promisc_mask)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	/* Only rx ucast / rx mcast modes are supported, ignore unsupported flags */
+	if (promisc_mask & NSE_PROMISC_UCAST_RX) {
+		status = nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_set_rx_upe);
+		if (status) {
+			nse_err_s(hw, status,
+				  "Error setting ucast promisc mode on VSI %i",
+				  vsi->vsi_abs_num);
+			return NSE_ERR_DEV_NOT_SUP;
+		}
+	}
+
+	if (promisc_mask & NSE_PROMISC_MCAST_RX) {
+		status = nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_set_rx_mpe);
+		if (status) {
+			nse_err_s(hw, status,
+				  "Error setting mcast promisc mode on VSI %i",
+				  vsi->vsi_abs_num);
+			if (promisc_mask & NSE_PROMISC_UCAST_RX)
+				nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_clear_rx_upe);
+			return NSE_ERR_DEV_NOT_SUP;
+		}
+	}
+
+	return NSE_SUCCESS;
+}
+
+int
+nse_fltr_set_vsi_promisc(struct nse_vsi *vsi, u8 promisc_mask, u16 vid)
+{
+	struct nse_hw *hw = vsi->hw;
+
+	nse_debug(hw, NSE_DBG_SW, "[%s] vsi_handle=%d, promisc_mask=%X, vid=%d",
+		  __func__, vsi->idx, promisc_mask, vid);
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		return nse_fltr_set_vsi_promisc_flex(hw, vsi->idx,
+						     promisc_mask, vid);
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return nse_fltr_set_vsi_promisc_legacy(vsi, promisc_mask);
+
+	return NSE_SUCCESS;
+}
+
+static int
+nse_fltr_clear_vsi_promisc_flex(struct nse_hw *hw, u16 vsi_handle,
+				u8 promisc_mask, u16 vid)
+{
+	int status;
+
+	nse_ftrace(hw, NSE_DBG_SW);
+
+	status = nse_clear_vsi_promisc(hw, vsi_handle, promisc_mask, vid);
+	if (status && status != NSE_ERR_DOES_NOT_EXIST)
+		nse_err_s(hw, status,
+			  "[%s]: Error clearing promisc mode on VSI %i for VID %u",
+			  __func__, nse_get_hw_vsi_num(hw, vsi_handle), vid);
+
+	if (status == NSE_ERR_DOES_NOT_EXIST) {
+		nse_debug(hw, NSE_DBG_SW,
+			  "[%s] does not exist, consider OK", __func__);
+		status = NSE_SUCCESS;
+	}
+
+	return status;
+}
+
+static int
+nse_fltr_clear_vsi_promisc_legacy(struct nse_vsi *vsi, u8 promisc_mask)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	/* Only rx ucast / rx mcast modes are supported, ignore unsupported flags */
+	if (promisc_mask & NSE_PROMISC_UCAST_RX) {
+		status = nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_clear_rx_upe);
+		if (status) {
+			nse_err_s(hw, status,
+				  "Error clearing ucast promisc mode on VSI %i",
+				  vsi->vsi_abs_num);
+			return NSE_ERR_DEV_NOT_SUP;
+		}
+	}
+
+	if (promisc_mask & NSE_PROMISC_MCAST_RX) {
+		status = nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_clear_rx_mpe);
+		if (status) {
+			nse_err_s(hw, status,
+				  "Error clearing mcast promisc mode on VSI %i",
+				  vsi->vsi_abs_num);
+			if (promisc_mask & NSE_PROMISC_UCAST_RX)
+				nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_set_rx_upe);
+			return NSE_ERR_DEV_NOT_SUP;
+		}
+	}
+
+	return NSE_SUCCESS;
+}
+
+int
+nse_fltr_clear_vsi_promisc(struct nse_vsi *vsi, u8 promisc_mask, u16 vid)
+{
+	struct nse_hw *hw = vsi->hw;
+
+	nse_debug(hw, NSE_DBG_SW,
+		  "[%s] vsi_handle=%d, promisc_mask=%X, vid=%d",
+		  __func__, vsi->idx, promisc_mask, vid);
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		return nse_fltr_clear_vsi_promisc_flex(hw, vsi->idx,
+						       promisc_mask, vid);
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return nse_fltr_clear_vsi_promisc_legacy(vsi, promisc_mask);
+
+	return NSE_SUCCESS;
+}

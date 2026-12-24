@@ -63,6 +63,34 @@ enum nse_sw_fwd_act_type {
 	NSE_INVAL_ACT
 };
 
+enum nse_promisc_flags {
+	NSE_PROMISC_UCAST_RX = 0x1,
+	NSE_PROMISC_UCAST_TX = 0x2,
+	NSE_PROMISC_MCAST_RX = 0x4,
+	NSE_PROMISC_MCAST_TX = 0x8,
+	NSE_PROMISC_BCAST_RX = 0x10,
+	NSE_PROMISC_BCAST_TX = 0x20,
+	NSE_PROMISC_VLAN_RX = 0x40,
+	NSE_PROMISC_VLAN_TX = 0x80,
+};
+
+#define NSE_UCAST_PROMISC_BITS (NSE_PROMISC_UCAST_TX | NSE_PROMISC_UCAST_RX)
+#define NSE_UCAST_VLAN_PROMISC_BITS (NSE_PROMISC_UCAST_TX | \
+				     NSE_PROMISC_UCAST_RX | \
+				     NSE_PROMISC_VLAN_TX  | \
+				     NSE_PROMISC_VLAN_RX)
+#define NSE_MCAST_PROMISC_BITS (NSE_PROMISC_MCAST_TX | NSE_PROMISC_MCAST_RX)
+#define NSE_MCAST_VLAN_PROMISC_BITS (NSE_PROMISC_MCAST_TX | \
+				     NSE_PROMISC_MCAST_RX | \
+				     NSE_PROMISC_VLAN_TX  | \
+				     NSE_PROMISC_VLAN_RX)
+
+enum nse_promisc_mactype {
+	NSE_PROMISC_MACTYPE_UCAST = 0,
+	NSE_PROMISC_MACTYPE_BCAST = 0x0010,
+	NSE_PROMISC_MACTYPE_MCAST = 0x0020,
+};
+
 struct nse_fltr_info {
 	/* Look up type means LUT id fixed by firmware */
 	enum nse_sw_lkup_type lkup_type;
@@ -140,5 +168,10 @@ int nse_add_eth_mac_rule(struct nse_hw *hw, struct list_head *em_list);
 int nse_remove_rule_list(struct nse_hw *hw, struct list_head *list,
 			 u32 allowed_types);
 void nse_remove_vsi_fltr_rule(struct nse_hw *hw, u16 vsi_handle);
+
+int nse_set_vsi_promisc(struct nse_hw *hw, u16 vsi_handle, u8 promisc_mask,
+			u16 vid);
+int nse_clear_vsi_promisc(struct nse_hw *hw, u16 vsi_handle, u8 promisc_mask,
+			  u16 vid);
 
 #endif /* _NSE_SWITCH_H_ */

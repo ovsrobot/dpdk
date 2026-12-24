@@ -1817,6 +1817,89 @@ nse_fw_version_get(struct rte_eth_dev *dev, char *fw_version, size_t fw_size)
 }
 
 static int
+nse_promisc_enable(struct rte_eth_dev *dev)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	int status;
+	u8 pmask;
+
+	pmask = NSE_PROMISC_UCAST_RX | NSE_PROMISC_UCAST_TX |
+		NSE_PROMISC_MCAST_RX | NSE_PROMISC_MCAST_TX;
+
+	status = nse_fltr_set_vsi_promisc(vsi, pmask, 0);
+	if (status) {
+		PMD_DRV_LOG(ERR, "FAIL: fltr_set_vsi_promisc(), status=%d", status);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int
+nse_promisc_disable(struct rte_eth_dev *dev)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	int status;
+	u8 pmask;
+
+	if (dev->data->all_multicast == 1)
+		pmask = NSE_PROMISC_UCAST_RX | NSE_PROMISC_UCAST_TX;
+	else
+		pmask = NSE_PROMISC_UCAST_RX | NSE_PROMISC_UCAST_TX |
+			NSE_PROMISC_MCAST_RX | NSE_PROMISC_MCAST_TX;
+
+	status = nse_fltr_clear_vsi_promisc(vsi, pmask, 0);
+	if (status) {
+		PMD_DRV_LOG(ERR, "FAIL: fltr_clear_vsi_promisc(), status=%d",
+			    status);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int
+nse_allmulti_enable(struct rte_eth_dev *dev)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	int status;
+	u8 pmask;
+
+	pmask = NSE_PROMISC_MCAST_RX | NSE_PROMISC_MCAST_TX;
+
+	status = nse_fltr_set_vsi_promisc(vsi, pmask, 0);
+	if (status) {
+		PMD_DRV_LOG(ERR, "Failed to enable allmulti, status=%d",
+			    status);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int
+nse_allmulti_disable(struct rte_eth_dev *dev)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	int status;
+	u8 pmask;
+
+	if (dev->data->promiscuous == 1)
+		return 0; /* must remain in all_multicast mode */
+
+	pmask = NSE_PROMISC_MCAST_RX | NSE_PROMISC_MCAST_TX;
+
+	status = nse_fltr_clear_vsi_promisc(vsi, pmask, 0);
+	if (status) {
+		PMD_DRV_LOG(ERR, "Failed to clear allmulti, status=%d",
+			    status);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int
 nse_dev_uninit(struct rte_eth_dev *dev)
 {
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
@@ -1893,6 +1976,10 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.mac_addr_add = nse_macaddr_add,
 	.mac_addr_remove = nse_macaddr_remove,
 	.set_mc_addr_list = nse_set_mc_addr_list,
+	.promiscuous_enable = nse_promisc_enable,
+	.promiscuous_disable = nse_promisc_disable,
+	.allmulticast_enable = nse_allmulti_enable,
+	.allmulticast_disable = nse_allmulti_disable,
 	.dev_supported_ptypes_get = nse_dev_supported_ptypes_get,
 	.rx_queue_start = nse_rx_queue_start,
 	.rx_queue_stop = nse_rx_queue_stop,

@@ -22,6 +22,8 @@ Features
 - Link state information
 - Link status change events
 - MAC filtering
+- Promiscuous mode
+- Multicast mode
 
 Configuration
 -------------
