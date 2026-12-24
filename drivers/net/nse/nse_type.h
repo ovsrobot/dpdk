@@ -11,15 +11,25 @@ enum nse_probe_remove_state {
 	NSE_PROBE_REMOVE_STATE_IN_REMOVE = 2,
 };
 
+/* Bus parameters */
+struct nse_bus_info {
+	u16 device;
+	u8 func;
+	u8 bus_num;
+};
+
 /* Port hardware description */
 struct nse_hw {
 	u8 *hw_addr;
+
+	u64 debug_mask; /* NSE_DBG_XXX */
 
 	/* pci info */
 	u16 device_id;
 	u16 vendor_id;
 	u16 subsystem_device_id;
 	u16 subsystem_vendor_id;
+	struct nse_bus_info bus;
 
 	unsigned int probe_remove_state;
 };

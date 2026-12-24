@@ -1,13 +1,23 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
 
+#include <errno.h>
+#include <stdlib.h>
 #include <ethdev_pci.h>
+#include <rte_kvargs.h>
 #include <rte_log.h>
 
 #include "nse_devids.h"
 #include "nse_type.h"
 #include "nse_logs.h"
 #include "nse_ethdev.h"
+
+#define NSE_HW_DEBUG_MASK_ARG		"hw_debug_mask"
+
+static const char * const nse_valid_devargs[] = {
+	NSE_HW_DEBUG_MASK_ARG,
+	NULL
+};
 
 static const struct eth_dev_ops nse_eth_dev_ops;
 
@@ -24,12 +34,80 @@ static const struct rte_pci_id pci_id_nse_map[] = {
 };
 
 static int
+parse_u64_base16(__rte_unused const char *key, const char *value, void *args)
+{
+	uint64_t *num = args;
+	unsigned long tmp;
+	char *tailp;
+
+	if (value == NULL || args == NULL)
+		return -EINVAL;
+
+	errno = 0;
+	tmp = strtoul(value, &tailp, 16);
+	if (*value == '\0' || *tailp != '\0')
+		return -EINVAL;
+
+	if (errno == ERANGE || tmp > UINT64_MAX)
+		return -ERANGE;
+
+	*num = (uint64_t)tmp;
+
+	return 0;
+}
+
+static int
+nse_parse_devargs(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = (struct nse_adapter *)dev->data->dev_private;
+	struct rte_devargs *devargs = dev->device->devargs;
+	struct rte_kvargs *kvlist = NULL;
+	struct nse_hw *hw = &ad->hw;
+	int ret = 0, i = 0;
+
+	const struct {
+		const char *name;
+		arg_handler_t handler;
+		void *data;
+	} tbl[] = {
+		{ NSE_HW_DEBUG_MASK_ARG, parse_u64_base16, &hw->debug_mask },
+		{ NULL, NULL, NULL }
+	};
+
+	/* give some default values */
+	hw->debug_mask = 0;
+
+	if (devargs == NULL)
+		return 0;
+
+	kvlist = rte_kvargs_parse(devargs->args, nse_valid_devargs);
+	if (kvlist == NULL) {
+		PMD_INIT_LOG(ERR, "Invalid kvargs key");
+		return -EINVAL;
+	}
+
+	for (i = 0; tbl[i].name; i++) {
+		ret = rte_kvargs_process(kvlist, tbl[i].name,
+			tbl[i].handler, tbl[i].data);
+		if (ret) {
+			PMD_INIT_LOG(ERR, "Invalid kvargs value for %s",
+				     tbl[i].name);
+			break;
+		}
+	}
+
+	rte_kvargs_free(kvlist);
+	return ret;
+}
+
+static int
 nse_dev_init(struct rte_eth_dev *dev, void *param)
 {
 	struct nse_adapter_init_param *init_param = (struct nse_adapter_init_param *)param;
 	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
 	struct nse_adapter *ad = dev->data->dev_private;
 	struct nse_hw *hw = &ad->hw;
+	int ret = 0;
 
 	dev->dev_ops = &nse_eth_dev_ops;
 
@@ -41,9 +119,16 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 	hw->device_id = pci_dev->id.device_id;
 	hw->subsystem_vendor_id = pci_dev->id.subsystem_vendor_id;
 	hw->subsystem_device_id = pci_dev->id.subsystem_device_id;
+	hw->bus.bus_num = pci_dev->addr.bus;
+	hw->bus.device = pci_dev->addr.devid;
+	hw->bus.func = pci_dev->addr.function;
 
 	if (init_param && init_param->in_probe_first)
 		hw->probe_remove_state = NSE_PROBE_REMOVE_STATE_IN_PROBE;
+
+	ret = nse_parse_devargs(dev);
+	if (ret)
+		return ret;
 
 	hw->probe_remove_state = 0;
 
@@ -134,7 +219,9 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 RTE_PMD_REGISTER_PCI(net_nse, rte_nse_pmd);
 RTE_PMD_REGISTER_PCI_TABLE(net_nse, pci_id_nse_map);
 RTE_PMD_REGISTER_KMOD_DEP(net_nse, "* igb_uio | uio_pci_generic | vfio-pci");
-
+RTE_PMD_REGISTER_PARAM_STRING(net_nse,
+			      NSE_HW_DEBUG_MASK_ARG "=0xXXXX"
+);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);
 #ifdef RTE_ETHDEV_DEBUG_RX
