@@ -309,10 +309,19 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		goto err_clear_interrupt;
 	}
 
+	ret = nse_setup_pf_sw(pf);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: setup_pf_sw(), ret=%d", ret);
+		goto err_free_mac_addr;
+	}
+
 	hw->probe_remove_state = 0;
 
 	return 0;
 
+err_free_mac_addr:
+	rte_free(dev->data->mac_addrs);
+	dev->data->mac_addrs = NULL;
 err_clear_interrupt:
 	nse_clear_interrupt_scheme(pf);
 err_clear_rss:

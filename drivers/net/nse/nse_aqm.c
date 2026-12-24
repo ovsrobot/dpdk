@@ -701,6 +701,19 @@ nse_sq_cmd_is_need_retry(u8 opc_category, u8 opc_subcode,
 		default:
 			break;
 		}
+	} else if (opc_category == NSE_AQ_OPC_CATEGORY_SWITCH) {
+		switch (opc_subcode) {
+		case NSE_AQ_OPC_ADD_LUT_NODE:
+		case NSE_AQ_OPC_UPDATE_LUT_NODE:
+		case NSE_AQ_OPC_REMOVE_LUT_NODE:
+		case NSE_AQ_OPC_GET_LUT_NODE:
+			ret = true;
+			*retry_times = NSE_SQ_CMD_RETRY_TIMES_MAX;
+			*retry_interval_us = NSE_SQ_CMD_RETRY_INTERVAL_US_MIN;
+			break;
+		default:
+			break;
+		}
 	} else if (opc_category == NSE_AQ_OPC_CATEGORY_LMAC_PHY) {
 		switch (opc_subcode) {
 		case NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG:

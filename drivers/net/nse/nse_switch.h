@@ -6,6 +6,10 @@
 
 #define NSE_MAX_FLOW_ENCAP_CNT		2
 
+#define NSE_FLTR_RX		BIT(0)
+#define NSE_FLTR_TX		BIT(1)
+#define NSE_FLTR_TX_RX		(NSE_FLTR_RX | NSE_FLTR_TX)
+
 enum nse_sw_mode {
 	NSE_SW_MODE_LEGACY = 0,
 	NSE_SW_MODE_SWITCHDEV,
@@ -106,6 +110,16 @@ struct nse_fltr_info {
 	u8 lan_en;
 };
 
+#define NSE_FILTER_DIR_INVD 0xFFFF
+#define NSE_FILTER_DIR_RX   0
+#define NSE_FILTER_DIR_TX   1
+
+struct nse_fltr_list_entry {
+	struct list_head list_entry;
+	int status;
+	struct nse_fltr_info fltr_info;
+};
+
 struct nse_fltr_mgmt_list_entry {
 	/* back pointer to VSI list ID to VSI list mapping */
 	struct nse_vsi_list_map_info *vsi_list_info;
@@ -115,8 +129,16 @@ struct nse_fltr_mgmt_list_entry {
 	struct nse_fltr_info fltr_info;
 };
 
+#define NSE_NODE_STATE_ID_INVALD	0xffff
+
 int nse_get_initial_sw_cfg(struct nse_hw *hw);
 int nse_init_sw_fltr_mgmt(struct nse_hw *hw);
 void nse_cleanup_sw_fltr_mgmt(struct nse_hw *hw);
+
+int nse_add_mac_rule(struct nse_hw *hw, struct list_head *m_list);
+int nse_add_eth_mac_rule(struct nse_hw *hw, struct list_head *em_list);
+int nse_remove_rule_list(struct nse_hw *hw, struct list_head *list,
+			 u32 allowed_types);
+void nse_remove_vsi_fltr_rule(struct nse_hw *hw, u16 vsi_handle);
 
 #endif /* _NSE_SWITCH_H_ */

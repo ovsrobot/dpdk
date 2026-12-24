@@ -397,6 +397,86 @@ struct __rte_packed_begin nse_aqc_vsi_props {
 #define NSE_AQ_VSI_STAG_HOST_EXPOSE_MODE_SHOW_NONE		0x02
 #define NSE_AQ_VSI_STAG_HOST_EXPOSE_MODE_DO_NOTHING		0x03
 
+/* struct for cmd: NSE_AQ_OPC_ALLOC_RESOURCE */
+/* struct for cmd: NSE_AQ_OPC_FREE_RESOURCE */
+struct __rte_packed_begin nse_aqc_alloc_free_res_elem {
+	__le16 res_type;
+	__le16 num_elems;
+	__le16 res_id[]; /* resource id or CBUF addr */
+} __rte_packed_end;
+
+enum nse_aqc_alloc_free_res_type {
+	NSE_AQC_RES_TYPE_VSI_LIST_ID	= 0x0,
+	NSE_AQC_RES_TYPE_LUT_ID,
+	NSE_AQC_RES_TYPE_NODE_STATE_ID,
+	NSE_AQC_RES_TYPE_TASK_LIST_ID,
+	NSE_AQC_RES_TYPE_DU_DATA_ID,
+	NSE_AQC_RES_TYPE_COUNTER_ID,
+	NSE_AQC_RES_TYPE_METER_ID,
+	NSE_AQC_RES_TYPE_LITE_NODE_STATE,
+	NSE_AQC_RES_TYPE_MAX,
+};
+
+struct __rte_packed_begin nse_aqc_lut_node_elem {
+	__le16 lut_id;
+	/* when add, firmware return node id if successfully */
+	/* when update/remove/get, software fill node id */
+	__le16 node_id;
+	/* below is the content of hw node element */
+	__le16 action;
+	__le16 left_ptr;
+	__le16 right_ptr;
+	/* if key is used for packet content, its type should be __be16 */
+	__le16 key[5];
+} __rte_packed_end;
+
+/* definition for fwd action */
+#define NSE_SINGLE_ACT_TYPE_FWD		NSE_S(0x0, 0x3, 14) /* Bit 15:14 */
+#define NSE_SINGLE_FWD_TYPE(v)		NSE_S((v), 0x7, 11) /* Bit 13:11 */
+#define   FWD_VSI_DIS_LB		0x0 /* 0b000 */
+#define   FWD_VSI_LIST_DIS_LB		0x1 /* 0b001 */
+#define   FWD_QUEUE_DIS_LB		0x2 /* 0b010 */
+#define   FWD_BMC			0x3 /* 0b011 */
+#define   FWD_VSI_EN_LB			0x4 /* 0b100 */
+#define   FWD_VSI_LIST_EN_LB		0x5 /* 0b101 */
+#define   FWD_QUEUE_EN_LB		0x6 /* 0b110 */
+#define   FWD_DROP			0x7 /* 0b111 */
+#define NSE_SINGLE_FWD_VSI_LIST_ID(v)	NSE_S((v), 0x3FF, 0)
+#define NSE_SINGLE_FWD_LAN_DISABLE	BIT(10)
+#define NSE_SINGLE_FWD_VSI_ID(v)	NSE_S((v), 0xFF, 0)
+
+/* definition for prune action */
+#define NSE_SINGLE_ACT_TYPE_PRUNE	NSE_S(0x2, 0x7, 13) /* Bit 15:13 */
+#define NSE_SINGLE_PRUNE_AND_NOT	BIT(12)
+#define NSE_SINGLE_PRUNE_VSI_LIST	BIT(11)
+
+#define NSE_LUT_KEY_ROCE_FLAG_VLD_BIT	BIT(8)
+
+/* struct for cmd: NSE_AQ_OPC_ADD_LUT_NODE
+ * struct for cmd: NSE_AQ_OPC_UPDATE_LUT_NODE
+ * struct for cmd: NSE_AQ_OPC_REMOVE_LUT_NODE
+ * struct for cmd: NSE_AQ_OPC_GET_LUT_NODE
+ */
+struct __rte_packed_begin nse_aqc_lut_nodes {
+	__le16 count; /* element number in one buf */
+	__le16 rsvd;
+	struct nse_aqc_lut_node_elem elem[];
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_ADD_VSI_LIST */
+/* struct for cmd: NSE_AQ_OPC_UPDATE_VSI_LIST */
+struct __rte_packed_begin nse_aqc_vsi_lists_elem {
+	__le16 vsi_list_id; /* it is alloced first by ALLOC RESOURCE cmd */
+	u8   op_type; /* set or clear */
+	u8   rsvd;
+	__le16 num_vsi;
+	__le16 rsvd1;
+	__le16 vsi[0];
+} __rte_packed_end;
+
+#define NSE_AQC_SW_RULES_T_VSI_LIST_CLEAR 0
+#define NSE_AQC_SW_RULES_T_VSI_LIST_SET   1
+
 /* struct for cmd: NSE_AQ_OPC_SWITCH_RPP_SET_BYPASS */
 struct __rte_packed_begin nse_aqc_switch_rpp_set_bypass {
 	nse_aqc_generic_common_hdr_t hdr;
@@ -425,6 +505,37 @@ struct __rte_packed_begin nse_aqc_sw_feature {
 	__le16 rsvd;
 	struct nse_aqc_sw_feature_elem elem[0];
 } __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_legacy_fltr_elem {
+	__le16 fltr_type;
+	__le16 index;
+	__le32 content0;
+	__le32 content1;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_SET_LEGACY_FILTER */
+/* struct for cmd: NSE_AQ_OPC_GET_LEGACY_FILTER */
+struct __rte_packed_begin nse_aqc_legacy_fltrs {
+	__le16 count; /* element number in one buf */
+	__le16 rsvd;
+	struct nse_aqc_legacy_fltr_elem elem[0];
+} __rte_packed_end;
+
+#define NSE_AQC_LEGACY_MAC_FLTR		0
+#define NSE_AQC_LEGACY_VLAN_FLTR	1
+#define NSE_AQC_LEGACY_ETHTYPE_FLTR	2
+/* definition for mac fltr */
+#define NSE_LEGACY_MAC_FLTR_EN			BIT(31)
+#define NSE_LEGACY_MAC_FLTR_VSI_LIST(v)		NSE_S((v), 0xFF, 16) /* Bit 23:16 */
+#define NSE_LEGACY_MAC_FLTR_ADDR_HIGH_16(v)	NSE_S((v), 0xFFFF, 0) /* Bit 15:0 */
+/* definition for vlan fltr */
+#define NSE_LEGACY_VLAN_FLTR_EN			BIT(31)
+#define NSE_LEGACY_VLAN_FLTR_VSI_LIST(v)	NSE_S((v), 0xFF, 16) /* Bit 23:16 */
+#define NSE_LEGACY_VLAN_FLTR_VID(v)		NSE_S((v), 0xFFF, 0) /* Bit 11:0 */
+/* definition for ethertype fltr */
+#define NSE_LEGACY_ETYPE_FLTR_EN		BIT(16)
+#define NSE_LEGACY_ETYPE_FLTR_ETYPE(v)		NSE_S((v), 0xFFFF, 0) /* content0 Bit 15:0 */
+#define NSE_LEGACY_ETYPE_FLTR_VSI_LIST(v)	NSE_S((v), 0xFF, 0) /* content1 Bit 7:0 */
 
 /* struct for cmd: NSE_AQ_OPC_QOS_SCH_RW_CTL */
 struct __rte_packed_begin nse_aqc_qos_sch_rw_ctl {
@@ -750,10 +861,22 @@ enum nse_adminq_opc_category_switch_subcodes {
 	NSE_AQ_OPC_CFG_VSI			= 0x2,
 	NSE_AQ_OPC_FREE_VSI			= 0x4,
 	NSE_AQ_OPC_CLEAR_PF_CFG			= 0x5,
+
+	/* switch rules population commands */
+	NSE_AQ_OPC_ALLOC_RESOURCE		= 0x6,
+	NSE_AQ_OPC_FREE_RESOURCE		= 0x7,
+	NSE_AQ_OPC_ADD_LUT_NODE			= 0xa,
+	NSE_AQ_OPC_UPDATE_LUT_NODE		= 0xb,
+	NSE_AQ_OPC_REMOVE_LUT_NODE		= 0xc,
+	NSE_AQ_OPC_GET_LUT_NODE			= 0xd,
+	NSE_AQ_OPC_ADD_VSI_LIST			= 0xe,
+	NSE_AQ_OPC_UPDATE_VSI_LIST		= 0xf,
 	NSE_AQ_OPC_GET_COUNTER			= 0x24,
 	NSE_AQ_OPC_SWITCH_RPP_SET_BYPASS	= 0x30,
 	NSE_AQ_OPC_SET_FEATURE			= 0x31,
 	NSE_AQ_OPC_GET_FEATURE			= 0x32,
+	NSE_AQ_OPC_SET_LEGACY_FILTER		= 0x3b,
+	NSE_AQ_OPC_GET_LEGACY_FILTER		= 0x3c,
 	NSE_AQ_OPC_CATEGORY_SWITCH_MAX,
 };
 

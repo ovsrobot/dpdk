@@ -8,6 +8,7 @@
 #include "nse_ethdev.h"
 #include "nse_switch.h"
 #include "nse_sched.h"
+#include "nse_fltr.h"
 #include "nse_logs.h"
 #include "nse_lib.h"
 #include "nse_common.h"
@@ -2020,6 +2021,11 @@ static void nse_vsi_release(struct nse_vsi *vsi)
 	if (vsi->type != NSE_VSI_VF)
 		nse_vsi_release_lanq_irq_space(vsi);
 
+	if (vsi->type == NSE_VSI_PF)
+		nse_fltr_cfg_sw_lldp(vsi, false, false);
+
+	nse_fltr_remove_all(vsi);
+	/* after nse_fltr_remove_all(), which deleted HW-filters */
 	nse_remove_main_vsi_filter_list(vsi);
 
 	nse_rm_vsi_lan_cfg(vsi, vsi->idx);
@@ -2041,6 +2047,13 @@ void nse_vsi_release_all(struct nse_pf *pf)
 		if (pf->vsi[i])
 			nse_vsi_release(pf->vsi[i]);
 	}
+}
+
+static int nse_setup_main_vsi_default_rules(struct nse_vsi *vsi)
+{
+	u8 *lan_addr = vsi->port_info->mac.perm_addr;
+
+	return nse_fltr_add_mac_and_broadcast(vsi, lan_addr, NSE_FWD_TO_VSI);
 }
 
 static int nse_aq_set_port_params(struct nse_hw *hw)
@@ -2092,6 +2105,12 @@ int nse_setup_pf_sw(struct nse_pf *pf)
 	}
 
 
+	status = nse_setup_main_vsi_default_rules(vsi);
+	if (status) {
+		nse_err_s(hw, status,
+			  "[%s]FAIL: setup_main_vsi_default_rules()", __func__);
+		goto vsi_release;
+	}
 
 	return 0;
 

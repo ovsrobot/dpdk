@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
+
+#ifndef _NSE_FLTR_H_
+#define _NSE_FLTR_H_
+
+int
+nse_fltr_add_mac_and_broadcast(struct nse_vsi *vsi, const u8 *mac,
+			       enum nse_sw_fwd_act_type act_type);
+void
+nse_fltr_cfg_sw_lldp(struct nse_vsi *vsi, bool tx, bool create);
+void
+nse_fltr_remove_all(struct nse_vsi *vsi);
+
+#endif /* _NSE_FLTR_H_ */
