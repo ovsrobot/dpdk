@@ -1007,7 +1007,7 @@ fail:
 	nse_lan_deinit_tso_hsb(pf);
 }
 
-static int
+int
 nse_aq_psr_set_ctrl(struct nse_hw *hw, struct nse_aqc_psr_set_ctrl *cmd_buf)
 {
 	struct nse_aq_desc desc;

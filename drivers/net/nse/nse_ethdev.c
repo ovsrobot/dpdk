@@ -1473,6 +1473,136 @@ nse_rss_hash_conf_get(struct rte_eth_dev *dev,
 	return 0;
 }
 
+static int
+nse_dev_udp_tunnel_port_add(struct rte_eth_dev *dev,
+			    struct rte_eth_udp_tunnel *udp_tunnel)
+{
+	struct nse_aqc_psr_set_ctrl psr_cmd_buf;
+	struct nse_hw *hw = nse_dev_hw(dev);
+	struct nse_pf *pf = nse_dev_pf(dev);
+	u16 port;
+	int ret = 0;
+
+	if (udp_tunnel == NULL)
+		return -EINVAL;
+
+	port = udp_tunnel->udp_port;
+
+	memset(&psr_cmd_buf, 0, sizeof(psr_cmd_buf));
+
+	psr_cmd_buf.flags = cpu_to_le32(NSE_AQC_PSR_SET_CTRL_FLAG_RPSR |
+					NSE_AQC_PSR_SET_CTRL_FLAG_TPSR);
+	psr_cmd_buf.dis_or_en = 0; /* dis = 0 */
+	psr_cmd_buf.port_or_etype = cpu_to_le16(port);
+
+	switch (udp_tunnel->prot_type) {
+	case RTE_ETH_TUNNEL_TYPE_VXLAN:
+		if (pf->vxlan_port == port)
+			return ret;
+
+		if (pf->vxlan_port) {
+			PMD_DRV_LOG(ERR,
+				    "VXLAN port %d set, not adding port %d",
+				    pf->vxlan_port, port);
+			return -EBUSY;
+		}
+
+		psr_cmd_buf.ctrl_type = NSE_AQC_PSR_CTRL_TYPE_VXLAN_UDP;
+
+		if (nse_aq_psr_set_ctrl(hw, &psr_cmd_buf)) {
+			PMD_DRV_LOG(ERR, "VXLAN port %d fails to set", port);
+			return -EIO;
+		}
+
+		pf->vxlan_port = port;
+		break;
+	case RTE_ETH_TUNNEL_TYPE_GENEVE:
+		if (pf->geneve_port == port)
+			return ret;
+
+		if (pf->geneve_port) {
+			PMD_DRV_LOG(ERR,
+				    "GENEVE port %d set, not adding port %d",
+				    pf->geneve_port, port);
+			return -EBUSY;
+		}
+
+		psr_cmd_buf.ctrl_type = NSE_AQC_PSR_CTRL_TYPE_GENEVE_UDP;
+
+		if (nse_aq_psr_set_ctrl(hw, &psr_cmd_buf)) {
+			PMD_DRV_LOG(ERR, "GENEVE port %d fails to set", port);
+			return -EIO;
+		}
+
+		pf->geneve_port = port;
+		break;
+	default:
+		PMD_DRV_LOG(ERR, "Invalid tunnel type");
+		ret = -EINVAL;
+		break;
+	}
+
+	return ret;
+}
+
+static int
+nse_dev_udp_tunnel_port_del(struct rte_eth_dev *dev,
+			    struct rte_eth_udp_tunnel *udp_tunnel)
+{
+	struct nse_aqc_psr_set_ctrl psr_cmd_buf;
+	struct nse_hw *hw = nse_dev_hw(dev);
+	struct nse_pf *pf = nse_dev_pf(dev);
+	u16 port;
+	int ret = 0;
+
+	if (udp_tunnel == NULL)
+		return -EINVAL;
+
+	port = udp_tunnel->udp_port;
+
+	memset(&psr_cmd_buf, 0, sizeof(psr_cmd_buf));
+
+	psr_cmd_buf.flags = cpu_to_le32(NSE_AQC_PSR_SET_CTRL_FLAG_RPSR |
+					NSE_AQC_PSR_SET_CTRL_FLAG_TPSR);
+	psr_cmd_buf.dis_or_en = 1; /* dis = 1 */
+	psr_cmd_buf.port_or_etype = cpu_to_le16(port);
+
+	switch (udp_tunnel->prot_type) {
+	case RTE_ETH_TUNNEL_TYPE_VXLAN:
+		if (pf->vxlan_port != port) {
+			PMD_DRV_LOG(ERR, "VXLAN port %d not found", port);
+			return -EINVAL;
+		}
+
+		psr_cmd_buf.ctrl_type = NSE_AQC_PSR_CTRL_TYPE_VXLAN_UDP;
+
+		if (nse_aq_psr_set_ctrl(hw, &psr_cmd_buf))
+			PMD_DRV_LOG(ERR, "VXLAN port %d fails to unset", port);
+
+		pf->vxlan_port = 0; /* even fails, clear to 0 */
+		break;
+	case RTE_ETH_TUNNEL_TYPE_GENEVE:
+		if (pf->geneve_port != port) {
+			PMD_DRV_LOG(ERR, "GENEVE port %d not found", port);
+			return -EINVAL;
+		}
+
+		psr_cmd_buf.ctrl_type = NSE_AQC_PSR_CTRL_TYPE_GENEVE_UDP;
+
+		if (nse_aq_psr_set_ctrl(hw, &psr_cmd_buf))
+			PMD_DRV_LOG(ERR, "GENEVE port %d fails to unset", port);
+
+		pf->geneve_port = 0; /* even fails, clear to 0 */
+		break;
+	default:
+		PMD_DRV_LOG(ERR, "Invalid tunnel type");
+		ret = -EINVAL;
+		break;
+	}
+
+	return ret;
+}
+
 void
 nse_set_no_poll(struct nse_hw *hw, bool link_change)
 {
@@ -2991,6 +3121,8 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.promiscuous_disable = nse_promisc_disable,
 	.allmulticast_enable = nse_allmulti_enable,
 	.allmulticast_disable = nse_allmulti_disable,
+	.udp_tunnel_port_add = nse_dev_udp_tunnel_port_add,
+	.udp_tunnel_port_del = nse_dev_udp_tunnel_port_del,
 	.dev_supported_ptypes_get = nse_dev_supported_ptypes_get,
 	.rx_queue_start = nse_rx_queue_start,
 	.rx_queue_stop = nse_rx_queue_stop,

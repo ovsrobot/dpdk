@@ -28,6 +28,7 @@ Features
 - Extended statistics
 - VLAN/QinQ stripping and inserting
 - Receiver Side Scaling (RSS)
+- UDP tunnel port offload
 
 Configuration
 -------------
