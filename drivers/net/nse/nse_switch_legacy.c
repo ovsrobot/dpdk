@@ -1038,3 +1038,28 @@ nse_legacy_sw_remove_vsi_fltr(struct nse_hw *hw, u16 vsi_handle)
 	nse_legacy_sw_replay_rm_vsi_vlan_fltr(hw, vsi_handle, false);
 	nse_legacy_sw_replay_rm_vsi_ethtype_fltr(hw, vsi_handle, false);
 }
+
+int
+nse_replay_vsi_all_fltr_legacy(struct nse_hw *hw, u16 vsi_handle)
+{
+	int status;
+
+	if (!hw || !hw->legacy_switch)
+		return NSE_ERR_BAD_PTR;
+
+	if (!nse_is_vsi_valid(hw, vsi_handle)) {
+		nse_err(hw, "[%s] invalid vsi handle", __func__);
+		return NSE_ERR_PARAM;
+	}
+
+	status = nse_legacy_sw_replay_rm_vsi_mac_fltr(hw, vsi_handle, true);
+	if (status)
+		return status;
+
+	status = nse_legacy_sw_replay_rm_vsi_vlan_fltr(hw, vsi_handle, true);
+	if (status)
+		return status;
+
+	status = nse_legacy_sw_replay_rm_vsi_ethtype_fltr(hw, vsi_handle, true);
+	return status;
+}

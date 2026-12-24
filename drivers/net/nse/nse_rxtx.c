@@ -17,6 +17,12 @@
 #include "nse_hw_reg.h"
 #include "nse_ptype.h"
 
+static int nse_vsi_stop_tx_ring(struct nse_ring *ring,
+				struct nse_tx_ring_meta *txr_meta,
+				bool tdm_stopped);
+static void nse_fill_tx_ring_meta(struct nse_vsi *vsi, struct nse_ring *ring,
+				  struct nse_tx_ring_meta *txr_meta);
+
 static int
 nse_vsi_cfg_rx_ring(struct nse_ring *ring)
 {
@@ -190,6 +196,116 @@ nse_vsi_stop_txcq_ring_by_idx(struct nse_vsi *vsi, u16 q_idx, bool tdm_stopped)
 		return -EINVAL;
 
 	return nse_vsi_stop_txcq_ring(vsi, ring, tdm_stopped);
+}
+
+int
+nse_vsi_stop_txcq_rings(struct nse_vsi *vsi, bool tdm_stopped)
+{
+	struct nse_ring **rings = vsi->txcq_rings;
+	struct nse_hw *hw = vsi->hw;
+	int ret = 0;
+	int q_idx;
+
+	if (!vsi->sw_conf.lan_tx_use_cq)
+		return ret;
+
+	nse_debug(hw, NSE_DBG_LAN,
+		  "[%s] vsi=(rel_id:%d, abs_id=%d), num_txcq=%d, tdm_stopped=%d",
+		  __func__, vsi->vsi_rel_num, vsi->vsi_abs_num, vsi->num_txcq,
+		  tdm_stopped);
+
+	if (!vsi->num_txcq)
+		return ret;
+
+	if (!rings) {
+		nse_err(hw, "[%s] BAD: rings = NULL ?", __func__);
+		return -EINVAL;
+	}
+
+	for (q_idx = 0; q_idx < vsi->num_txcq; q_idx++) {
+		if (!rings[q_idx])
+			continue;
+
+		ret = nse_vsi_stop_txcq_ring(vsi, rings[q_idx], tdm_stopped);
+		if (ret)
+			nse_warn(hw, "[%s] FAIL: vsi_stop_txcq_ring(q_idx=%d)",
+				 __func__, q_idx);
+	}
+
+	return ret;
+}
+
+int
+nse_vsi_stop_tx_rings(struct nse_vsi *vsi, bool tdm_stopped)
+{
+	struct nse_ring **rings = vsi->tx_rings;
+	struct nse_hw *hw = vsi->hw;
+	int ret = 0;
+	int q_idx;
+
+	nse_debug(hw, NSE_DBG_LAN,
+		  "[%s] vsi=(rel_id=%d, abs_id=%d), num_txq=%d, tdm_stopped=%d",
+		  __func__, vsi->vsi_rel_num, vsi->vsi_abs_num, vsi->num_txq,
+		  tdm_stopped);
+
+	if (!vsi->num_txq)
+		return ret;
+
+	if (!rings) {
+		nse_err(hw, "[%s] BAD: rings = NULL ?", __func__);
+		return -EINVAL;
+	}
+
+	for (q_idx = (vsi->num_txq - 1); q_idx >= 0; q_idx--) {
+		struct nse_tx_ring_meta txr_meta = { };
+
+		if (!rings[q_idx]) {
+			nse_err(hw, "[%s] BAD: rings[q_idx=%d] = NULL ?",
+				__func__, q_idx);
+			return -EINVAL;
+		}
+
+		nse_fill_tx_ring_meta(vsi, rings[q_idx], &txr_meta);
+
+		ret = nse_vsi_stop_tx_ring(rings[q_idx], &txr_meta, tdm_stopped);
+		if (ret) {
+			nse_err(hw,
+				"[%s] FAIL: vsi_stop_tx_ring(rings[q_idx=%d]), ret=%d",
+				__func__, q_idx, ret);
+			return ret;
+		}
+	}
+
+	return ret;
+}
+
+int
+nse_vsi_stop_rx_rings(struct nse_vsi *vsi, bool rdm_stopped)
+{
+	struct nse_hw *hw = vsi->hw;
+	struct nse_ring *ring;
+	int ret = 0;
+	u16 i;
+
+	nse_debug(hw, NSE_DBG_LAN,
+		  "[%s] vsi=(rel_id=%d, abs_id=%d), rdm_stopped=%d",
+		  __func__, vsi->vsi_rel_num, vsi->vsi_abs_num, rdm_stopped);
+
+	for (i = 0; i < vsi->num_rxq; i++) {
+		ring = vsi->rx_rings[i];
+		if (!ring)
+			continue;
+
+		ret = nse_vsi_stop_rx_ring(ring, rdm_stopped);
+		if (ret) {
+			nse_err(hw,
+				"[%s] FAIL: vsi_stop_rx_ring(ena=FALSE, i=%d), ret=%d",
+				__func__, i, ret);
+			break;
+		}
+	}
+
+	return ret;
 }
 
 static int

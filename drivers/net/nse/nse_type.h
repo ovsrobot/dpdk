@@ -492,6 +492,7 @@ struct nse_devargs {
 	u32 sch_tree_scheme;
 	u32 lan_desc_cache;
 	bool lan_tx_rs;
+	bool auto_reset;
 };
 
 /* Bus parameters */
@@ -743,6 +744,23 @@ struct nse_legacy_switch {
 	struct nse_legacy_ethtype_fltr ethtype_table[NSE_LEGACY_ETHTYPE_TALBE_ENTRY_NUM];
 };
 
+enum nse_reset_req {
+	NSE_RESET_REQ_POR			= 0,
+	NSE_RESET_REQ_INVAL			= 0,
+	NSE_RESET_REQ_NO_RESET			= 0,
+
+	NSE_RESET_REQ_PFR			= 1,
+
+	/* DPDK driver itself never initiates core-reset -- but other Linux driver or FW might */
+	NSE_RESET_REQ_HIGH_RESET		= 2,
+	NSE_RESET_REQ_HIGH_RESET_CORER		= 2,
+};
+
+static inline bool nse_is_high_reset_type(enum nse_reset_req r)
+{
+	return r > NSE_RESET_REQ_PFR;
+}
+
 enum nse_reset_state {
 	NSE_RESET_STATE_PREPARED_FOR_RESET,
 	NSE_RESET_STATE_PFR_IN_PROGRESS,	/* PFR */
@@ -808,6 +826,8 @@ struct nse_hw {
 
 	nse_declare_bitmap(reset_state, NSE_RESET_STATE_NBITS);
 	bool high_reset_ongoing;
+	u16 pfr_count;
+	u16 high_reset_oicr_swint_count;
 	u16 high_reset_oicr_corer_count;
 	u16 reset_wait_flags_mask;
 

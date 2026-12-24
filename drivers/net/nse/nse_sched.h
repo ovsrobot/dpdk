@@ -59,6 +59,7 @@ static inline bool is_forward_twin(u32 prev_tnid, u32 next_tnid)
 }
 
 int nse_sched_init(struct nse_hw *hw);
+void nse_sched_clear_port(struct nse_hw *hw);
 void nse_sched_cleanup_all(struct nse_hw *hw);
 
 struct nse_sched_node *nse_sched_get_tc_node(struct nse_sched_info *si, u8 tc);

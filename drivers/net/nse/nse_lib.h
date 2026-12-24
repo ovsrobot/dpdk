@@ -93,6 +93,13 @@ int nse_update_vsi(struct nse_hw *hw, u16 vsi_handle,
 void nse_vsi_map_rings_to_vectors_default(struct nse_vsi *vsi);
 void nse_vsi_release_all(struct nse_pf *pf);
 void nse_vsi_dis_irq(struct nse_vsi *vsi);
+void nse_vsi_reset_stats(struct nse_vsi *vsi);
+void nse_pf_reset_stats(struct nse_pf *pf);
+int nse_vsi_rebuild(struct nse_hw *hw, struct nse_vsi *vsi, bool init_vsi);
+void nse_vsi_clear_q_irqll_status(struct nse_vsi *vsi);
+int nse_down(struct nse_hw *hw, struct nse_vsi *vsi);
+void nse_vsi_close(struct nse_hw *hw, struct nse_vsi *vsi);
+void nse_dis_vsi_under_pf_drv(struct nse_hw *hw, struct nse_vsi *vsi);
 int nse_get_res(struct nse_res_tracker *res, u16 needed, u16 id, u16 *index);
 void nse_free_res(struct nse_res_tracker *res, u16 index, u16 id);
 int nse_setup_pf_sw(struct nse_pf *pf);

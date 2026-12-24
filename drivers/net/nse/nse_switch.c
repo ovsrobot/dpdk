@@ -1554,6 +1554,142 @@ nse_remove_vsi_fltr_rule(struct nse_hw *hw, u16 vsi_handle)
 }
 
 /**
+ * nse_replay_vsi_fltr - Replay filters for requested VSI
+ * @hw: pointer to the hardware structure
+ * @sw: pointer to switch info struct for which function replays filters
+ * @vsi_handle: driver VSI handle
+ * @lut_id: lut ID for which rules need to be replayed
+ * @list_head: list for which filters need to be replayed
+ */
+static int
+nse_replay_vsi_fltr(struct nse_hw *hw, struct nse_switch_info *sw,
+		    u16 vsi_handle, u16 lut_id, struct list_head *list_head)
+{
+	struct nse_fltr_mgmt_list_entry *itr;
+	struct nse_lut_info *lut;
+	int status = 0;
+
+	if (list_empty(list_head))
+		return status;
+
+	lut = &sw->lut_list[lut_id];
+
+	list_for_each_entry(itr, list_head, list_entry) {
+		struct nse_fltr_list_entry f_entry;
+
+		f_entry.fltr_info = itr->fltr_info;
+		if (itr->vsi_count < 2 &&
+		    itr->fltr_info.vsi_handle == vsi_handle) {
+			status = nse_add_rule_internal(hw, lut, &f_entry);
+			if (status)
+				goto end;
+
+			continue;
+		}
+
+		if (!itr->vsi_list_info ||
+		    !nse_is_bit_set(vsi_handle, itr->vsi_list_info->vsi_map))
+			continue;
+
+		/* Clearing it so that the logic can add it back */
+		nse_clear_bit(vsi_handle, itr->vsi_list_info->vsi_map);
+		f_entry.fltr_info.vsi_handle = vsi_handle;
+		f_entry.fltr_info.fltr_act = NSE_FWD_TO_VSI;
+		status = nse_add_rule_internal(hw, lut, &f_entry);
+		if (status)
+			goto end;
+	}
+end:
+	return status;
+}
+
+/**
+ * nse_replay_vsi_all_fltr_flex - replay all filters stored in bookkeeping lists
+ * @hw: pointer to the hardware structure
+ * @vsi_handle: driver VSI handle
+ */
+int
+nse_replay_vsi_all_fltr_flex(struct nse_hw *hw, u16 vsi_handle)
+{
+	struct nse_switch_info *sw = hw->switch_info;
+	int status;
+	u16 i;
+
+	for (i = 0; i < NSE_SW_LKUP_LAST; i++) {
+		struct list_head *head;
+
+		if (i == NSE_SW_LKUP_BMC_MAC)
+			continue;
+
+		head = &sw->lut_list[i].filt_replay_rules;
+		status = nse_replay_vsi_fltr(hw, sw, vsi_handle, i, head);
+		if (status)
+			return status;
+	}
+
+	return NSE_SUCCESS;
+}
+
+static void
+nse_rem_sw_replay_rule_info(struct nse_switch_info *sw)
+{
+	struct nse_fltr_mgmt_list_entry *entry, *tmp;
+	u8 i;
+
+	if (!sw)
+		return;
+
+	for (i = 0; i < NSE_SW_LKUP_LAST; i++) {
+		struct list_head *head = &sw->lut_list[i].filt_replay_rules;
+
+		list_for_each_entry_safe(entry, tmp, head, list_entry) {
+			list_del(&entry->list_entry);
+			rte_free(entry);
+		}
+	}
+}
+
+/**
+ * nse_drain_sw_replay_list_flex - deletes filter replay rules
+ * @hw: pointer to the hardware structure
+ */
+void
+nse_drain_sw_replay_list_flex(struct nse_hw *hw)
+{
+	nse_rem_sw_replay_rule_info(hw->switch_info);
+}
+
+static void
+nse_list_replace_init(struct list_head *old, struct list_head *new)
+{
+	if (list_empty(old)) {
+		init_list_head(new);
+		return;
+	}
+
+	new->next = old->next;
+	new->next->prev = new;
+	new->prev = old->prev;
+	new->prev->next = new;
+	init_list_head(old);
+}
+
+/**
+ * nse_replace_sw_replay_list_flex - move operational rules to replay list
+ * @hw: pointer to the hardware structure
+ */
+void
+nse_replace_sw_replay_list_flex(struct nse_hw *hw)
+{
+	struct nse_switch_info *sw = hw->switch_info;
+	u8 i;
+
+	for (i = 0; i < NSE_SW_LKUP_LAST; i++)
+		nse_list_replace_init(&sw->lut_list[i].filt_rules,
+				      &sw->lut_list[i].filt_replay_rules);
+}
+
+/**
  * nse_determine_promisc_mask - determine promiscuous mask from filter info
  * @fi: filter info to parse
  */

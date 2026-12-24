@@ -4,6 +4,8 @@
 #ifndef _NSE_COMMON_H_
 #define _NSE_COMMON_H_
 
+struct rte_eth_dev;
+
 #define NSE_RESET_WAIT_FLAG_WAIT_FRTRIG		BIT(0)
 /*
  * WAIT_FWMNG is meaningful for high reset only. Waiting for it after any
@@ -37,12 +39,30 @@ bool nse_is_fw_fea_set(struct nse_hw *hw, unsigned int f);
 int nse_init_fw_conf(struct nse_hw *hw);
 
 int nse_lmac_phy_init_early(struct nse_hw *hw);
+void nse_lmac_phy_prepare_for_reset(struct nse_hw *hw,
+				    enum nse_reset_req reset_type);
+int nse_lmac_phy_rebuild(struct nse_hw *hw, enum nse_reset_req reset_type);
 
 int nse_init_pf(struct nse_pf *pf);
 void nse_deinit_pf(struct nse_pf *pf);
 
+int nse_reset(struct nse_hw *hw, enum nse_reset_req req);
+int nse_reset_wait_complete(struct nse_hw *hw, unsigned int wait_flags);
+bool nse_is_reset_any_state_set(struct nse_hw *hw);
 bool nse_is_reset_in_progress(struct nse_hw *hw);
+bool nse_is_high_reset_in_progress(struct nse_hw *hw);
+void nse_clear_reset_all_state(struct nse_hw *hw);
+void nse_clear_reset_in_progress_state(struct nse_hw *hw);
 void nse_high_reset_detect_on_oicr_core_reset(struct nse_hw *hw);
+void nse_high_reset_detect_fwmng_rsp(struct nse_hw *hw);
+
+void nse_replay_pre_init(struct nse_hw *hw, enum nse_reset_req reset_type);
+void nse_replay_post(struct nse_hw *hw, enum nse_reset_req reset_type);
+
+void nse_prepare_for_reset(struct nse_pf *pf, enum nse_reset_req reset_type,
+			   bool initiate_by_me, bool shutdown_aq);
+int nse_rebuild(struct nse_pf *pf, enum nse_reset_req reset_type);
+void nse_reset_handle_auto_reset(struct rte_eth_dev *dev);
 
 int nse_switch_rpp_set_bypass(struct nse_hw *hw, bool en,
 			      u16 vsi_abs_num, u8 ll_tc_map);

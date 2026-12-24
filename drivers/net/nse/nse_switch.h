@@ -171,6 +171,10 @@ int nse_remove_rule_list(struct nse_hw *hw, struct list_head *list,
 			 u32 allowed_types);
 void nse_remove_vsi_fltr_rule(struct nse_hw *hw, u16 vsi_handle);
 
+int nse_replay_vsi_all_fltr_flex(struct nse_hw *hw, u16 vsi_handle);
+void nse_drain_sw_replay_list_flex(struct nse_hw *hw);
+void nse_replace_sw_replay_list_flex(struct nse_hw *hw);
+
 int nse_set_vsi_promisc(struct nse_hw *hw, u16 vsi_handle, u8 promisc_mask,
 			u16 vid);
 int nse_clear_vsi_promisc(struct nse_hw *hw, u16 vsi_handle, u8 promisc_mask,

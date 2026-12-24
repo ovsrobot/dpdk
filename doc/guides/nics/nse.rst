@@ -29,6 +29,7 @@ Features
 - VLAN/QinQ stripping and inserting
 - Receiver Side Scaling (RSS)
 - UDP tunnel port offload
+- Device reset support
 
 Configuration
 -------------
@@ -112,3 +113,9 @@ be passed as part of EAL arguments. For example,
 
   Enable Tx report status optimization. When disabled, the RS bit is set
   on the last descriptor of every packet.
+
+- ``auto_reset`` (default **0**)
+
+  Perform reset recovery automatically when a PF reset or high reset is
+  detected. When disabled, the driver notifies the application with
+  ``RTE_ETH_EVENT_INTR_RESET``.

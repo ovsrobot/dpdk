@@ -13,6 +13,7 @@
 #include "nse_lib.h"
 #include "nse_common.h"
 #include "nse_hw_reg.h"
+#include "nse_rxtx.h"
 #include "nse_vsi_vlan.h"
 
 const char *nse_vsi_type_str(enum nse_vsi_type vsi_type)
@@ -2424,6 +2425,168 @@ int nse_setup_pf_sw(struct nse_pf *pf)
 vsi_release:
 	nse_vsi_release(vsi);
 	return -EIO;
+}
+
+void
+nse_vsi_reset_stats(struct nse_vsi *vsi)
+{
+	memset(&vsi->hw_stats_prev, 0, sizeof(vsi->hw_stats_prev));
+	memset(&vsi->hw_stats_new, 0, sizeof(vsi->hw_stats_new));
+	memset(&vsi->hw_stats_raw, 0, sizeof(vsi->hw_stats_raw));
+	vsi->hw_stats_prev_loaded = false;
+}
+
+void
+nse_pf_reset_stats(struct nse_pf *pf)
+{
+	/* Clear all stats counters */
+	memset(&pf->stats_prev, 0, sizeof(pf->stats_prev));
+	memset(&pf->stats_new, 0, sizeof(pf->stats_new));
+	pf->stat_prev_loaded = false;
+}
+
+int
+nse_vsi_rebuild(struct nse_hw *hw, struct nse_vsi *vsi, bool init_vsi)
+{
+	int ret;
+
+	nse_debug(hw, NSE_DBG_SYS,
+		  "[%s] vsi (rel_id=%d, abs_id=%d), type=%s, init_vsi=%d",
+		  __func__, vsi->vsi_rel_num, vsi->vsi_abs_num,
+		  nse_vsi_type_str(vsi->type), init_vsi);
+
+	nse_vsi_init_vlan_ops(vsi);
+
+	nse_rm_vsi_lan_cfg(vsi, vsi->idx);
+
+	nse_vsi_set_tc_cfg(vsi);
+
+	/* Initialize VSI struct elements and update VSI in FW */
+	ret = nse_vsi_init(vsi, init_vsi);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: vsi_init(idx=%d, type=%s), ret=%d",
+			__func__, vsi->idx, nse_vsi_type_str(vsi->type), ret);
+		return ret;
+	}
+
+	ret = nse_vsi_rss_cfg_dflt(vsi, false);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: rss_cfg_dflt(), ret=%d", __func__, ret);
+		return ret;
+	}
+
+	ret = nse_cfg_vsi_lan(vsi);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: cfg_vsi_lan(), ret=%d", __func__, ret);
+		return -EIO;
+	}
+
+	nse_vsi_reset_stats(vsi);
+
+	return 0;
+}
+
+void
+nse_vsi_clear_q_irqll_status(struct nse_vsi *vsi)
+{
+	struct nse_ring *q;
+	int i;
+
+	if (vsi->rx_rings) {
+		for (i = 0; i < vsi->alloc_rxq; i++) {
+			q = vsi->rx_rings[i];
+			if (q)
+				q->already_in_irqll = false;
+		}
+	}
+
+	if (vsi->tx_rings) {
+		for (i = 0; i < vsi->alloc_txq; i++) {
+			q = vsi->tx_rings[i];
+			if (q)
+				q->already_in_irqll = false;
+		}
+	}
+}
+
+int
+nse_down(struct nse_hw *hw, struct nse_vsi *vsi)
+{
+	int vlan_err, tx_err = 0, txcq_err = 0, rx_err = 0;
+	bool tdm_rdm_stopped = false;
+
+	nse_debug(hw, NSE_DBG_LAN, "[%s] vsi=(rel_id:%d, abs_id=%d)",
+		  __func__, vsi->vsi_rel_num, vsi->vsi_abs_num);
+
+	if (vsi->type == NSE_VSI_PF) {
+		hw->link_up = false;
+		nse_set_no_poll(hw, true);
+
+		vlan_err = nse_vsi_del_vlan_zero(vsi);
+		if (vlan_err)
+			nse_warn(hw,
+				 "[%s]: vsi_del_vlan_zero(), VSI(abs_id=%d, rel_id=%d) error %d",
+				 __func__, vsi->vsi_abs_num, vsi->vsi_rel_num,
+				 vlan_err);
+	}
+
+	nse_vsi_dis_irq(vsi);
+
+	/* If in PFLR, then FW should have stopped all Q */
+	if (nse_is_bit_set(NSE_RESET_STATE_PFLR_IN_PROGRESS, hw->reset_state))
+		tdm_rdm_stopped = true;
+
+	if (hw->high_reset_ongoing)
+		tdm_rdm_stopped = true;
+
+	tx_err = nse_vsi_stop_tx_rings(vsi, tdm_rdm_stopped);
+	if (tx_err)
+		nse_warn(hw,
+			 "[%s]: Failed stop Tx rings, VSI(abs_id=%d, rel_id=%d) error %d",
+			 __func__, vsi->vsi_abs_num, vsi->vsi_rel_num, tx_err);
+
+	txcq_err = nse_vsi_stop_txcq_rings(vsi, tdm_rdm_stopped);
+	if (txcq_err)
+		nse_warn(hw,
+			 "[%s]: Failed stop TxCQ rings, VSI(abs_id=%d, rel_id=%d) error %d",
+			 __func__, vsi->vsi_abs_num, vsi->vsi_rel_num, txcq_err);
+
+	rx_err = nse_vsi_stop_rx_rings(vsi, tdm_rdm_stopped);
+	if (rx_err)
+		nse_warn(hw,
+			 "[%s]: Failed stop Rx rings, VSI(abs_id=%d, rel_id=%d) error %d",
+			 __func__, vsi->vsi_abs_num, vsi->vsi_rel_num, rx_err);
+
+	if (tx_err || txcq_err || rx_err)
+		return -EIO;
+
+	nse_vsi_reset_stats(vsi);
+
+	return 0;
+}
+
+void
+nse_vsi_close(struct nse_hw *hw, struct nse_vsi *vsi)
+{
+	nse_debug(hw, NSE_DBG_LAN, "[%s] vsi=(rel_id:%d, abs_id=%d)",
+		  __func__, vsi->vsi_rel_num, vsi->vsi_abs_num);
+
+	nse_down(hw, vsi);
+}
+
+void
+nse_dis_vsi_under_pf_drv(struct nse_hw *hw, struct nse_vsi *vsi)
+{
+	nse_debug(hw, NSE_DBG_SYS,
+		  "[%s] vsi (rel_id=%d, abs_id=%d), vsi_type=%s",
+		  __func__, vsi->vsi_rel_num, vsi->vsi_abs_num,
+		  nse_vsi_type_str(vsi->type));
+
+	if (vsi->type != NSE_VSI_PF &&
+	    vsi->type != NSE_VSI_SWITCHDEV_CTRL)
+		return;
+
+	nse_vsi_close(hw, vsi);
 }
 
 int nse_vsi_update_switch(struct nse_vsi *vsi,

@@ -40,5 +40,7 @@ int
 nse_legacy_sw_remove_ethtype(struct nse_hw *hw, u16 ethtype, u16 vsi_handle);
 void
 nse_legacy_sw_remove_vsi_fltr(struct nse_hw *hw, u16 vsi_handle);
+int
+nse_replay_vsi_all_fltr_legacy(struct nse_hw *hw, u16 vsi_handle);
 
 #endif /* _NSE_SWITCH_LEGACY_H_ */

@@ -127,6 +127,17 @@ int nse_atomic_write_link_status(struct rte_eth_dev *dev,
 #define NSE_SERVICE_TASK_PERIOD		10	/* 10 usec, very soon */
 
 int nse_service_task_schedule(struct nse_pf *pf);
+int nse_service_task_restart(struct nse_pf *pf);
+void nse_service_task_stop(struct nse_pf *pf);
+
+void nse_pf_enable_irq0(struct nse_pf *pf);
+void nse_pf_disable_irq0(struct nse_pf *pf);
+
+void nse_update_pf_stats(struct nse_pf *pf);
+
+int nse_dev_configure(struct rte_eth_dev *dev);
+int nse_dev_start(struct rte_eth_dev *dev);
+int nse_dev_stop(struct rte_eth_dev *dev);
 
 int nse_dev_event_handler_init(void);
 void nse_dev_event_handler_fini(void);

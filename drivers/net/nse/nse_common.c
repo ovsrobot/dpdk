@@ -21,7 +21,9 @@
 #include "nse_common.h"
 #include "nse_ethdev.h"
 #include "nse_switch.h"
+#include "nse_switch_legacy.h"
 #include "nse_sched.h"
+#include "nse_lib.h"
 
 #define NSE_MAX_EVENT_PENDING	16
 
@@ -48,6 +50,8 @@ static struct nse_event_handler event_handler = {
 
 static RTE_ATOMIC(uint32_t) nse_event_thread_run;
 
+static void nse_reset_notify_to_uapp(struct rte_eth_dev *dev);
+
 static uint32_t
 nse_dev_event_handle(void *param __rte_unused)
 {
@@ -70,6 +74,17 @@ nse_dev_event_handle(void *param __rte_unused)
 
 		RTE_TAILQ_FOREACH_SAFE(pos, &pending, next, tmp) {
 			TAILQ_REMOVE(&pending, pos, next);
+
+			if (pos->event == RTE_ETH_EVENT_INTR_RESET) {
+				if (nse_dev_adapter(pos->dev)->hw.devargs.auto_reset)
+					nse_reset_handle_auto_reset(pos->dev);
+				else
+					nse_reset_notify_to_uapp(pos->dev);
+
+				rte_free(pos);
+				continue;
+			}
+
 			rte_eth_dev_callback_process(pos->dev, pos->event,
 						     pos->param);
 			rte_free(pos);
@@ -207,17 +222,62 @@ static int nse_set_mac_type(struct nse_hw *hw)
 	return NSE_SUCCESS;
 }
 
-static int nse_reset_wait_complete(struct nse_hw *hw, u16 wait_flags)
+static void
+nse_print_aqm_error(struct nse_hw *hw,
+		    struct nse_fwmng_cmd_rsp_generic *cmd_rsp)
 {
-	u16 high_reset_wait_timeout, pf_reset_wait_timeout;
+	nse_err(hw,
+		"receive AQM error event reported by FW, error_type=%d, expect core-reset happen soon",
+		cmd_rsp->rsp_buf[0]);
+}
+
+static void
+nse_print_mng_fw_evt_hex(struct nse_hw *hw,
+			 struct nse_fwmng_cmd_rsp_generic *cmd_rsp)
+{
+	nse_err(hw, "receive fw_evt_hex: %08X %08X %08X %08X",
+		cmd_rsp->rsp_buf[0], cmd_rsp->rsp_buf[1],
+		cmd_rsp->rsp_buf[2], cmd_rsp->rsp_buf[3]);
+}
+
+static void
+nse_high_reset_detect_on_fwmng(struct nse_hw *hw,
+			       struct nse_fwmng_cmd_rsp_generic *cmd_rsp)
+{
+	nse_err(hw,
+		"[%s] detect high_reset (type=0x%X, who=0x%X, reset_status=0x%X, reset_reason=0x%X)",
+		__func__, cmd_rsp->rsp_buf[0], cmd_rsp->rsp_buf[1],
+		cmd_rsp->rsp_buf[2], cmd_rsp->rsp_buf[3]);
+
+	hw->high_reset_oicr_swint_count++;
+
+	if (cmd_rsp->rsp_buf[0] != 0x0)
+		nse_err(hw,
+			"\t (type=0x%X --- just handle it as CORER, anyway)",
+			cmd_rsp->rsp_buf[0]);
+
+	if (!nse_test_and_set_bit(NSE_RESET_STATE_OICR_RECV,
+				  hw->reset_state)) {
+		nse_set_bit(NSE_RESET_STATE_HIGH_RESET_CORER_RECV,
+			     hw->reset_state);
+		hw->high_reset_ongoing = true;
+		nse_set_no_poll(hw, false);
+	}
+}
+
+int nse_reset_wait_complete(struct nse_hw *hw, unsigned int wait_flags)
+{
+	unsigned int high_reset_wait_timeout, pf_reset_wait_timeout;
 	struct nse_fwmng_cmd_rsp_generic fwmng_rsp;
 	u16 tick = NSE_RESET_WAIT_TICK;
 	int status = NSE_SUCCESS;
 	u32 cnt, reg = 0;
 	u32 rsp_id;
 
-	high_reset_wait_timeout = NSE_HIGH_RESET_WAIT_TIMEOUT_BASE;
-	pf_reset_wait_timeout = NSE_PF_RESET_WAIT_TIMEOUT_BASE;
+	high_reset_wait_timeout = NSE_HIGH_RESET_WAIT_TIMEOUT_BASE *
+				   hw->devargs.timeout_scale;
+	pf_reset_wait_timeout = NSE_PF_RESET_WAIT_TIMEOUT_BASE *
+				hw->devargs.timeout_scale;
 
 	wait_flags &= ~(hw->reset_wait_flags_mask);
 
@@ -234,7 +294,8 @@ static int nse_reset_wait_complete(struct nse_hw *hw, u16 wait_flags)
 			rsp_id = NSE_FWMNG_CMD_REQ_RSP_GET_ID(fwmng_rsp.rsp);
 			if (rsp_id == NSE_FWMNG_CMD_HIGH_RESET &&
 			    fwmng_rsp.rsp_buf[2] == 0) {
-				nse_fwmng_clear_rsp(hw, true, NSE_FWMNG_CLEAR_RSP_VALID_ONLY);
+				nse_fwmng_clear_rsp(hw, true,
+						    NSE_FWMNG_CLEAR_RSP_VALID_ONLY);
 				nse_info(hw,
 					 "fwmng_rsp high_reset DONE, reset_type=%d, wait_times=%d",
 					 fwmng_rsp.rsp_buf[0], cnt);
@@ -244,7 +305,8 @@ static int nse_reset_wait_complete(struct nse_hw *hw, u16 wait_flags)
 
 		if (cnt == high_reset_wait_timeout) {
 			status = NSE_ERR_RST_FAILED;
-			nse_err(hw, "wait for fwmng_rsp high_reset DONE timeout");
+			nse_err(hw,
+				"wait for fwmng_rsp high_reset DONE timeout");
 			goto out;
 		}
 	}
@@ -305,21 +367,61 @@ out:
 static int nse_pf_reset(struct nse_hw *hw)
 {
 	u16 reset_wait_flags;
+	int status;
 	u32 reg;
 
-	PMD_INIT_FUNC_TRACE();
+	nse_ftrace(hw, NSE_DBG_SYS);
+
+	nse_set_bit(NSE_RESET_STATE_PFR_IN_PROGRESS, hw->reset_state);
+
+	nse_set_no_poll(hw, false);
+
+	hw->pfr_count++;
 
 	reg = rd32(hw, NSE_REG_CTL);
 	if (reg & NSE_REG_CTL_FRTRIG_STATUS) {
-		nse_info(hw, "FRTRIG already set (high_reset?), wait for clear");
+		nse_info(hw,
+			 "FRTRIG already set (high_reset?), wait for clear");
 	} else {
 		nse_info(hw, "write FRTRIG to trigger");
 		wr32(hw, NSE_REG_CTL, NSE_REG_CTL_SET_FRTRIG);
 	}
 
-	reset_wait_flags = NSE_RESET_WAIT_FLAG_WAIT_FRTRIG | NSE_RESET_WAIT_FLAG_WAIT_ST_MNG;
+	reset_wait_flags = NSE_RESET_WAIT_FLAG_WAIT_FRTRIG |
+			   NSE_RESET_WAIT_FLAG_WAIT_ST_MNG;
 
-	return nse_reset_wait_complete(hw, reset_wait_flags);
+	status = nse_reset_wait_complete(hw, reset_wait_flags);
+
+	nse_clear_reset_all_state(hw);
+
+	if (status)
+		nse_set_bit(NSE_RESET_STATE_FAILED, hw->reset_state);
+
+	return status;
+}
+
+int nse_reset(struct nse_hw *hw, enum nse_reset_req req)
+{
+	int status;
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s] reset_type=%d", __func__, req);
+
+	switch (req) {
+	case NSE_RESET_REQ_PFR:
+		status = nse_pf_reset(hw);
+		break;
+	default:
+		nse_err(hw, "unsupported reset_req=%d", req);
+		status = NSE_ERR_PARAM;
+		break;
+	}
+
+	return status;
+}
+
+bool nse_is_reset_any_state_set(struct nse_hw *hw)
+{
+	return nse_is_any_bit_set(hw->reset_state, NSE_RESET_STATE_NBITS);
 }
 
 bool nse_is_reset_in_progress(struct nse_hw *hw)
@@ -329,6 +431,27 @@ bool nse_is_reset_in_progress(struct nse_hw *hw)
 	       nse_is_bit_set(NSE_RESET_STATE_OICR_RECV, hw->reset_state) ||
 	       nse_is_bit_set(NSE_RESET_STATE_HIGH_RESET_CORER_REQ, hw->reset_state) ||
 	       nse_is_bit_set(NSE_RESET_STATE_HIGH_RESET_CORER_RECV, hw->reset_state);
+}
+
+bool nse_is_high_reset_in_progress(struct nse_hw *hw)
+{
+	return nse_is_bit_set(NSE_RESET_STATE_OICR_RECV, hw->reset_state) ||
+	       nse_is_bit_set(NSE_RESET_STATE_HIGH_RESET_CORER_RECV,
+			      hw->reset_state);
+}
+
+void nse_clear_reset_all_state(struct nse_hw *hw)
+{
+	nse_zero_bitmap(hw->reset_state, NSE_RESET_STATE_NBITS);
+}
+
+void nse_clear_reset_in_progress_state(struct nse_hw *hw)
+{
+	nse_clear_bit(NSE_RESET_STATE_PFR_IN_PROGRESS, hw->reset_state);
+	nse_clear_bit(NSE_RESET_STATE_PFLR_IN_PROGRESS, hw->reset_state);
+	nse_clear_bit(NSE_RESET_STATE_OICR_RECV, hw->reset_state);
+	nse_clear_bit(NSE_RESET_STATE_HIGH_RESET_CORER_REQ, hw->reset_state);
+	nse_clear_bit(NSE_RESET_STATE_HIGH_RESET_CORER_RECV, hw->reset_state);
 }
 
 void nse_high_reset_detect_on_oicr_core_reset(struct nse_hw *hw)
@@ -343,6 +466,30 @@ void nse_high_reset_detect_on_oicr_core_reset(struct nse_hw *hw)
 		nse_set_no_poll(hw, false);
 
 		hw->high_reset_ongoing = true;
+	}
+}
+
+void nse_high_reset_detect_fwmng_rsp(struct nse_hw *hw)
+{
+	struct nse_fwmng_cmd_rsp_generic cmd_rsp;
+	u32 rsp_id;
+
+	memset(&cmd_rsp, 0, sizeof(cmd_rsp));
+	nse_fwmng_read_clear_rsp(hw, &cmd_rsp, false, 0);
+
+	rsp_id = NSE_FWMNG_CMD_REQ_RSP_GET_ID(cmd_rsp.rsp);
+	if (rsp_id == NSE_FWMNG_CMD_HIGH_RESET) {
+		nse_high_reset_detect_on_fwmng(hw, &cmd_rsp);
+	} else if (cmd_rsp.rsp & NSE_FWMNG_CMD_RESPONSE_FLAG) {
+		nse_fwmng_clear_rsp(hw, false, NSE_FWMNG_CLEAR_RSP_ALL);
+
+		if (rsp_id == NSE_FWMNG_EVT_ID_AQM_ERROR)
+			nse_print_aqm_error(hw, &cmd_rsp);
+		else if (rsp_id == NSE_FWMNG_EVT_ID_FW_EVT_HEX)
+			nse_print_mng_fw_evt_hex(hw, &cmd_rsp);
+		else
+			nse_info(hw, "[%s] unknown rsp_id = 0x%X",
+				  __func__, rsp_id);
 	}
 }
 
@@ -1404,4 +1551,468 @@ nse_get_vsi_stats(struct nse_vsi *vsi)
 	nse_per_vsi_hw_stats_raw_2_normalized(vsi);
 
 	return 0;
+}
+
+static void
+nse_lan_reinstall_tso_hsb(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	pf->tso_hsb_usable = false;
+
+	if (!pf->tso_hsb.va)
+		return;
+
+	if (nse_aq_lan_set_tso_hsb(hw, pf->tso_hsb.pa)) {
+		nse_err(hw,
+			"[%s] FAIL: re-install tso_hsb set to HW, should not use TSO for all VSI of this PF",
+			__func__);
+	} else {
+		nse_debug(hw, NSE_DBG_LAN,
+			  "[%s] re-install tso_hsb daddr=0x%lX to HW",
+			  __func__, (unsigned long)pf->tso_hsb.pa);
+		pf->tso_hsb_usable = true;
+	}
+}
+
+static void
+nse_rebuild_pf_fw_opt_features(struct nse_pf *pf,
+			       enum nse_reset_req reset_type)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	if (!nse_is_high_reset_type(reset_type))
+		return;
+
+	if (nse_is_fw_fea_set(hw, NSE_FW_FEA_SUPPORT_LLDP)) {
+		nse_debug(hw, NSE_DBG_SYS, "[%s] handle fw-lldp", __func__);
+
+		if (nse_is_bit_set(NSE_PF_FW_LLDP_AGENT_DFLT_ENA, pf->flags))
+			(void)nse_aq_fw_lldp_agent_start_stop(hw, false);
+	}
+}
+
+void
+nse_replay_pre_init(struct nse_hw *hw, enum nse_reset_req reset_type)
+{
+	nse_debug(hw, NSE_DBG_SYS, "[%s] reset_type=%d",
+		  __func__, reset_type);
+
+	if (!nse_is_high_reset_type(reset_type))
+		return;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX)) {
+		nse_drain_sw_replay_list_flex(hw);
+		nse_replace_sw_replay_list_flex(hw);
+	}
+}
+
+void
+nse_replay_post(struct nse_hw *hw, enum nse_reset_req reset_type)
+{
+	nse_debug(hw, NSE_DBG_SYS, "[%s] reset_type=%d", __func__, reset_type);
+
+	if (!nse_is_high_reset_type(reset_type))
+		return;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		nse_drain_sw_replay_list_flex(hw);
+}
+
+static int
+nse_replay_vsi(struct nse_hw *hw, u16 vsi_handle,
+	       enum nse_reset_req reset_type)
+{
+	int status = NSE_SUCCESS;
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s] vsi_handle=%d, reset_type=%d",
+		  __func__, vsi_handle, reset_type);
+
+	if (!nse_is_vsi_valid(hw, vsi_handle))
+		return NSE_ERR_PARAM;
+
+	if (nse_is_high_reset_type(reset_type)) {
+		if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+			status = nse_replay_vsi_all_fltr_flex(hw, vsi_handle);
+		else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+			status = nse_replay_vsi_all_fltr_legacy(hw, vsi_handle);
+	}
+
+	return status;
+}
+
+void
+nse_prepare_for_reset(struct nse_pf *pf, enum nse_reset_req reset_type,
+		      bool initiate_by_me, bool shutdown_aq)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	unsigned int reset_wait_flags;
+	struct nse_vsi *vsi;
+	int status;
+	int i;
+
+	nse_debug(hw, NSE_DBG_SYS,
+		  "[%s]: reset_type=%d, high_reset_ongoing=%d, initiate_by_me=%d",
+		  __func__, reset_type, hw->high_reset_ongoing, initiate_by_me);
+
+	/* already prepared for reset */
+	if (nse_test_and_set_bit(NSE_RESET_STATE_PREPARED_FOR_RESET,
+				 hw->reset_state)) {
+		nse_debug(hw, NSE_DBG_SYS,
+			  "[%s]: previously already prepared_for_reset, return",
+			  __func__);
+		return;
+	}
+
+	hw->link_up = false;
+	nse_set_no_poll(hw, true);
+
+	nse_lmac_phy_prepare_for_reset(hw, reset_type);
+
+	if (nse_is_high_reset_type(reset_type) && !initiate_by_me) {
+		reset_wait_flags = NSE_RESET_WAIT_FLAG_WAIT_FWMNG |
+				   NSE_RESET_WAIT_FLAG_WAIT_FRTRIG |
+				   NSE_RESET_WAIT_FLAG_WAIT_ST_MNG;
+
+		status = nse_reset_wait_complete(hw, reset_wait_flags);
+		if (status)
+			nse_debug(hw, NSE_DBG_SYS,
+				  "[%s] timeout wait_for_high_reset_fw_cleanup, continue anyway",
+				  __func__);
+	}
+
+	nse_for_each_vsi(pf, i) {
+		vsi = pf->vsi[i];
+		if (!vsi)
+			continue;
+
+		nse_vsi_clear_q_irqll_status(vsi);
+	}
+
+	nse_for_each_vsi(pf, i) {
+		vsi = pf->vsi[i];
+		if (!vsi)
+			continue;
+
+		nse_dis_vsi_under_pf_drv(hw, vsi);
+	}
+
+	if (hw->port_info)
+		nse_sched_clear_port(hw);
+
+	if (shutdown_aq)
+		nse_shutdown_adminq(hw, false);
+}
+
+static int
+nse_rebuild_reopen_main_vsi(struct nse_vsi *vsi)
+{
+	struct nse_adapter *ad = vsi->adapter;
+	struct rte_eth_dev *dev = ad->eth_dev;
+	struct nse_hw *hw = vsi->hw;
+	bool need_restart = false;
+	bool need_reconf = false;
+	int ret = 0;
+
+	nse_debug(hw, NSE_DBG_SYS,
+		  "[%s] dev_configured=%d, dev_started=%d",
+		  __func__, dev->data->dev_configured, dev->data->dev_started);
+
+	if (dev->data->dev_configured)
+		need_reconf = true;
+
+	if (dev->data->dev_started)
+		need_restart = true;
+
+	if (!need_reconf && !need_restart)
+		goto out;
+
+	ret = nse_dev_stop(dev);
+	if (ret)
+		nse_warn(hw, "[%s] first stop ignore error=%d", __func__, ret);
+
+	ret = nse_dev_configure(dev);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: re-configure, ret=%d", __func__, ret);
+		goto out;
+	}
+
+	if (!need_restart)
+		goto out;
+
+	ret = nse_dev_start(dev);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: re-start, ret=%d", __func__, ret);
+		goto out;
+	}
+
+	dev->data->dev_started = 1;
+
+out:
+	nse_debug(hw, NSE_DBG_SYS, "[%s] exit %s",
+		  __func__, ret ? "FAIL" : "OK");
+
+	return ret;
+}
+
+static int
+nse_rebuild_vsi_under_pf_drv_by_type(struct nse_pf *pf,
+				     enum nse_vsi_type vsi_type,
+				     enum nse_reset_req reset_type)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	struct nse_vsi *vsi;
+	int status;
+	int i, err;
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s] reset_type=%d, vsi_type=%d",
+		  __func__, reset_type, vsi_type);
+
+	if (vsi_type != NSE_VSI_PF && vsi_type != NSE_VSI_SWITCHDEV_CTRL) {
+		nse_err(hw, "[%s] wrong VSI type (%d) for this function",
+			__func__, vsi_type);
+		return -EINVAL;
+	}
+
+	nse_for_each_vsi(pf, i) {
+		vsi = pf->vsi[i];
+
+		if (!vsi || vsi->type != vsi_type)
+			continue;
+
+		err = nse_vsi_rebuild(hw, vsi, false);
+		if (err) {
+			nse_err(hw,
+				"[%s] FAIL: vsi_rebuild(), err=%d, VSI index %d, type %s",
+				__func__, err, vsi->idx,
+				nse_vsi_type_str(vsi_type));
+			return err;
+		}
+
+		status = nse_replay_vsi(hw, vsi->idx, reset_type);
+		if (status) {
+			nse_err(hw,
+				"[%s] FAIL: replay_vsi(), status=%s, VSI index %d, type %s",
+				__func__, nse_stat_str(status), vsi->idx,
+				nse_vsi_type_str(vsi_type));
+			return -EIO;
+		}
+
+		if (vsi->type == NSE_VSI_PF) {
+			err = nse_rebuild_reopen_main_vsi(vsi);
+			if (err) {
+				nse_err(hw,
+					"[%s] FAIL: rebuild_reopen_main_vsi(), err=%d",
+					__func__, err);
+				return err;
+			}
+		}
+
+		nse_debug(hw, NSE_DBG_SYS,
+			  "[%s] SUCCESS: VSI rebuilt. VSI index %d, type %s",
+			  __func__, vsi->idx, nse_vsi_type_str(vsi_type));
+	}
+
+	return 0;
+}
+
+int
+nse_rebuild(struct nse_pf *pf, enum nse_reset_req reset_type)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	int ret = -EIO;
+	int status;
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s] reset_type=%d, Enter",
+		  __func__, reset_type);
+
+	status = nse_init_adminq(hw);
+	if (status) {
+		nse_err_s(hw, status,
+			  "[%s] FAIL: init control queues", __func__);
+		return ret;
+	}
+
+	if (nse_is_high_reset_type(reset_type))
+		nse_rebuild_pf_fw_opt_features(pf, reset_type);
+
+	status = nse_clear_pf_cfg(hw);
+	if (status) {
+		nse_err_s(hw, status,
+			  "[%s] FAIL: clear PF configuration", __func__);
+		goto err_init_ctrlq;
+	}
+
+	status = nse_sched_init(hw);
+	if (status) {
+		nse_err_s(hw, status, "[%s] FAIL: sched_init()", __func__);
+		goto err_sched_init;
+	}
+
+	status = nse_lmac_phy_rebuild(hw, reset_type);
+	if (status) {
+		nse_err_s(hw, status,
+			  "[%s] FAIL: lmac_phy_rebuild()", __func__);
+		goto err_sched_init;
+	}
+
+	if (nse_is_high_reset_type(reset_type)) {
+		nse_lan_set_tdm_legacy_wb_mode(pf);
+		nse_lan_reinstall_tso_hsb(pf);
+		nse_udp_tunnels_init(pf);
+	}
+
+	nse_replay_pre_init(hw, reset_type);
+
+	if (nse_is_high_reset_type(reset_type)) {
+		nse_pf_reset_stats(pf);
+		nse_update_pf_stats(pf);
+	}
+
+	/* rebuild PF-main-VSI */
+	ret = nse_rebuild_vsi_under_pf_drv_by_type(pf, NSE_VSI_PF,
+						   reset_type);
+	if (ret) {
+		nse_err(hw,
+			"[%s] FAIL: rebuild_vsi_under_pf_drv_by_type(PF-main-VSI): ret=%d",
+			__func__, ret);
+		goto err_vsi_rebuild;
+	}
+
+	/* rebuild switchdev-ctrl-VSI */
+	ret = nse_rebuild_vsi_under_pf_drv_by_type(pf, NSE_VSI_SWITCHDEV_CTRL,
+						   reset_type);
+	if (ret) {
+		nse_err(hw,
+			"[%s] FAIL: rebuild_vsi_under_pf_drv_by_type(SWITCHDEV-CTRL-VSI): ret=%d",
+			__func__, ret);
+		goto err_vsi_rebuild;
+	}
+
+	status = nse_switch_rpp_set_bypass(hw, false, 0, 0);
+	if (status) {
+		nse_err_s(hw, status,
+			  "[%s] FAIL: switch_rpp_set_bypass(false)", __func__);
+		ret = -EIO;
+		goto err_vsi_rebuild;
+	}
+
+	nse_replay_post(hw, reset_type);
+
+	nse_clear_bit(NSE_RESET_STATE_FAILED, hw->reset_state);
+
+	nse_debug(hw, NSE_DBG_SYS,
+		  "[%s] reset_type=%d, DONE success", __func__, reset_type);
+
+	return 0;
+
+err_vsi_rebuild:
+err_sched_init:
+	nse_sched_cleanup_all(hw);
+
+err_init_ctrlq:
+	nse_shutdown_adminq(hw, true);
+
+	nse_set_bit(NSE_RESET_STATE_FAILED, hw->reset_state);
+
+	return -EIO;
+}
+
+static void
+nse_reset_notify_to_uapp(struct rte_eth_dev *dev)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+
+	nse_log(hw, NOTICE, "[%s]", __func__);
+
+	rte_eth_dev_callback_process(dev, RTE_ETH_EVENT_INTR_RESET, NULL);
+}
+
+void
+nse_reset_handle_auto_reset(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = dev->data->dev_private;
+	enum nse_reset_req reset_type;
+	unsigned int reset_wait_flags;
+	struct nse_pf *pf = &ad->pf;
+	struct nse_hw *hw = &ad->hw;
+	int status;
+	int ret;
+
+	nse_log(hw, NOTICE, "[%s]", __func__);
+
+	if (!nse_is_reset_in_progress(hw)) {
+		nse_log(hw, NOTICE, "[%s] not reset_in_progress", __func__);
+		return;
+	}
+
+	hw->link_up = false; /* in reset, consider link DOWN */
+	nse_set_no_poll(hw, true);
+
+	if (nse_is_high_reset_in_progress(hw)) {
+		nse_debug(hw, NSE_DBG_SYS,
+			  "[%s] about to reset_wait_complete(high reset)",
+			  __func__);
+		reset_type = NSE_RESET_REQ_HIGH_RESET;
+		reset_wait_flags = NSE_RESET_WAIT_FLAG_WAIT_FWMNG |
+				   NSE_RESET_WAIT_FLAG_WAIT_FRTRIG |
+				   NSE_RESET_WAIT_FLAG_WAIT_ST_MNG;
+	} else {
+		reset_type = NSE_RESET_REQ_PFR;
+		nse_debug(hw, NSE_DBG_SYS,
+			  "[%s] about to reset_wait_complete(PF reset)",
+			  __func__);
+		reset_wait_flags = NSE_RESET_WAIT_FLAG_WAIT_FRTRIG |
+				   NSE_RESET_WAIT_FLAG_WAIT_ST_MNG;
+	}
+
+	status = nse_reset_wait_complete(hw, reset_wait_flags);
+	if (status) {
+		nse_err_s(hw, status,
+			  "[%s] FAIL: reset_wait_complete()", __func__);
+		goto exit_fail;
+	}
+
+	nse_prepare_for_reset(pf, reset_type, false, true);
+
+	mdelay(500); /* wait a while */
+
+	nse_fwmng_clear_rsp(hw, false, NSE_FWMNG_CLEAR_RSP_ALL);
+
+	nse_clear_reset_all_state(hw);
+
+	nse_set_bit(NSE_RESET_STATE_IN_AUTO_RESET_REBUILD, hw->reset_state);
+
+	hw->high_reset_ongoing = false;
+
+	nse_set_no_poll(hw, false);
+
+	ret = nse_rebuild(pf, reset_type);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: rebuild(), ret=%d", __func__, ret);
+		goto exit_fail;
+	}
+
+	nse_clear_reset_all_state(hw);
+	nse_set_no_poll(hw, false);
+
+	nse_pf_enable_irq0(pf);
+	nse_service_task_restart(pf);
+
+	nse_log(hw, NOTICE, "[%s] OK", __func__);
+
+	nse_clear_reset_all_state(hw);
+	nse_set_no_poll(hw, false);
+
+	return;
+
+exit_fail:
+	nse_err(hw,
+		"[%s] FAIL, throw exception up to uapp for rte_eth_dev_reset()",
+		__func__);
+
+	nse_clear_reset_all_state(hw);
+	nse_set_bit(NSE_RESET_STATE_FAILED, hw->reset_state);
+
+	nse_reset_notify_to_uapp(dev);
 }

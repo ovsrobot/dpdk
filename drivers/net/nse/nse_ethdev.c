@@ -16,6 +16,7 @@
 #include "nse_type.h"
 #include "nse_hw_reg.h"
 #include "nse_logs.h"
+#include "nse_fwmng.h"
 #include "nse_common.h"
 #include "nse_ethdev.h"
 #include "nse_switch.h"
@@ -35,6 +36,7 @@
 #define NSE_SCH_TREE_SCHEME_ARG		"sch_tree_scheme"
 #define NSE_LAN_DESC_CACHE_ARG		"lan_desc_cache"
 #define NSE_LAN_TX_RS_ARG		"lan_tx_rs"
+#define NSE_ENABLE_AUTO_RESET_ARG	"auto_reset"
 
 static const char * const nse_valid_devargs[] = {
 	NSE_HW_DEBUG_MASK_ARG,
@@ -48,6 +50,7 @@ static const char * const nse_valid_devargs[] = {
 	NSE_SCH_TREE_SCHEME_ARG,
 	NSE_LAN_DESC_CACHE_ARG,
 	NSE_LAN_TX_RS_ARG,
+	NSE_ENABLE_AUTO_RESET_ARG,
 	NULL
 };
 
@@ -232,6 +235,7 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 		{ NSE_SCH_TREE_SCHEME_ARG, parse_u32_base10, &hw->devargs.sch_tree_scheme},
 		{ NSE_LAN_DESC_CACHE_ARG, parse_u32_base10, &hw->devargs.lan_desc_cache},
 		{ NSE_LAN_TX_RS_ARG, parse_bool, &hw->devargs.lan_tx_rs},
+		{ NSE_ENABLE_AUTO_RESET_ARG, parse_bool, &hw->devargs.auto_reset },
 		{ NULL, NULL, NULL }
 	};
 
@@ -247,6 +251,7 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 	hw->devargs.sch_tree_scheme = NSE_SCH_TREE_SCHEME_10_LAYERS;
 	hw->devargs.lan_desc_cache = NSE_LAN_DESC_CACHE_RX;
 	hw->devargs.lan_tx_rs = 1;
+	hw->devargs.auto_reset = 0;
 
 	if (devargs == NULL)
 		return 0;
@@ -509,7 +514,7 @@ nse_pf_stats_update_ms(struct nse_pf *pf)
  * nse_update_pf_stats - Update PF port stats counters
  * @pf: PF whose stats needs to be updated
  */
-static void
+void
 nse_update_pf_stats(struct nse_pf *pf)
 {
 	struct nse_hw *hw = nse_pf_hw(pf);
@@ -1626,7 +1631,7 @@ nse_set_no_poll(struct nse_hw *hw, bool link_change)
 				 hw->reset_state));
 }
 
-static void
+void
 nse_pf_enable_irq0(struct nse_pf *pf)
 {
 	struct nse_hw *hw = &pf->adapter->hw;
@@ -1671,7 +1676,7 @@ nse_pf_enable_irq0(struct nse_pf *pf)
 	nse_flush(hw);
 }
 
-static void
+void
 nse_pf_disable_irq0(struct nse_pf *pf)
 {
 	struct nse_hw *hw = &pf->adapter->hw;
@@ -1865,10 +1870,100 @@ nse_service_task_complete(struct nse_pf *pf)
 	nse_clear_bit(NSE_SERVICE_SCHED, pf->state);
 }
 
+static bool
+nse_reset_detect_subtask(struct nse_pf *pf)
+{
+	unsigned int detect_high_reset_timeout;
+	struct nse_hw *hw = nse_pf_hw(pf);
+	u32 regval = 0;
+	unsigned int i;
+
+	detect_high_reset_timeout = hw->devargs.timeout_scale * 500;
+
+	if (nse_is_high_reset_in_progress(hw)) {
+		nse_info(hw,
+			 "[%s] already detect high reset, maybe by OICR->CORER",
+			 __func__);
+		return true;
+	}
+
+	if (nse_is_reset_in_progress(hw))
+		return false;
+
+	nse_high_reset_detect_fwmng_rsp(hw);
+	if (nse_is_high_reset_in_progress(hw)) {
+		nse_info(hw,
+			 "[%s] high_reset_detect_fwmng_rsp() detect high reset",
+			 __func__);
+		return true;
+	}
+
+	/* Adminq suddenly disabled, might be PFLR: FW cleanup disables it. */
+	if (!nse_check_sq_alive(hw, &hw->adminq.sq)) {
+		regval = rd32(hw, hw->adminq.sq.len);
+
+		nse_info(hw,
+			 "[%s] adminq suddenly disabled or broken (sq_len=0x%X), likely PFLR",
+			 __func__, regval);
+		nse_info(hw,
+			 "[%s] further detect if caused by high_reset", __func__);
+
+		/* detect again, in case we happen to miss in first detect */
+		for (i = 0; i < detect_high_reset_timeout; i++) {
+			nse_debug(hw, NSE_DBG_SYS,
+				  "[%s] detect possible high_reset for %d/%d times",
+				  __func__, i, detect_high_reset_timeout);
+
+			mdelay(NSE_RESET_WAIT_TICK);
+
+			nse_high_reset_detect_fwmng_rsp(hw);
+
+			if (nse_is_high_reset_in_progress(hw)) {
+				nse_info(hw,
+					 "[%s] further detect it is actually a high_reset",
+					 __func__);
+				break;
+			}
+		}
+
+		/* no high reset detected, then it is really PFLR */
+		if (!nse_is_high_reset_in_progress(hw)) {
+			nse_info(hw,
+				 "[%s] high_reset not detected, should be a PFLR",
+				 __func__);
+			nse_set_bit(NSE_RESET_STATE_PFLR_IN_PROGRESS,
+				    hw->reset_state);
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
 static void
 nse_service_task(void *cb_arg)
 {
 	struct nse_pf *pf = (struct nse_pf *)cb_arg;
+	struct nse_adapter *ad = pf->adapter;
+	struct nse_hw *hw = &ad->hw;
+	bool in_reset;
+
+	in_reset = nse_reset_detect_subtask(pf);
+	if (in_reset) {
+		nse_info(hw,
+			 "[%s] reset_detect_subtask() detects something",
+			 __func__);
+
+		hw->link_up = false; /* in reset, force link down */
+		nse_set_no_poll(hw, true);
+
+		nse_service_task_stop(pf);
+
+		nse_dev_event_post(ad->eth_dev, RTE_ETH_EVENT_INTR_RESET,
+				   NULL, 0);
+		return;
+	}
 
 	nse_clean_adminq_subtask(pf);
 
@@ -1914,7 +2009,7 @@ nse_service_timer(void *cb_arg)
 			  &nse_service_timer, (void *)pf);
 }
 
-static int
+int
 nse_service_task_restart(struct nse_pf *pf)
 {
 	struct nse_hw *hw = nse_pf_hw(pf);
@@ -1940,7 +2035,7 @@ nse_service_task_restart(struct nse_pf *pf)
 	return ret;
 }
 
-static void
+void
 nse_service_task_stop(struct nse_pf *pf)
 {
 	struct nse_hw *hw = nse_pf_hw(pf);
@@ -2373,7 +2468,7 @@ nse_pci_probe_first(struct rte_pci_device *pci_dev)
 	return ret;
 }
 
-static int
+int
 nse_dev_configure(struct rte_eth_dev *dev)
 {
 	struct nse_adapter *ad = nse_dev_adapter(dev);
@@ -2577,7 +2672,7 @@ nse_dev_set_link_down(struct rte_eth_dev *dev)
 	return 0;
 }
 
-static int
+int
 nse_dev_stop(struct rte_eth_dev *dev)
 {
 	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
@@ -2611,7 +2706,7 @@ nse_dev_stop(struct rte_eth_dev *dev)
 	return 0;
 }
 
-static int
+int
 nse_dev_start(struct rte_eth_dev *dev)
 {
 	struct nse_adapter *ad = nse_dev_adapter(dev);
@@ -2664,8 +2759,10 @@ __nse_dev_close(struct rte_eth_dev *dev)
 	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
 	struct rte_intr_handle *intr_handle = pci_dev->intr_handle;
 	struct nse_adapter *ad = dev->data->dev_private;
+	enum nse_reset_req reset_type;
 	struct nse_hw *hw = &ad->hw;
 	struct nse_pf *pf = &ad->pf;
+	bool initiate_by_me;
 	int ret;
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
@@ -2687,6 +2784,16 @@ __nse_dev_close(struct rte_eth_dev *dev)
 	if (ret)
 		return ret;
 
+	if (nse_is_high_reset_in_progress(hw)) {
+		reset_type = NSE_RESET_REQ_HIGH_RESET;
+		initiate_by_me = false;
+	} else {
+		reset_type = NSE_RESET_REQ_PFR;
+		initiate_by_me = true;
+	}
+
+	nse_prepare_for_reset(pf, reset_type, initiate_by_me, false);
+
 	nse_free_queues(dev);
 	nse_vsi_release_all(pf);
 	nse_clear_interrupt_scheme(pf);
@@ -2699,6 +2806,9 @@ __nse_dev_close(struct rte_eth_dev *dev)
 
 	nse_deinit_pf(pf);
 	nse_deinit_hw(hw);
+
+	/* a PFR, just for completeness; above cleanup is enough */
+	nse_reset(hw, NSE_RESET_REQ_PFR);
 
 	return 0;
 }
@@ -3043,6 +3153,76 @@ nse_dev_uninit(struct rte_eth_dev *dev)
 }
 
 static int
+nse_dev_reset(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	unsigned int reset_wait_flags;
+	struct nse_pf *pf = &ad->pf;
+	struct nse_hw *hw = &ad->hw;
+	int status;
+	int ret;
+
+	nse_ftrace(hw, NSE_DBG_SYS);
+
+	hw->link_up = false; /* in reset, consider link DOWN */
+	nse_set_no_poll(hw, true);
+
+	reset_wait_flags = NSE_RESET_WAIT_FLAG_WAIT_FRTRIG |
+			   NSE_RESET_WAIT_FLAG_WAIT_ST_MNG;
+
+	if (nse_is_high_reset_in_progress(hw))
+		reset_wait_flags |= NSE_RESET_WAIT_FLAG_WAIT_FWMNG;
+
+	status = nse_reset_wait_complete(hw, reset_wait_flags);
+	if (status) {
+		nse_err_s(hw, status,
+			  "[%s] FAIL: reset_wait_complete()", __func__);
+		goto fail;
+	}
+
+	nse_fwmng_clear_rsp(hw, false, NSE_FWMNG_CLEAR_RSP_ALL);
+
+	hw->reset_wait_flags_mask = NSE_RESET_WAIT_FLAG_WAIT_FWMNG;
+
+	nse_pf_disable_irq0(pf);
+
+	nse_service_task_stop(pf);
+
+	mdelay(100);
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s] begin: dev_uninit()", __func__);
+
+	ret = nse_dev_uninit(dev);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: dev_uninit(), ret=%d", __func__, ret);
+		goto fail;
+	}
+
+	/* MUST clear state AGAIN before init() */
+	nse_clear_reset_all_state(hw);
+
+	hw->high_reset_ongoing = false;
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s] begin: dev_init()", __func__);
+
+	ret = nse_dev_init(dev, NULL);
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: dev_init(), ret=%d", __func__, ret);
+		goto fail;
+	}
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s] done.", __func__);
+
+	return 0;
+
+fail:
+	nse_clear_reset_all_state(hw);
+	nse_set_bit(NSE_RESET_STATE_FAILED, hw->reset_state);
+
+	return -ENXIO;
+}
+
+static int
 nse_pci_probe(struct rte_pci_driver *pci_drv __rte_unused,
 	      struct rte_pci_device *pci_dev)
 {
@@ -3101,6 +3281,7 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.dev_configure = nse_dev_configure,
 	.dev_start = nse_dev_start,
 	.dev_stop = nse_dev_stop,
+	.dev_reset = nse_dev_reset,
 	.dev_close = nse_dev_close,
 	.dev_set_link_up = nse_dev_set_link_up,
 	.dev_set_link_down = nse_dev_set_link_down,
@@ -3163,6 +3344,7 @@ RTE_PMD_REGISTER_PARAM_STRING(net_nse,
 			      NSE_SCH_TREE_SCHEME_ARG "=<8|10>"
 			      NSE_LAN_DESC_CACHE_ARG "=<1|2|3>"
 			      NSE_LAN_TX_RS_ARG "=<0|1>"
+			      NSE_ENABLE_AUTO_RESET_ARG "=<0|1>"
 );
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);

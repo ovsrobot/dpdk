@@ -1974,7 +1974,7 @@ static void nse_sched_clear_tx_topo(struct nse_hw *hw)
 	}
 }
 
-static void nse_sched_clear_port(struct nse_hw *hw)
+void nse_sched_clear_port(struct nse_hw *hw)
 {
 	struct nse_sched_info *si;
 

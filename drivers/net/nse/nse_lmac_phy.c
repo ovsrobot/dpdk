@@ -3993,3 +3993,86 @@ notify_link_info:
 out:
 	nse_lmac_phy_unlock(hw);
 }
+
+void
+nse_lmac_phy_prepare_for_reset(struct nse_hw *hw,
+				 enum nse_reset_req reset_type)
+{
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] enter, reset_type=%d",
+		  __func__, reset_type);
+
+	nse_lmac_phy_lock(hw);
+
+	nse_ephy_reset_info(hw, true);
+
+	lpinfo->dyn_flags = LMAC_PHY_DYN_FLAG_NOT_RUN_SUBTASK;
+	lpinfo->prev_notify_link_down = false;
+
+	nse_lmac_phy_unlock(hw);
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] exit", __func__);
+}
+
+int
+nse_lmac_phy_rebuild(struct nse_hw *hw, enum nse_reset_req reset_type)
+{
+	struct nse_lmac_phy_info *lpinfo = &hw->port_info->lmac_phy_info;
+	int status = NSE_SUCCESS;
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] enter, reset_type=%d",
+		  __func__, reset_type);
+
+	nse_lmac_phy_lock(hw);
+
+	if (nse_is_high_reset_type(reset_type)) {
+		status = nse_aq_eth_stop_an_and_set_link(hw);
+		if (status) {
+			nse_err_s(hw, status,
+				  "[%s] FAIL: aq_eth_stop_an_and_set_link()",
+				  __func__);
+			goto out;
+		}
+
+		status = nse_lmac_set_basic_cfg(hw);
+		if (status) {
+			nse_err_s(hw, status,
+				  "[%s] FAIL: lmac_set_basic_cfg()", __func__);
+			goto out;
+		}
+
+		/* set LAN/WoL address to HW */
+		if (!hw->is_mh_dpu_secondary_pf) {
+			u16 wflags;
+
+			wflags = NSE_AQC_MAN_MAC_WFLAG_UPDATE_LMAC_ADDR;
+			if (nse_is_hw_static_fea_set(hw,
+						     NSE_HW_STATIC_FEA_MISC_SUPPORT_WOL))
+				wflags |= NSE_AQC_MAN_MAC_WFLAG_UPDATE_WOL_ADDR;
+
+			(void)nse_aq_manage_mac_write(hw,
+						     hw->port_info->mac.lan_addr,
+						     wflags, 0);
+		}
+	}
+
+	if (lpinfo->an_info.an_supported)
+		lpinfo->an_info.an_enabled_changed = true;
+
+	lpinfo->prev_notify_link_down = false;
+
+	lpinfo->link_down_retry_whole_subtask_prev = rte_get_timer_cycles();
+
+	lpinfo->dyn_flags = (LMAC_PHY_DYN_FLAG_NEED_UPDATE_EPHY_STATUS |
+			     LMAC_PHY_DYN_FLAG_NEED_START_LINK_OR_AN |
+			     LMAC_PHY_DYN_FLAG_NEED_UPDATE_LINK_INFO);
+
+out:
+	nse_lmac_phy_unlock(hw);
+
+	nse_debug(hw, NSE_DBG_LMAC_PHY, "[%s] exit, status=%d",
+		  __func__, status);
+
+	return status;
+}

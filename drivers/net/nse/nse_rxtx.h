@@ -199,6 +199,10 @@ int nse_rx_queue_stop(struct rte_eth_dev *dev, u16 queue_id);
 int nse_tx_queue_start(struct rte_eth_dev *dev, u16 queue_id);
 int nse_tx_queue_stop(struct rte_eth_dev *dev, u16 queue_id);
 
+int nse_vsi_stop_tx_rings(struct nse_vsi *vsi, bool tdm_stopped);
+int nse_vsi_stop_txcq_rings(struct nse_vsi *vsi, bool tdm_stopped);
+int nse_vsi_stop_rx_rings(struct nse_vsi *vsi, bool rdm_stopped);
+
 void nse_dev_rx_queue_release(struct rte_eth_dev *dev, u16 qid);
 void nse_dev_tx_queue_release(struct rte_eth_dev *dev, u16 qid);
 int nse_dev_rx_queue_setup(struct rte_eth_dev *dev, u16 queue_idx, u16 nb_desc,
