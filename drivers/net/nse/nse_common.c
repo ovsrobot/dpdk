@@ -1212,3 +1212,196 @@ int nse_switch_rpp_set_bypass(struct nse_hw *hw, bool en,
 
 	return nse_aq_send_cmd(hw, &desc, &buf, sizeof(buf));
 }
+
+static int
+nse_aq_read_or_clear_dma_chan_per_vsi_stats(struct nse_hw *hw, u16 vsi_abs_id,
+					    u8 read_or_clear,
+					    struct nse_aqc_rc_dma_chan_per_vsi_stats *vsi_stats)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_LAN,
+			      NSE_AQ_OPC_RC_DMA_CHAN_PER_VSI_STATS);
+	nse_fill_dflt_aq_common_hdr(hw, &vsi_stats->hdr, vsi_abs_id);
+
+	vsi_stats->read_or_clear = read_or_clear;
+
+	return nse_aq_send_cmd(hw, &desc, vsi_stats, sizeof(*vsi_stats));
+}
+
+static int
+nse_aq_qos_db_get_stat_cnt(struct nse_hw *hw,
+			   struct nse_aqc_qos_db_stat_cnt *db_stat_cnt)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_QOS,
+			      NSE_AQ_OPC_QOS_DB_GET_STAT_CNT);
+	nse_fill_dflt_aq_common_hdr(hw, &db_stat_cnt->hdr, NSE_VSI_INVAL_ID);
+
+	return nse_aq_send_cmd(hw, &desc, db_stat_cnt, sizeof(*db_stat_cnt));
+}
+
+
+static void
+nse_pf_stats_raw_2_normalized_db_stats_amber(struct nse_hw *hw,
+					     struct nse_hw_port_stats *dst,
+					     struct nse_aqc_qos_db_stat_cnt_amber *db_stat)
+{
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		dst->db_rpb_rx_pkt[i] =
+			le32_to_cpu(db_stat->rpb[hw->lan_id].rpb_rx_pkt[i]);
+		dst->db_rpb_miss_pkt[i] =
+			le32_to_cpu(db_stat->rpb[hw->lan_id].rpb_miss_pkt[i]);
+	}
+
+	dst->db_rdb_rx_pkt = le32_to_cpu(db_stat->rdb[hw->chan_id].rdb_rx_pkt);
+	dst->db_rdb_drp_pkt = le32_to_cpu(db_stat->rdb[hw->chan_id].rdb_drp_pkt);
+	dst->db_rdb_miss_pkt = le32_to_cpu(db_stat->rdb[hw->chan_id].rdb_miss_pkt);
+}
+
+static void
+nse_pf_stats_raw_2_normalized_db_stats_ms(struct nse_hw_port_stats *dst,
+					  struct nse_aqc_qos_db_stat_cnt_ms *db_stat)
+{
+	int i;
+
+	for (i = 0; i < 9; i++) {
+		dst->db_rpb_rx_pkt[i] = le32_to_cpu(db_stat->rpb.rpb_rx_cnt[i]);
+		dst->db_rpb_miss_pkt[i] =
+			le32_to_cpu(db_stat->rpb.rpb_miss_cnt[i]);
+	}
+
+	dst->db_rdb_rx_pkt = le32_to_cpu(db_stat->rdb.rdb_rx_pkt);
+	dst->db_rdb_drp_pkt = le32_to_cpu(db_stat->rdb.rdb_drp_pkt);
+	dst->db_rdb_miss_pkt = le32_to_cpu(db_stat->rdb.rdb_miss_pkt);
+}
+
+static void
+nse_pf_stats_raw_2_normalized_amber(struct nse_pf *pf)
+{
+	struct nse_hw_port_stats *new_ps;
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	new_ps = &pf->stats_new;
+
+	memset(new_ps, 0, sizeof(*new_ps));
+
+	nse_lmac_stats_type1_raw_2_normalized(new_ps,
+					      &pf->stats_raw.raw_lmac_stats.stats_type1);
+	nse_pf_stats_raw_2_normalized_db_stats_amber(hw, new_ps,
+						     &pf->stats_raw.raw_db_stats.amber);
+}
+
+static void
+nse_pf_stats_raw_2_normalized_ms(struct nse_pf *pf)
+{
+	struct nse_hw_port_stats *new_ps;
+
+	new_ps = &pf->stats_new;
+
+	memset(new_ps, 0, sizeof(*new_ps));
+
+	nse_lmac_stats_type2_raw_2_normalized(new_ps,
+					      &pf->stats_raw.raw_lmac_stats.stats_type2);
+	nse_pf_stats_raw_2_normalized_db_stats_ms(new_ps,
+						  &pf->stats_raw.raw_db_stats.ms);
+}
+
+static void
+nse_pf_stats_raw_2_normalized(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	if (hw->mac_type == NSE_MAC_TYPE_AMBER)
+		nse_pf_stats_raw_2_normalized_amber(pf);
+	else if (hw->mac_type == NSE_MAC_TYPE_MOONSTONE)
+		nse_pf_stats_raw_2_normalized_ms(pf);
+}
+
+int
+nse_get_pf_stats(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	int status;
+
+	status = nse_aq_lmac_read_stats(hw, &pf->stats_raw.raw_lmac_stats);
+	if (status) {
+		nse_err_s(hw, status, "aq_lmac_read_stats() fails");
+		return status;
+	}
+
+	status = nse_aq_qos_db_get_stat_cnt(hw, &pf->stats_raw.raw_db_stats);
+	if (status) {
+		nse_err_s(hw, status, "aq_qos_db_get_stat_cnt() fails");
+		return status;
+	}
+
+	nse_pf_stats_raw_2_normalized(pf);
+
+	return 0;
+}
+
+static void
+nse_per_vsi_hw_stats_raw_2_normalized(struct nse_vsi *vsi)
+{
+	struct nse_aqc_rc_dma_chan_per_vsi_stats *src =
+					&vsi->hw_stats_raw.raw_vsi_stats;
+	struct nse_vsi_hw_stats *dst = &vsi->hw_stats_new;
+
+	dst->rx_drop_err =
+		RDM_VSI_DROP_ERR_CNT(le32_to_cpu(src->rdm_vsi_drop_err));
+	dst->rx_drop_no_desc =
+		RDM_VSI_DROP_ERR_NO_DESC_CNT(le32_to_cpu(src->rdm_vsi_drop_err));
+	dst->rx_dpkt = ((u64)le32_to_cpu(src->rdm_vsi_dpkt_lo)) |
+		       ((u64)le32_to_cpu(src->rdm_vsi_dpkt_hi) << 32);
+	dst->rx_goct = ((u64)le32_to_cpu(src->rdm_vsi_goct_lo)) |
+		       ((u64)le32_to_cpu(src->rdm_vsi_goct_hi) << 32);
+	dst->rx_gpkt = ((u64)le32_to_cpu(src->rdm_vsi_gpkt_lo)) |
+		       ((u64)le32_to_cpu(src->rdm_vsi_gpkt_hi) << 32);
+	dst->rx_mpkt = ((u64)le32_to_cpu(src->rdm_vsi_mpkt_lo)) |
+		       ((u64)le32_to_cpu(src->rdm_vsi_mpkt_hi) << 32);
+	dst->rx_bpkt = ((u64)le32_to_cpu(src->rdm_vsi_bpkt_lo)) |
+		       ((u64)le32_to_cpu(src->rdm_vsi_bpkt_hi) << 32);
+
+	dst->rx_upkt = 0;
+	if (dst->rx_gpkt > (dst->rx_mpkt + dst->rx_bpkt))
+		dst->rx_upkt = dst->rx_gpkt - dst->rx_mpkt - dst->rx_bpkt;
+
+	dst->tx_gptc = ((u64)le32_to_cpu(src->tdm_vsi_gptc_lo)) |
+		       ((u64)le32_to_cpu(src->tdm_vsi_gptc_hi) << 32);
+	dst->tx_gotc = ((u64)le32_to_cpu(src->tdm_vsi_gotc_lo)) |
+		       ((u64)le32_to_cpu(src->tdm_vsi_gotc_hi) << 32);
+	dst->tx_dptc = ((u64)le32_to_cpu(src->tdm_vsi_dptc_lo)) |
+		       ((u64)le32_to_cpu(src->tdm_vsi_dptc_hi) << 32);
+	dst->tx_mptc = ((u64)le32_to_cpu(src->tdm_vsi_mptc_lo)) |
+		       ((u64)le32_to_cpu(src->tdm_vsi_mptc_hi) << 32);
+	dst->tx_bptc = ((u64)le32_to_cpu(src->tdm_vsi_bptc_lo)) |
+		       ((u64)le32_to_cpu(src->tdm_vsi_bptc_hi) << 32);
+
+	dst->tx_uptc = 0;
+	if (dst->tx_gptc > (dst->tx_mptc + dst->tx_bptc))
+		dst->tx_uptc = dst->tx_gptc - dst->tx_mptc - dst->tx_bptc;
+}
+
+int
+nse_get_vsi_stats(struct nse_vsi *vsi)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	status = nse_aq_read_or_clear_dma_chan_per_vsi_stats(hw,
+							     vsi->vsi_abs_num,
+							     1,
+							     &vsi->hw_stats_raw.raw_vsi_stats);
+	if (status) {
+		nse_err_s(hw, status, "read_dma_chan_per_vsi_stats() fails");
+		return status;
+	}
+
+	nse_per_vsi_hw_stats_raw_2_normalized(vsi);
+
+	return 0;
+}

@@ -539,6 +539,149 @@ struct __rte_packed_begin nse_aqc_legacy_fltrs {
 #define NSE_LEGACY_ETYPE_FLTR_ETYPE(v)		NSE_S((v), 0xFFFF, 0) /* content0 Bit 15:0 */
 #define NSE_LEGACY_ETYPE_FLTR_VSI_LIST(v)	NSE_S((v), 0xFF, 0) /* content1 Bit 7:0 */
 
+struct __rte_packed_begin nse_aqc_qos_db_rpb_stat_cnt_amber {
+	/* reg_rpb_rana[0, 1, 2, 3] /stat */
+	__le32 rpb_stat;
+	__le32 rpb_pb_sz_used[8];
+	__le32 rpb_tc_share_sz_used[8];
+	__le32 rpb_share_sz_used;
+	__le32 rpb_global_sz_used;
+	__le32 rpb_exist_pkt_cnt[8];
+	__le32 rpb_pb_linklist_ptr[8];
+	__le32 rpb_fbcb_linklist_ptr;
+	__le32 rpb_tc_tail_stat1[8];
+	__le32 rpb_tc_tail_stat2[8];
+
+	/* reg_rpb_rana[0, 1, 2, 3] /cnt */
+	__le32 rpb_rx_pkt[8];
+	__le32 rpb_miss_pkt[8];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_rdb_stat_cnt_amber {
+	/* reg_rdb[0, 1] /stat */
+	__le32 rdb_stat;
+	__le32 rdb_pb_sz_used;
+	__le32 rdb_exist_pkt_cnt;
+	__le32 rdb_exist_mpo_cnt;
+	__le32 rdb_pb_linklist_ptr;
+	__le32 rdb_fbcb_linklist_ptr;
+	__le32 rdb_inter_buf_stat;
+
+	/* reg_rdb[0, 1] /cnt */
+	__le32 rdb_rx_pkt;
+	__le32 rdb_drp_pkt;
+	__le32 rdb_miss_pkt;
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_tdb_stat_cnt_amber {
+	/* reg_tdb[0, 1] /stat */
+	__le32 tdb_stat;
+	__le32 tdb_pb_sz_used[32];
+	__le32 tdb_tc_share_sz_used[32];
+	__le32 tdb_share_sz_used;
+	__le32 tdb_exist_pkt_cnt[32];
+	__le32 tdb_exist_mpo_cnt[32];
+	__le32 tdb_pb_linklist_ptr[32];
+	__le32 tdb_fbcb_linklist_ptr;
+
+	/* reg_tdb[0, 1] /cnt */
+	__le32 tdb_rx_pkt[32];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_trt_stat_cnt_amber {
+	/* reg_trt[0, 1] /stat */
+	__le32 trt_stat;
+	__le32 trt_pb_sz_used[17];
+	__le32 trt_tc_share_sz_used[17];
+	__le32 trt_share_sz_used;
+	__le32 trt_exist_pkt_cnt[17];
+	__le32 trt_pb_linklist_ptr[17];
+	__le32 trt_fbcb_linklist_ptr;
+	__le32 trt_rfcs;
+	__le32 trt_frsz_ctl_stat;
+	__le32 trt_frsz_ctl_stat1;
+	__le32 trt_tx_ctl_stat;
+	__le32 trt_pkt_rel_stat;
+
+	/* reg_trt[0, 1] /cnt */
+	__le32 out_pkt[2];
+	__le32 lpbk_pkt;
+	__le32 mng_pkt;
+	__le32 lpbk_drp_pkt;
+	__le32 mng_drp_pkt;
+	__le32 mng_oversz_drp_pkt;
+	__le32 nodst_drp_pkt;
+	__le32 mpos_drp_pkt;
+	__le32 flush_drp_pkt[16];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_stat_cnt_amber {
+	nse_aqc_generic_common_hdr_t hdr;
+	struct nse_aqc_qos_db_rpb_stat_cnt_amber rpb[4];
+	struct nse_aqc_qos_db_rdb_stat_cnt_amber rdb[2];
+	struct nse_aqc_qos_db_tdb_stat_cnt_amber tdb[2];
+	struct nse_aqc_qos_db_trt_stat_cnt_amber trt[2];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_rpb_stat_cnt_ms {
+	/* reg_rpb0 /buffer_stat, stat, cnt */
+	__le32 port_global_used;
+	__le32 port_share_used;
+	__le32 tc_share_used[8];
+	__le32 tc_dedicate_used[8];
+	__le32 rpb_stat;
+	__le32 tc_pfc_stat;
+	__le32 rpb_fifo_stat1;
+	__le32 tc_linklist_ptr[8];
+	__le32 free_linklist_ptr;
+	__le32 rpb_exist_cnt[9];
+	__le32 rpb_rx_cnt[9];
+	__le32 rpb_mcast_cnt[9];
+	__le32 rpb_miss_cnt[9];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_rdb_stat_cnt_ms {
+	/* reg_rdb0 / stat, cnt */
+	__le32 rdb_stat;
+	__le32 rdb_pb_sz_used;
+	__le32 rdb_exist_pkt_cnt;
+	__le32 rdb_exist_mpo_cnt;
+	__le32 rdb_pb_linklist_ptr;
+	__le32 rdb_fbcb_linklist_ptr;
+	__le32 rdb_rx_pkt;
+	__le32 rdb_drp_pkt;
+	__le32 rdb_miss_pkt;
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_tdb_stat_cnt_ms {
+	/* reg_tdb0 / stat, cnt */
+	__le32 tdb_stat;
+	__le32 tdb_pb_sz_used[8];
+	__le32 tdb_tc_share_sz_used[8];
+	__le32 tdb_share_sz_used;
+	__le32 tdb_exist_pkt_cnt[8];
+	__le32 tdb_exist_mpo_cnt[8];
+	__le32 tdb_pb_linklist_ptr[8];
+	__le32 tdb_fbcb_linklist_ptr;
+	__le32 tdb_rx_pkt[8];
+} __rte_packed_end;
+
+struct __rte_packed_begin nse_aqc_qos_db_stat_cnt_ms {
+	nse_aqc_generic_common_hdr_t hdr;
+	struct nse_aqc_qos_db_rpb_stat_cnt_ms rpb;
+	struct nse_aqc_qos_db_rdb_stat_cnt_ms rdb;
+	struct nse_aqc_qos_db_tdb_stat_cnt_ms tdb;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_QOS_DB_GET_STAT_CNT */
+struct __rte_packed_begin nse_aqc_qos_db_stat_cnt {
+	union {
+		nse_aqc_generic_common_hdr_t hdr; /* common header to amber and ms */
+		struct nse_aqc_qos_db_stat_cnt_amber amber;
+		struct nse_aqc_qos_db_stat_cnt_ms ms;
+	};
+} __rte_packed_end;
+
 /* struct for cmd: NSE_AQ_OPC_QOS_SCH_RW_CTL */
 struct __rte_packed_begin nse_aqc_qos_sch_rw_ctl {
 	nse_aqc_generic_common_hdr_t hdr;
@@ -815,6 +958,277 @@ struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg {
 	};
 } __rte_packed_end;
 
+enum lmac_type1_tx_stats_id {
+	LMAC_TYPE1_TX_OCTET_COUNT_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_OCTET_COUNT_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_FRAME_COUNT_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_FRAME_COUNT_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_BROADCAST_FRAMES_GOOD_LOW,
+	LMAC_TYPE1_TX_BROADCAST_FRAMES_GOOD_HIGH,
+	LMAC_TYPE1_TX_MULTICAST_FRAMES_GOOD_LOW,
+	LMAC_TYPE1_TX_MULTICAST_FRAMES_GOOD_HIGH,
+	LMAC_TYPE1_TX_64OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_64OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_65TO127OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_65TO127OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_128TO255OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_128TO255OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_256TO511OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_256TO511OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_512TO1023OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_512TO1023OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_1024TOMAXOCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_1024TOMAXOCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_UNICAST_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_UNICAST_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_MULTICAST_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_MULTICAST_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_BROADCAST_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_TX_BROADCAST_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_TX_UNDERFLOW_ERROR_FRAMES_LOW,
+	LMAC_TYPE1_TX_UNDERFLOW_ERROR_FRAMES_HIGH,
+	LMAC_TYPE1_TX_OCTET_COUNT_GOOD_LOW,
+	LMAC_TYPE1_TX_OCTET_COUNT_GOOD_HIGH,
+	LMAC_TYPE1_TX_FRAME_COUNT_GOOD_LOW,
+	LMAC_TYPE1_TX_FRAME_COUNT_GOOD_HIGH,
+	LMAC_TYPE1_TX_PAUSE_FRAMES_LOW,
+	LMAC_TYPE1_TX_PAUSE_FRAMES_HIGH,
+	LMAC_TYPE1_TX_VLAN_FRAMES_GOOD_LOW,
+	LMAC_TYPE1_TX_VLAN_FRAMES_GOOD_HIGH,
+	LMAC_TYPE1_TX_STATS_ID_MAX,
+};
+
+enum lmac_type1_rx_stats_id {
+	LMAC_TYPE1_RX_FRAME_COUNT_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_FRAME_COUNT_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_OCTET_COUNT_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_OCTET_COUNT_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_OCTET_COUNT_GOOD_LOW,
+	LMAC_TYPE1_RX_OCTET_COUNT_GOOD_HIGH,
+	LMAC_TYPE1_RX_BROADCAST_FRAMES_GOOD_LOW,
+	LMAC_TYPE1_RX_BROADCAST_FRAMES_GOOD_HIGH,
+	LMAC_TYPE1_RX_MULTICAST_FRAMES_GOOD_LOW,
+	LMAC_TYPE1_RX_MULTICAST_FRAMES_GOOD_HIGH,
+	LMAC_TYPE1_RX_CRC_ERROR_FRAMES_LOW,
+	LMAC_TYPE1_RX_CRC_ERROR_FRAMES_HIGH,
+	LMAC_TYPE1_RX_RUNT_ERROR_FRAMES,
+	LMAC_TYPE1_RX_JABBER_ERROR_FRAMES,
+	LMAC_TYPE1_RX_UNDERSIZE_FRAMES_GOOD,
+	LMAC_TYPE1_RX_OVERSIZE_FRAMES_GOOD,
+	LMAC_TYPE1_RX_64OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_64OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_65TO127OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_65TO127OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_128TO255OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_128TO255OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_256TO511OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_256TO511OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_512TO1023OCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_512TO1023OCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_1024TOMAXOCTETS_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_1024TOMAXOCTETS_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_UNICAST_FRAMES_GOOD_LOW,
+	LMAC_TYPE1_RX_UNICAST_FRAMES_GOOD_HIGH,
+	LMAC_TYPE1_RX_LENGTH_ERROR_FRAMES_LOW,
+	LMAC_TYPE1_RX_LENGTH_ERROR_FRAMES_HIGH,
+	LMAC_TYPE1_RX_OUTOFRANGE_FRAMES_LOW,
+	LMAC_TYPE1_RX_OUTOFRANGE_FRAMES_HIGH,
+	LMAC_TYPE1_RX_PAUSE_FRAMES_LOW,
+	LMAC_TYPE1_RX_PAUSE_FRAMES_HIGH,
+	LMAC_TYPE1_RX_VLAN_FRAMES_GOOD_BAD_LOW,
+	LMAC_TYPE1_RX_VLAN_FRAMES_GOOD_BAD_HIGH,
+	LMAC_TYPE1_RX_WATCHDOG_ERROR_FRAMES,
+	LMAC_TYPE1_RX_STATS_ID_MAX,
+};
+
+struct __rte_packed_begin nse_aqc_lmac_stats_type1 {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 tx_stats[LMAC_TYPE1_TX_STATS_ID_MAX];
+	__le32 rx_stats[LMAC_TYPE1_RX_STATS_ID_MAX];
+	__le32 fc_lxofftxc;
+	__le32 fc_lxontxc;
+	__le32 fc_pxon2xoffc[8];
+	__le32 fc_pxofftxc[8];
+	__le32 fc_pxontxc[8];
+	__le32 fc_lxoffrxc;
+	__le32 fc_lxonrxc;
+	__le32 fc_pxoffrxc[8];
+	__le32 fc_pxonrxc[8];
+} __rte_packed_end;
+
+enum lmac_type2_rx_stats_id {
+	LMAC_TYPE2_CNTR_RX_FRAGMENTS_LO,
+	LMAC_TYPE2_CNTR_RX_FRAGMENTS_HI,
+	LMAC_TYPE2_CNTR_RX_JABBERS_LO,
+	LMAC_TYPE2_CNTR_RX_JABBERS_HI,
+	LMAC_TYPE2_CNTR_RX_DUMMY_0_LO,
+	LMAC_TYPE2_CNTR_RX_DUMMY_0_HI,
+	LMAC_TYPE2_CNTR_RX_FCS_ERR_OKPKT_LO,
+	LMAC_TYPE2_CNTR_RX_FCS_ERR_OKPKT_HI,
+	LMAC_TYPE2_CNTR_RX_MCAST_DATA_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_MCAST_DATA_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_BCAST_DATA_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_BCAST_DATA_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_UCAST_DATA_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_UCAST_DATA_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_MCAST_CTRL_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_MCAST_CTRL_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_BCAST_CTRL_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_BCAST_CTRL_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_UCAST_CTRL_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_UCAST_CTRL_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_PAUSE_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_PAUSE_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_64B_LO,
+	LMAC_TYPE2_CNTR_RX_64B_HI,
+	LMAC_TYPE2_CNTR_RX_65TO127B_LO,
+	LMAC_TYPE2_CNTR_RX_65TO127B_HI,
+	LMAC_TYPE2_CNTR_RX_128TO255B_LO,
+	LMAC_TYPE2_CNTR_RX_128TO255B_HI,
+	LMAC_TYPE2_CNTR_RX_256TO511B_LO,
+	LMAC_TYPE2_CNTR_RX_256TO511B_HI,
+	LMAC_TYPE2_CNTR_RX_512TO1023B_LO,
+	LMAC_TYPE2_CNTR_RX_512TO1023B_HI,
+	LMAC_TYPE2_CNTR_RX_1024TO1518B_LO,
+	LMAC_TYPE2_CNTR_RX_1024TO1518B_HI,
+	LMAC_TYPE2_CNTR_RX_1519TOMAXB_LO,
+	LMAC_TYPE2_CNTR_RX_1519TOMAXB_HI,
+	LMAC_TYPE2_CNTR_RX_OVERSIZE_LO,
+	LMAC_TYPE2_CNTR_RX_OVERSIZE_HI,
+	LMAC_TYPE2_CNTR_RX_MCAST_DATA_OK_LO,
+	LMAC_TYPE2_CNTR_RX_MCAST_DATA_OK_HI,
+	LMAC_TYPE2_CNTR_RX_BCAST_DATA_OK_LO,
+	LMAC_TYPE2_CNTR_RX_BCAST_DATA_OK_HI,
+	LMAC_TYPE2_CNTR_RX_UCAST_DATA_OK_LO,
+	LMAC_TYPE2_CNTR_RX_UCAST_DATA_OK_HI,
+	LMAC_TYPE2_CNTR_RX_MCAST_CTRL_LO,
+	LMAC_TYPE2_CNTR_RX_MCAST_CTRL_HI,
+	LMAC_TYPE2_CNTR_RX_BCAST_CTRL_LO,
+	LMAC_TYPE2_CNTR_RX_BCAST_CTRL_HI,
+	LMAC_TYPE2_CNTR_RX_UCAST_CTRL_LO,
+	LMAC_TYPE2_CNTR_RX_UCAST_CTRL_HI,
+	LMAC_TYPE2_CNTR_RX_PAUSE_LO,
+	LMAC_TYPE2_CNTR_RX_PAUSE_HI,
+	LMAC_TYPE2_CNTR_RX_RUNT_LO,
+	LMAC_TYPE2_CNTR_RX_RUNT_HI,
+	LMAC_TYPE2_CNTR_RX_ST_LO,
+	LMAC_TYPE2_CNTR_RX_ST_HI,
+	LMAC_TYPE2_CNTR_RX_LENERR_LO,
+	LMAC_TYPE2_CNTR_RX_LENERR_HI,
+	LMAC_TYPE2_CNTR_RX_PFC_ERR_LO,
+	LMAC_TYPE2_CNTR_RX_PFC_ERR_HI,
+	LMAC_TYPE2_CNTR_RX_PFC_LO,
+	LMAC_TYPE2_CNTR_RX_PFC_HI,
+	LMAC_TYPE2_CNTR_RX_PAYLOADOCTETSOK_LO,
+	LMAC_TYPE2_CNTR_RX_PAYLOADOCTETSOK_HI,
+	LMAC_TYPE2_CNTR_RX_OCTETSOK_LO,
+	LMAC_TYPE2_CNTR_RX_OCTETSOK_HI,
+	LMAC_TYPE2_CNTR_RX_MALFORMED_LO,
+	LMAC_TYPE2_CNTR_RX_MALFORMED_HI,
+	LMAC_TYPE2_CNTR_RX_DROPPED_LO,
+	LMAC_TYPE2_CNTR_RX_DROPPED_HI,
+	LMAC_TYPE2_CNTR_RX_BADLT_LO,
+	LMAC_TYPE2_CNTR_RX_BADLT_HI,
+	LMAC_TYPE2_CNTR_RX_TOTAL_PTP_TS,
+	LMAC_TYPE2_RX_STATS_ID_MAX,
+};
+
+enum lmac_type2_tx_stats_id {
+	LMAC_TYPE2_CNTR_TX_FRAGMENTS_LO,
+	LMAC_TYPE2_CNTR_TX_FRAGMENTS_HI,
+	LMAC_TYPE2_CNTR_TX_JABBERS_LO,
+	LMAC_TYPE2_CNTR_TX_JABBERS_HI,
+	LMAC_TYPE2_CNTR_TX_DUMMY_0_LO,
+	LMAC_TYPE2_CNTR_TX_DUMMY_0_HI,
+	LMAC_TYPE2_CNTR_TX_FCS_ERR_OKPKT_LO,
+	LMAC_TYPE2_CNTR_TX_FCS_ERR_OKPKT_HI,
+	LMAC_TYPE2_CNTR_TX_MCAST_DATA_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_MCAST_DATA_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_BCAST_DATA_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_BCAST_DATA_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_UCAST_DATA_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_UCAST_DATA_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_MCAST_CTRL_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_MCAST_CTRL_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_BCAST_CTRL_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_BCAST_CTRL_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_UCAST_CTRL_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_UCAST_CTRL_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_PAUSE_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_PAUSE_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_64B_LO,
+	LMAC_TYPE2_CNTR_TX_64B_HI,
+	LMAC_TYPE2_CNTR_TX_65TO127B_LO,
+	LMAC_TYPE2_CNTR_TX_65TO127B_HI,
+	LMAC_TYPE2_CNTR_TX_128TO255B_LO,
+	LMAC_TYPE2_CNTR_TX_128TO255B_HI,
+	LMAC_TYPE2_CNTR_TX_256TO511B_LO,
+	LMAC_TYPE2_CNTR_TX_256TO511B_HI,
+	LMAC_TYPE2_CNTR_TX_512TO1023B_LO,
+	LMAC_TYPE2_CNTR_TX_512TO1023B_HI,
+	LMAC_TYPE2_CNTR_TX_1024TO1518B_LO,
+	LMAC_TYPE2_CNTR_TX_1024TO1518B_HI,
+	LMAC_TYPE2_CNTR_TX_1519TOMAXB_LO,
+	LMAC_TYPE2_CNTR_TX_1519TOMAXB_HI,
+	LMAC_TYPE2_CNTR_TX_OVERSIZE_LO,
+	LMAC_TYPE2_CNTR_TX_OVERSIZE_HI,
+	LMAC_TYPE2_CNTR_TX_MCAST_DATA_OK_LO,
+	LMAC_TYPE2_CNTR_TX_MCAST_DATA_OK_HI,
+	LMAC_TYPE2_CNTR_TX_BCAST_DATA_OK_LO,
+	LMAC_TYPE2_CNTR_TX_BCAST_DATA_OK_HI,
+	LMAC_TYPE2_CNTR_TX_UCAST_DATA_OK_LO,
+	LMAC_TYPE2_CNTR_TX_UCAST_DATA_OK_HI,
+	LMAC_TYPE2_CNTR_TX_MCAST_CTRL_LO,
+	LMAC_TYPE2_CNTR_TX_MCAST_CTRL_HI,
+	LMAC_TYPE2_CNTR_TX_BCAST_CTRL_LO,
+	LMAC_TYPE2_CNTR_TX_BCAST_CTRL_HI,
+	LMAC_TYPE2_CNTR_TX_UCAST_CTRL_LO,
+	LMAC_TYPE2_CNTR_TX_UCAST_CTRL_HI,
+	LMAC_TYPE2_CNTR_TX_PAUSE_LO,
+	LMAC_TYPE2_CNTR_TX_PAUSE_HI,
+	LMAC_TYPE2_CNTR_TX_RUNT_LO,
+	LMAC_TYPE2_CNTR_TX_RUNT_HI,
+	LMAC_TYPE2_CNTR_TX_ST_LO,
+	LMAC_TYPE2_CNTR_TX_ST_HI,
+	LMAC_TYPE2_CNTR_TX_LENERR_LO,
+	LMAC_TYPE2_CNTR_TX_LENERR_HI,
+	LMAC_TYPE2_CNTR_TX_PFC_ERR_LO,
+	LMAC_TYPE2_CNTR_TX_PFC_ERR_HI,
+	LMAC_TYPE2_CNTR_TX_PFC_LO,
+	LMAC_TYPE2_CNTR_TX_PFC_HI,
+	LMAC_TYPE2_CNTR_TX_PAYLOADOCTETSOK_LO,
+	LMAC_TYPE2_CNTR_TX_PAYLOADOCTETSOK_HI,
+	LMAC_TYPE2_CNTR_TX_OCTETSOK_LO,
+	LMAC_TYPE2_CNTR_TX_OCTETSOK_HI,
+	LMAC_TYPE2_CNTR_TX_MALFORMED_LO,
+	LMAC_TYPE2_CNTR_TX_MALFORMED_HI,
+	LMAC_TYPE2_CNTR_TX_DROPPED_LO,
+	LMAC_TYPE2_CNTR_TX_DROPPED_HI,
+	LMAC_TYPE2_CNTR_TX_BADLT_LO,
+	LMAC_TYPE2_CNTR_TX_BADLT_HI,
+	LMAC_TYPE2_CNTR_TX_TOTAL_PTP_PKTS,
+	LMAC_TYPE2_CNTR_TX_TOTAL_1STEP_PTP_PKTS,
+	LMAC_TYPE2_CNTR_TX_TOTAL_2STEP_PTP_PKTS,
+	LMAC_TYPE2_CNTR_TX_TOTAL_V1_PTP_PKTS,
+	LMAC_TYPE2_CNTR_TX_TOTAL_V2_PTP_PKTS,
+	LMAC_TYPE2_TX_STATS_ID_MAX,
+};
+
+struct __rte_packed_begin nse_aqc_lmac_stats_type2 {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 tx_stats[LMAC_TYPE2_TX_STATS_ID_MAX];
+	__le32 rx_stats[LMAC_TYPE2_RX_STATS_ID_MAX];
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_LMAC_READ_STATS */
+struct __rte_packed_begin nse_aqc_lmac_stats {
+	union {
+		nse_aqc_generic_common_hdr_t hdr;
+		struct nse_aqc_lmac_stats_type1 stats_type1;
+		struct nse_aqc_lmac_stats_type2 stats_type2;
+	};
+} __rte_packed_end;
+
 struct __rte_packed_begin nse_aqc_lmac_phy_event_ephy_sfp {
 	__le32 mod_abs;
 	__le32 tx_fault;
@@ -1088,6 +1502,68 @@ struct __rte_packed_begin nse_aqc_set_tso_hsb {
 	__le32 hsb_msb;
 } __rte_packed_end;
 
+/* struct for cmd: NSE_AQ_OPC_RC_DMA_CHAN_TOTAL_STATS */
+struct __rte_packed_begin nse_aqc_rc_dma_chan_total_stats {
+	nse_aqc_generic_common_hdr_t hdr;
+	u8 read_or_clear;
+	u8 pad[3];
+	__le32 rdm_total_gpkt_cnt_lo;
+	__le32 rdm_total_gpkt_cnt_hi;
+	__le32 rdm_total_goct_cnt_lo;
+	__le32 rdm_total_goct_cnt_hi;
+	__le32 rdm_total_dpkt_cnt_lo;
+	__le32 rdm_total_dpkt_cnt_high;
+	__le32 rdm_total_b2os_cnt_lo;
+	__le32 rdm_total_b2os_cnt_hi;
+	__le32 rdm_total_vlen_256_cnt;
+	__le32 rdm_total_vlen_1024_cnt;
+	__le32 rdm_total_vlen_1534_cnt;
+	__le32 rdm_total_vlen_over1534_cnt;
+	__le32 rdm_total_rel_cnt_lo;
+	__le32 rdm_total_rel_cnt_hi;
+	__le32 rdm_total_fetch_cnt_lo;
+	__le32 rdm_total_fetch_cnt_hi;
+	__le32 tdm_total_gptc_lo;
+	__le32 tdm_total_gptc_hi;
+	__le32 tdm_total_gotc_lo;
+	__le32 tdm_total_gotc_hi;
+	__le32 tdm_total_dptc_lo;
+	__le32 tdm_total_dptc_hi;
+	__le32 fdir_match_cnt;
+	__le32 fdir_miss_cnt;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_RC_DMA_CHAN_PER_VSI_STATS */
+struct __rte_packed_begin nse_aqc_rc_dma_chan_per_vsi_stats {
+	nse_aqc_generic_common_hdr_t hdr;
+	u8 read_or_clear;
+	u8 pad[3];
+	__le32 rdm_vsi_drop_err;
+	__le32 rdm_vsi_dpkt_lo;
+	__le32 rdm_vsi_dpkt_hi;
+	__le32 rdm_vsi_goct_lo;
+	__le32 rdm_vsi_goct_hi;
+	__le32 rdm_vsi_gpkt_lo;
+	__le32 rdm_vsi_gpkt_hi;
+	__le32 rdm_vsi_mpkt_lo;
+	__le32 rdm_vsi_mpkt_hi;
+	__le32 rdm_vsi_bpkt_lo;
+	__le32 rdm_vsi_bpkt_hi;
+	__le32 tdm_vsi_gptc_lo;
+	__le32 tdm_vsi_gptc_hi;
+	__le32 tdm_vsi_dptc_lo;
+	__le32 tdm_vsi_dptc_hi;
+	__le32 tdm_vsi_gotc_lo;
+	__le32 tdm_vsi_gotc_hi;
+	__le32 tdm_vsi_mptc_lo;
+	__le32 tdm_vsi_mptc_hi;
+	__le32 tdm_vsi_bptc_lo;
+	__le32 tdm_vsi_bptc_hi;
+} __rte_packed_end;
+
+#define RDM_VSI_DROP_ERR_NO_DESC_CNT(v)	NSE_G((v), 0xFFFF, 16)
+#define RDM_VSI_DROP_ERR_CNT(v)		NSE_G((v), 0xFFFF, 0)
+
 /* struct for cmd: NSE_AQ_OPC_READ_LAN_CQ_CTX */
 /* struct for cmd: NSE_AQ_OPC_WRITE_LAN_CQ_CTX */
 struct __rte_packed_begin nse_aqc_read_write_lan_cq_ctx {
@@ -1201,6 +1677,7 @@ enum nse_adminq_opc_category_switch_subcodes {
 };
 
 enum nse_adminq_opc_category_qos_subcodes {
+	NSE_AQ_OPC_QOS_DB_GET_STAT_CNT			= 0x3,
 	NSE_AQ_OPC_QOS_SCH_RW_CTL			= 0x10,
 	NSE_AQ_OPC_QOS_SCH_PER_PF_INIT			= 0x11,
 	NSE_AQ_OPC_QOS_SCH_ADD_NODE_ONE			= 0x12,
@@ -1215,6 +1692,7 @@ enum nse_adminq_opc_category_qos_subcodes {
 
 enum nse_adminq_opc_category_lmac_phy_subcodes {
 	NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG		= 0x0,
+	NSE_AQ_OPC_LMAC_READ_STATS			= 0x1,
 	NSE_AQ_OPC_LMAC_PHY_EVENT			= 0x2,
 	NSE_AQ_OPC_EPHY_CMD				= 0x3,
 	NSE_AQ_OPC_ETH_SET_LINK				= 0x4,
@@ -1235,6 +1713,8 @@ enum nse_adminq_opc_category_lan_subcodes {
 	NSE_AQ_OPC_ENABLE_LAN_RXQ			= 0x4,
 	NSE_AQ_OPC_ENABLE_LAN_TXQ			= 0x5,
 	NSE_AQ_OPC_SET_TSO_HSB				= 0xB,
+	NSE_AQ_OPC_RC_DMA_CHAN_TOTAL_STATS		= 0xC,
+	NSE_AQ_OPC_RC_DMA_CHAN_PER_VSI_STATS		= 0xD,
 	NSE_AQ_OPC_READ_LAN_CQ_CTX			= 0xE,
 	NSE_AQ_OPC_WRITE_LAN_CQ_CTX			= 0xF,
 	NSE_AQ_OPC_DISABLE_LAN_CQ			= 0x10,

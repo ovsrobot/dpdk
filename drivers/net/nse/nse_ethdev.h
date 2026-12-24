@@ -134,4 +134,24 @@ void nse_dev_event_post(struct rte_eth_dev *dev,
 			enum rte_eth_event_type event,
 			void *param, size_t param_alloc_size);
 
+static inline void
+nse_stat_update(u64 new_data, u8 width, bool prev_stat_loaded,
+		u64 *prev_stat, u64 *cur_stat)
+{
+	u64 mask = (width >= 64) ? UINT64_MAX : (BIT_ULL(width) - 1);
+
+	new_data &= mask;
+
+	if (!prev_stat_loaded) {
+		*prev_stat = new_data;
+		return;
+	}
+
+	/* Calculate the wrapped difference between the new and old values. */
+	*cur_stat += (new_data - *prev_stat) & mask;
+
+	/* Update the previously stored value to prepare for next read */
+	*prev_stat = new_data;
+}
+
 #endif /* _NSE_ETHDEV_H_ */

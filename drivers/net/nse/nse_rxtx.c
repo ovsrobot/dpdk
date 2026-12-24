@@ -1705,6 +1705,7 @@ nse_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, u16 nb_pkts)
 	u16 nb_rx = 0;
 	u64 dma_addr;
 	u16 rx_id;
+	u32 qsrc;
 
 	dev_data = rxq->vsi->pf->dev_data;
 	rx_ring = rxq->rx_ring;
@@ -1802,6 +1803,11 @@ nse_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, u16 nb_pkts)
 		rxm->port = rxq->port_id;
 		rxm->ol_flags = 0;
 
+		/* fdir matched/missed count */
+		qsrc = (rxd.wb.qsrc_sport_md01valid & NSE_RXD_QSRC_M) >>
+		       NSE_RXD_QSRC_S;
+		rxq->stats.qsrc_cnt[qsrc]++;
+
 		nse_process_mbuf_fields_from_rxd(rxm, &rxd);
 
 		/* copy old mbuf to rx_pkts */
@@ -1842,6 +1848,7 @@ nse_rx_scan_hw_ring(struct nse_rx_queue *rxq)
 	struct rte_mbuf *mb;
 	s32 i, j, nb_rx = 0;
 	u16 stat_err0;
+	u32 qsrc;
 
 	rxdp = &rxq->rx_ring[rxq->rx_tail];
 	rxep = &rxq->sw_ring[rxq->rx_tail];
@@ -1896,6 +1903,12 @@ nse_rx_scan_hw_ring(struct nse_rx_queue *rxq)
 			mb->ol_flags = 0;
 
 			rxd = rxdp[j];
+
+			/* fdir matched/missed count */
+			qsrc = (rxd.wb.qsrc_sport_md01valid & NSE_RXD_QSRC_M) >>
+			       NSE_RXD_QSRC_S;
+			rxq->stats.qsrc_cnt[qsrc]++;
+
 			nse_process_mbuf_fields_from_rxd(mb, &rxd);
 		}
 
@@ -2102,6 +2115,7 @@ nse_recv_scattered_pkts(void *rx_queue,
 	u16 nb_rx = 0;
 	u64 dma_addr;
 	u16 rx_id;
+	u32 qsrc;
 
 	rx_ring = rxq->rx_ring;
 	sw_ring = rxq->sw_ring;
@@ -2190,6 +2204,11 @@ nse_recv_scattered_pkts(void *rx_queue,
 
 		first_seg->port = rxq->port_id;
 		first_seg->ol_flags = 0;
+
+		/* fdir matched/missed count */
+		qsrc = (rxd.wb.qsrc_sport_md01valid & NSE_RXD_QSRC_M) >>
+		       NSE_RXD_QSRC_S;
+		rxq->stats.qsrc_cnt[qsrc]++;
 
 		nse_process_mbuf_fields_from_rxd(first_seg, &rxd);
 

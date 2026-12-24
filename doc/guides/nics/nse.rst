@@ -24,6 +24,8 @@ Features
 - MAC filtering
 - Promiscuous mode
 - Multicast mode
+- Port hardware statistics
+- Extended statistics
 
 Configuration
 -------------

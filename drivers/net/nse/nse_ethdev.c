@@ -8,6 +8,7 @@
 #include <rte_interrupts.h>
 #include <rte_kvargs.h>
 #include <rte_log.h>
+#include <rte_string_fns.h>
 #include <rte_tailq.h>
 
 #include "nse_osdep.h"
@@ -51,6 +52,8 @@ static const char * const nse_valid_devargs[] = {
 
 static const struct eth_dev_ops nse_eth_dev_ops;
 
+static int nse_stats_reset(struct rte_eth_dev *dev);
+
 static const struct rte_pci_id pci_id_nse_map[] = {
 	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_FPGA) },
 	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_FDBTACXX) },
@@ -62,6 +65,77 @@ static const struct rte_pci_id pci_id_nse_map[] = {
 	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_MOONSTONE) },
 	{ .vendor_id = 0, /* sentinel */ },
 };
+
+/* store statistics names and its offset in stats structure */
+struct nse_xstats_name_off {
+	char name[RTE_ETH_XSTATS_NAME_SIZE];
+	unsigned int offset;
+};
+
+static const struct nse_xstats_name_off nse_vsi_hw_stats_strings[] = {
+	{"rx_packets", offsetof(struct nse_vsi_hw_stats, rx_gpkt)},
+	{"rx_bytes", offsetof(struct nse_vsi_hw_stats, rx_goct)},
+	{"rx_unicast_packets", offsetof(struct nse_vsi_hw_stats, rx_upkt)},
+	{"rx_multicast_packets", offsetof(struct nse_vsi_hw_stats, rx_mpkt)},
+	{"rx_broadcast_packets", offsetof(struct nse_vsi_hw_stats, rx_bpkt)},
+	{"rx_dropped_packets", offsetof(struct nse_vsi_hw_stats, rx_dpkt)},
+	{"tx_packets", offsetof(struct nse_vsi_hw_stats, tx_gptc)},
+	{"tx_bytes", offsetof(struct nse_vsi_hw_stats, tx_gotc)},
+	{"tx_unicast_packets", offsetof(struct nse_vsi_hw_stats, tx_uptc)},
+	{"tx_multicast_packets", offsetof(struct nse_vsi_hw_stats, tx_mptc)},
+	{"tx_broadcast_packets", offsetof(struct nse_vsi_hw_stats, tx_bptc)},
+	{"tx_dropped_packets", offsetof(struct nse_vsi_hw_stats, tx_dptc)},
+};
+
+#define NSE_NB_VSI_HW_XSTATS (sizeof(nse_vsi_hw_stats_strings) / \
+		sizeof(nse_vsi_hw_stats_strings[0]))
+
+static const struct nse_xstats_name_off nse_hw_port_stats_strings[] = {
+	{"rx_packets.nic", offsetof(struct nse_hw_port_stats, rx_pkts_good_bad)},
+	{"rx_bytes.nic", offsetof(struct nse_hw_port_stats, rx_bytes_good_bad)},
+	{"rx_unicast_packets.nic", offsetof(struct nse_hw_port_stats, rx_unicast_good)},
+	{"rx_multicast_packets.nic", offsetof(struct nse_hw_port_stats, rx_multicast_good)},
+	{"rx_broadcast_packets.nic", offsetof(struct nse_hw_port_stats, rx_broadcast_good)},
+	{"rx_crc_errors.nic", offsetof(struct nse_hw_port_stats, rx_crc_error)},
+	{"rx_runt_error.nic", offsetof(struct nse_hw_port_stats, rx_runt_error)},
+	{"rx_len_errors.nic", offsetof(struct nse_hw_port_stats, rx_length_error)},
+	{"rx_64_packets.nic", offsetof(struct nse_hw_port_stats, rx_64_good_bad)},
+	{"rx_64_to_127_packets.nic", offsetof(struct nse_hw_port_stats, rx_64_to_127_good_bad)},
+	{"rx_128_to_255_packets.nic", offsetof(struct nse_hw_port_stats, rx_128_to_255_good_bad)},
+	{"rx_256_to_511_packets.nic", offsetof(struct nse_hw_port_stats, rx_256_to_511_good_bad)},
+	{"rx_512_to_1023_packets.nic", offsetof(struct nse_hw_port_stats, rx_512_to_1023_good_bad)},
+	{"rx_1024_to_max_packets.nic", offsetof(struct nse_hw_port_stats, rx_1024_to_max_good_bad)},
+	{"rx_undersized_errors.nic", offsetof(struct nse_hw_port_stats, rx_undersize_good)},
+	{"rx_oversize_errors.nic", offsetof(struct nse_hw_port_stats, rx_oversize_good)},
+	{"rx_out_of_range.nic", offsetof(struct nse_hw_port_stats, rx_out_of_range)},
+	{"rx_pause.nic", offsetof(struct nse_hw_port_stats, rx_lfc)},
+	{"rx_jabber_errors.nic", offsetof(struct nse_hw_port_stats, rx_jabber_error)},
+	{"tx_packets.nic", offsetof(struct nse_hw_port_stats, tx_pkts_good_bad)},
+	{"tx_bytes.nic", offsetof(struct nse_hw_port_stats, tx_bytes_good_bad)},
+	{"tx_unicast_packets.nic", offsetof(struct nse_hw_port_stats, tx_unicast_good_bad)},
+	{"tx_multicast_packets.nic", offsetof(struct nse_hw_port_stats, tx_multicast_good_bad)},
+	{"tx_broadcast_packets.nic", offsetof(struct nse_hw_port_stats, tx_broadcast_good_bad)},
+	{"tx_64_packets.nic", offsetof(struct nse_hw_port_stats, tx_64_good_bad)},
+	{"tx_64_to_127_packets.nic", offsetof(struct nse_hw_port_stats, tx_64_to_127_good_bad)},
+	{"tx_128_to_255_packets.nic", offsetof(struct nse_hw_port_stats, tx_128_to_255_good_bad)},
+	{"tx_256_to_511_packets.nic", offsetof(struct nse_hw_port_stats, tx_256_to_511_good_bad)},
+	{"tx_512_to_1023_packets.nic", offsetof(struct nse_hw_port_stats, tx_512_to_1023_good_bad)},
+	{"tx_1024_to_max_packets.nic", offsetof(struct nse_hw_port_stats, tx_1024_to_max_good_bad)},
+	{"tx_underflow_error.nic", offsetof(struct nse_hw_port_stats, tx_underflow_error)},
+	{"tx_pause.nic", offsetof(struct nse_hw_port_stats, tx_lfc)},
+	{"tx_xon_packets.nic", offsetof(struct nse_hw_port_stats, tx_lfc_xon)},
+	{"rx_xon_packets.nic", offsetof(struct nse_hw_port_stats, rx_lfc_xon)},
+	{"tx_xoff_packets.nic", offsetof(struct nse_hw_port_stats, tx_lfc_xoff)},
+	{"rx_xoff_packets.nic", offsetof(struct nse_hw_port_stats, rx_lfc_xoff)},
+	{"db_rpb_rx_packets", offsetof(struct nse_hw_port_stats, db_rpb_rx_pkt_sum)},
+	{"db_rpb_miss_packets", offsetof(struct nse_hw_port_stats, db_rpb_miss_pkt_sum)},
+	{"db_rdb_rx_packets", offsetof(struct nse_hw_port_stats, db_rdb_rx_pkt)},
+	{"db_rdb_drp_packets", offsetof(struct nse_hw_port_stats, db_rdb_drp_pkt)},
+	{"db_rdb_miss_packets", offsetof(struct nse_hw_port_stats, db_rdb_miss_pkt)},
+};
+
+#define NSE_NB_HW_PORT_XSTATS (sizeof(nse_hw_port_stats_strings) / \
+		sizeof(nse_hw_port_stats_strings[0]))
 
 static int
 parse_u32_base10(__rte_unused const char *key, const char *value, void *args)
@@ -194,6 +268,484 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 
 	rte_kvargs_free(kvlist);
 	return ret;
+}
+
+#define NSE_UPDATE_PF_STATS_ONE_COUNTER(cname) \
+	nse_stat_update(new_ps->cname, 64, pf->stat_prev_loaded, \
+			&prev_ps->cname, &cur_ps->cname)
+
+static void
+nse_pf_stats_update_amber(struct nse_pf *pf)
+{
+	struct nse_hw_port_stats *new_ps, *prev_ps, *cur_ps;
+	int i;
+
+	new_ps = &pf->stats_new;
+	prev_ps = &pf->stats_prev;
+	cur_ps = &pf->stats;
+
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_bytes_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_pkts_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_broadcast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_multicast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_64_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_64_to_127_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_128_to_255_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_256_to_511_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_512_to_1023_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_1024_to_max_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_unicast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_multicast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_broadcast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_underflow_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_bytes_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_pkts_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_lfc);
+
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_pkts_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_bytes_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_bytes_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_broadcast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_multicast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_crc_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_runt_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_jabber_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_undersize_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_oversize_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_64_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_64_to_127_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_128_to_255_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_256_to_511_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_512_to_1023_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_1024_to_max_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_unicast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_length_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_out_of_range);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_lfc);
+
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_lfc_xoff);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_lfc_xon);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_lfc_xoff);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_lfc_xon);
+
+	for (i = 0; i < 8; i++) {
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_pfc_xoff[i]);
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_pfc_xon[i]);
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_pfc_xoff[i]);
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_pfc_xon[i]);
+	}
+
+	cur_ps->db_rpb_rx_pkt_sum = 0;
+	cur_ps->db_rpb_miss_pkt_sum = 0;
+
+	for (i = 0; i < 8; i++) {
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rpb_rx_pkt[i]);
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rpb_miss_pkt[i]);
+
+		cur_ps->db_rpb_rx_pkt_sum += cur_ps->db_rpb_rx_pkt[i];
+		cur_ps->db_rpb_miss_pkt_sum += cur_ps->db_rpb_miss_pkt[i];
+	}
+
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rdb_rx_pkt);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rdb_drp_pkt);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rdb_miss_pkt);
+
+	cur_ps->rx_error = cur_ps->rx_length_error + cur_ps->rx_crc_error +
+			   cur_ps->rx_runt_error + cur_ps->rx_jabber_error;
+
+	if (cur_ps->tx_bytes_good_bad > cur_ps->tx_bytes_good)
+		cur_ps->tx_bytes_bad = cur_ps->tx_bytes_good_bad -
+				       cur_ps->tx_bytes_good;
+
+	if (cur_ps->tx_pkts_good_bad > cur_ps->tx_pkts_good)
+		cur_ps->tx_pkts_bad = cur_ps->tx_pkts_good_bad -
+				      cur_ps->tx_pkts_good;
+
+	if (cur_ps->tx_broadcast_good_bad > cur_ps->tx_broadcast_good)
+		cur_ps->tx_broadcast_bad = cur_ps->tx_broadcast_good_bad -
+					   cur_ps->tx_broadcast_good;
+
+	if (cur_ps->tx_multicast_good_bad > cur_ps->tx_multicast_good)
+		cur_ps->tx_multicast_bad = cur_ps->tx_multicast_good_bad -
+					   cur_ps->tx_multicast_good;
+
+	if (cur_ps->tx_pkts_good > (cur_ps->tx_broadcast_good +
+				    cur_ps->tx_multicast_good))
+		cur_ps->tx_unicast_good = cur_ps->tx_pkts_good -
+					  cur_ps->tx_broadcast_good -
+					  cur_ps->tx_multicast_good;
+
+	if (cur_ps->tx_unicast_good_bad > cur_ps->tx_unicast_good)
+		cur_ps->tx_unicast_bad = cur_ps->tx_unicast_good_bad -
+					 cur_ps->tx_unicast_good;
+
+	cur_ps->rx_pkts_good = cur_ps->rx_broadcast_good +
+			       cur_ps->rx_multicast_good +
+			       cur_ps->rx_unicast_good;
+
+	if (cur_ps->rx_pkts_good_bad > cur_ps->rx_pkts_good)
+		cur_ps->rx_pkts_bad = cur_ps->rx_pkts_good_bad -
+				      cur_ps->rx_pkts_good;
+
+	if (cur_ps->rx_bytes_good_bad > cur_ps->rx_bytes_good)
+		cur_ps->rx_bytes_bad = cur_ps->rx_bytes_good_bad -
+				       cur_ps->rx_bytes_good;
+
+	/* type1 can't calculate, if a rx_pkt is bad, then can not
+	 * differentiate if it is BC/MC/UC
+	 */
+	cur_ps->rx_broadcast_bad = 0;
+	cur_ps->rx_multicast_bad = 0;
+	cur_ps->rx_unicast_bad = 0;
+	cur_ps->rx_unicast_good_bad = cur_ps->rx_unicast_good;
+}
+
+static void
+nse_pf_stats_update_ms(struct nse_pf *pf)
+{
+	struct nse_hw_port_stats *new_ps, *prev_ps, *cur_ps;
+	int i;
+
+	new_ps = &pf->stats_new;
+	prev_ps = &pf->stats_prev;
+	cur_ps = &pf->stats;
+
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_bytes_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_bytes_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_broadcast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_broadcast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_broadcast_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_multicast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_multicast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_multicast_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_unicast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_unicast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_unicast_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_64_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_64_to_127_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_128_to_255_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_256_to_511_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_512_to_1023_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_1024_to_max_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_lfc);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(tx_pfc);
+
+	cur_ps->tx_pkts_good_bad = cur_ps->tx_broadcast_good_bad +
+				   cur_ps->tx_multicast_good_bad +
+				   cur_ps->tx_unicast_good_bad;
+	cur_ps->tx_pkts_good = cur_ps->tx_broadcast_good +
+			       cur_ps->tx_multicast_good +
+			       cur_ps->tx_unicast_good;
+
+	if (cur_ps->tx_pkts_good_bad > cur_ps->tx_pkts_good)
+		cur_ps->tx_pkts_bad = cur_ps->tx_pkts_good_bad -
+				      cur_ps->tx_pkts_good;
+
+	if (cur_ps->tx_bytes_good_bad > cur_ps->tx_bytes_good)
+		cur_ps->tx_bytes_bad = cur_ps->tx_bytes_good_bad -
+				       cur_ps->tx_bytes_good;
+
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_bytes_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_bytes_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_broadcast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_broadcast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_broadcast_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_multicast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_multicast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_multicast_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_unicast_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_unicast_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_unicast_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_crc_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_runt_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_jabber_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_length_error);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_out_of_range);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_oversize_good);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_64_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_64_to_127_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_128_to_255_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_256_to_511_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_512_to_1023_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_1024_to_max_good_bad);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_lfc);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(rx_pfc);
+
+	cur_ps->db_rpb_rx_pkt_sum = 0;
+	cur_ps->db_rpb_miss_pkt_sum = 0;
+
+	for (i = 0; i < 9; i++) {
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rpb_rx_pkt[i]);
+		NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rpb_miss_pkt[i]);
+
+		cur_ps->db_rpb_rx_pkt_sum += cur_ps->db_rpb_rx_pkt[i];
+		cur_ps->db_rpb_miss_pkt_sum += cur_ps->db_rpb_miss_pkt[i];
+	}
+
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rdb_rx_pkt);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rdb_drp_pkt);
+	NSE_UPDATE_PF_STATS_ONE_COUNTER(db_rdb_miss_pkt);
+
+	cur_ps->rx_pkts_good_bad = cur_ps->rx_broadcast_good_bad +
+				   cur_ps->rx_multicast_good_bad +
+				   cur_ps->rx_unicast_good_bad;
+	cur_ps->rx_pkts_good = cur_ps->rx_broadcast_good +
+			       cur_ps->rx_multicast_good +
+			       cur_ps->rx_unicast_good;
+
+	if (cur_ps->rx_pkts_good_bad > cur_ps->rx_pkts_good)
+		cur_ps->rx_pkts_bad = cur_ps->rx_pkts_good_bad -
+				      cur_ps->rx_pkts_good;
+
+	if (cur_ps->rx_bytes_good_bad > cur_ps->rx_bytes_good)
+		cur_ps->rx_bytes_bad = cur_ps->rx_bytes_good_bad -
+				       cur_ps->rx_bytes_good;
+}
+
+#undef NSE_UPDATE_PF_STATS_ONE_COUNTER
+
+/**
+ * nse_update_pf_stats - Update PF port stats counters
+ * @pf: PF whose stats needs to be updated
+ */
+static void
+nse_update_pf_stats(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	int status;
+
+	status = nse_get_pf_stats(pf);
+	if (status)
+		return;
+
+	if (hw->mac_type == NSE_MAC_TYPE_AMBER)
+		nse_pf_stats_update_amber(pf);
+	else if (hw->mac_type == NSE_MAC_TYPE_MOONSTONE)
+		nse_pf_stats_update_ms(pf);
+
+	pf->stat_prev_loaded = true;
+}
+
+#define NSE_UPDATE_VSI_HW_STATS(cname, width) \
+	nse_stat_update(new_hs->cname, width, vsi->hw_stats_prev_loaded, \
+			&prev_hs->cname, &cur_hs->cname)
+
+static void
+nse_update_vsi_hw_stats(struct nse_vsi *vsi)
+{
+	struct nse_vsi_hw_stats *new_hs, *prev_hs, *cur_hs;
+	int status;
+
+	new_hs = &vsi->hw_stats_new;
+	prev_hs = &vsi->hw_stats_prev;
+	cur_hs = &vsi->hw_stats;
+
+	memset(new_hs, 0, sizeof(*new_hs));
+
+	/* hw_stats_new will be updated here */
+	status = nse_get_vsi_stats(vsi);
+	if (status)
+		return;
+
+	NSE_UPDATE_VSI_HW_STATS(rx_drop_err, 16);
+	NSE_UPDATE_VSI_HW_STATS(rx_drop_no_desc, 16);
+	NSE_UPDATE_VSI_HW_STATS(rx_dpkt, 64);
+	NSE_UPDATE_VSI_HW_STATS(rx_goct, 64);
+	NSE_UPDATE_VSI_HW_STATS(rx_gpkt, 48);
+	NSE_UPDATE_VSI_HW_STATS(rx_mpkt, 48);
+	NSE_UPDATE_VSI_HW_STATS(rx_bpkt, 48);
+	NSE_UPDATE_VSI_HW_STATS(rx_upkt, 48);
+
+	NSE_UPDATE_VSI_HW_STATS(tx_gptc, 48);
+	NSE_UPDATE_VSI_HW_STATS(tx_gotc, 64);
+	NSE_UPDATE_VSI_HW_STATS(tx_dptc, 48);
+	NSE_UPDATE_VSI_HW_STATS(tx_mptc, 48);
+	NSE_UPDATE_VSI_HW_STATS(tx_bptc, 48);
+	NSE_UPDATE_VSI_HW_STATS(tx_uptc, 48);
+
+	vsi->hw_stats_prev_loaded = true;
+}
+
+#undef NSE_UPDATE_VSI_HW_STATS
+
+static void
+nse_update_stats(struct nse_pf *pf)
+{
+	nse_update_pf_stats(pf);
+	if (pf->main_vsi)
+		nse_update_vsi_hw_stats(pf->main_vsi);
+}
+
+static void
+nse_update_fdir_stats(struct rte_eth_dev *dev)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_rx_queue *rxq;
+	u64 fdir_match = 0;
+	u64 fdir_miss = 0;
+	u16 nb_rxq;
+
+	for (nb_rxq = 0; nb_rxq < dev->data->nb_rx_queues; nb_rxq++) {
+		rxq = dev->data->rx_queues[nb_rxq];
+		fdir_match += rxq->stats.qsrc_cnt[NSE_RXD_QSRC_FD];
+		fdir_miss += rxq->stats.qsrc_cnt[NSE_RXD_QSRC_RSS];
+	}
+
+	pf->stats.fdir_match = fdir_match;
+	pf->stats.fdir_miss = fdir_miss;
+
+	nse_debug(hw, NSE_DBG_RCF, "[%s] fdir_match=%ld, rss=%ld",
+		  __func__, fdir_match, fdir_miss);
+}
+
+static void
+nse_clear_sw_stats(struct rte_eth_dev *dev)
+{
+	struct nse_rx_queue *rxq;
+	u16 nb_rxq;
+
+	for (nb_rxq = 0; nb_rxq < dev->data->nb_rx_queues; nb_rxq++) {
+		rxq = dev->data->rx_queues[nb_rxq];
+		memset(&rxq->stats, 0, sizeof(rxq->stats));
+	}
+}
+
+/* Get all statistics of a port */
+static int
+nse_stats_get(struct rte_eth_dev *dev, struct rte_eth_stats *stats,
+	      __rte_unused struct eth_queue_stats *qstats)
+{
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_hw_port_stats *ns;
+	struct nse_vsi *vsi;
+
+	/* call read registers - updates values, now write them to struct */
+	nse_update_stats(pf);
+	nse_update_fdir_stats(dev);
+
+	vsi = pf->main_vsi;
+	if (vsi) {
+		stats->ipackets = vsi->hw_stats.rx_gpkt;
+		stats->ibytes = vsi->hw_stats.rx_goct;
+		stats->opackets = vsi->hw_stats.tx_gptc;
+		stats->obytes = vsi->hw_stats.tx_gotc;
+		stats->imissed = vsi->hw_stats.rx_dpkt;
+		stats->oerrors = vsi->hw_stats.tx_dptc;
+	}
+
+	ns = &pf->stats;
+	/* Rx Errors */
+	stats->ierrors = ns->rx_crc_error +
+			 ns->rx_oversize_good +
+			 ns->rx_undersize_good +
+			 ns->rx_jabber_error +
+			 ns->rx_length_error +
+			 ns->rx_runt_error +
+			 ns->rx_out_of_range;
+
+	return 0;
+}
+
+/* Reset the statistics */
+static int
+nse_stats_reset(struct rte_eth_dev *dev)
+{
+	struct nse_pf *pf = nse_dev_pf(dev);
+
+	/* Clear accumulated counters and reload the hardware baselines. */
+	memset(&pf->stats, 0, sizeof(pf->stats));
+	pf->stat_prev_loaded = false;
+
+	if (pf->main_vsi) {
+		memset(&pf->main_vsi->hw_stats, 0,
+		       sizeof(pf->main_vsi->hw_stats));
+		pf->main_vsi->hw_stats_prev_loaded = false;
+	}
+
+	/* read the stats, reading current register values into offset */
+	nse_update_stats(pf);
+
+	nse_clear_sw_stats(dev);
+
+	return 0;
+}
+
+static u32
+nse_xstats_calc_num(void)
+{
+	return NSE_NB_VSI_HW_XSTATS + NSE_NB_HW_PORT_XSTATS;
+}
+
+static int
+nse_xstats_get(struct rte_eth_dev *dev, struct rte_eth_xstat *xstats,
+	       unsigned int n)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	struct nse_pf *pf = nse_dev_pf(dev);
+	unsigned int count;
+	unsigned int i;
+
+	count = nse_xstats_calc_num();
+	if (n < count)
+		return count;
+
+	nse_update_stats(pf);
+
+	if (!xstats)
+		return 0;
+
+	count = 0;
+
+	for (i = 0; i < NSE_NB_VSI_HW_XSTATS; i++) {
+		if (vsi)
+			xstats[count].value =
+				*(u64 *)((char *)&vsi->hw_stats +
+					 nse_vsi_hw_stats_strings[i].offset);
+		else
+			xstats[count].value = 0;
+
+		xstats[count].id = count;
+		count++;
+	}
+
+	for (i = 0; i < NSE_NB_HW_PORT_XSTATS; i++) {
+		xstats[count].value =
+			*(u64 *)((char *)&pf->stats +
+				 nse_hw_port_stats_strings[i].offset);
+		xstats[count].id = count;
+		count++;
+	}
+
+	return count;
+}
+
+static int
+nse_xstats_get_names(__rte_unused struct rte_eth_dev *dev,
+		     struct rte_eth_xstat_name *xstats_names,
+		     unsigned int limit)
+{
+	unsigned int count = 0;
+	unsigned int i;
+
+	if (!xstats_names)
+		return nse_xstats_calc_num();
+
+	for (i = 0; i < NSE_NB_VSI_HW_XSTATS && count < limit; i++) {
+		strlcpy(xstats_names[count].name,
+			nse_vsi_hw_stats_strings[i].name,
+			sizeof(xstats_names[count].name));
+		count++;
+	}
+
+	for (i = 0; i < NSE_NB_HW_PORT_XSTATS && count < limit; i++) {
+		strlcpy(xstats_names[count].name,
+			nse_hw_port_stats_strings[i].name,
+			sizeof(xstats_names[count].name));
+		count++;
+	}
+
+	return count;
 }
 
 static int
@@ -1046,6 +1598,8 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		return 0;
 	}
 
+	dev->data->dev_flags |= RTE_ETH_DEV_AUTOFILL_QUEUE_XSTATS;
+
 	ad->eth_dev = dev;
 	ad->pci_dev = pci_dev;
 
@@ -1184,6 +1738,9 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		PMD_INIT_LOG(ERR, "FAIL: intr_enable(), ret=%d", ret);
 		goto err_unregister_intr;
 	}
+
+	/* reset all stats of the device, including pf and main vsi */
+	nse_stats_reset(dev);
 
 	hw->probe_remove_state = 0;
 
@@ -1992,6 +2549,11 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.tx_queue_setup = nse_dev_tx_queue_setup,
 	.tx_queue_release = nse_dev_tx_queue_release,
 	.tx_done_cleanup = nse_tx_done_cleanup,
+	.stats_get = nse_stats_get,
+	.stats_reset = nse_stats_reset,
+	.xstats_get = nse_xstats_get,
+	.xstats_get_names = nse_xstats_get_names,
+	.xstats_reset = nse_stats_reset,
 	.buffer_split_supported_hdr_ptypes_get = nse_buffer_split_supported_hdr_ptypes_get,
 	.rxq_info_get = nse_dev_rxq_info_get,
 	.txq_info_get = nse_dev_txq_info_get,

@@ -30,6 +30,10 @@ struct nse_rx_entry {
 	struct rte_mbuf *mbuf;
 };
 
+struct nse_rx_queue_stats {
+	uint64_t qsrc_cnt[4];
+};
+
 struct nse_rx_queue {
 	volatile union nse_rx_desc *rx_ring;
 	struct rte_mempool *mp;
@@ -69,6 +73,8 @@ struct nse_rx_queue {
 	u32 exist_magic;
 
 	void (*rel_mbufs)(struct nse_rx_queue *rxq);
+
+	struct nse_rx_queue_stats stats;
 };
 
 struct nse_tx_entry {

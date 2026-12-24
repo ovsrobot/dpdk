@@ -237,6 +237,295 @@ nse_lmac_set_basic_cfg(struct nse_hw *hw)
 	return status;
 }
 
+int
+nse_aq_lmac_read_stats(struct nse_hw *hw,
+		       struct nse_aqc_lmac_stats *lmac_stats)
+{
+	struct nse_aq_desc desc;
+
+	memset(lmac_stats, 0, sizeof(*lmac_stats));
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_LMAC_PHY,
+			      NSE_AQ_OPC_LMAC_READ_STATS);
+	nse_fill_dflt_aq_common_hdr(hw, &lmac_stats->hdr, NSE_VSI_INVAL_ID);
+
+	return nse_aq_send_cmd(hw, &desc, lmac_stats, sizeof(*lmac_stats));
+}
+
+#define LMAC_STATS_TYPE1_NORMALIZE_TX(dst_field_name, src_idx_name)	\
+		dst->dst_field_name = ((u64)le32_to_cpu( \
+		raw_lmac_stats->tx_stats[LMAC_TYPE1_##src_idx_name##_LOW])) | \
+		((u64)le32_to_cpu( \
+		raw_lmac_stats->tx_stats[LMAC_TYPE1_##src_idx_name##_HIGH]) << 32)
+
+#define LMAC_STATS_TYPE1_NORMALIZE_RX(dst_field_name, src_idx_name)	\
+		dst->dst_field_name = ((u64)le32_to_cpu( \
+		raw_lmac_stats->rx_stats[LMAC_TYPE1_##src_idx_name##_LOW])) | \
+		((u64)le32_to_cpu( \
+		raw_lmac_stats->rx_stats[LMAC_TYPE1_##src_idx_name##_HIGH]) << 32)
+
+void
+nse_lmac_stats_type1_raw_2_normalized(struct nse_hw_port_stats *dst,
+				      struct nse_aqc_lmac_stats_type1 *raw_lmac_stats)
+{
+	int i;
+
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_bytes_good_bad,
+				      TX_OCTET_COUNT_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_pkts_good_bad,
+				      TX_FRAME_COUNT_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_broadcast_good,
+				      TX_BROADCAST_FRAMES_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_multicast_good,
+				      TX_MULTICAST_FRAMES_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_64_good_bad,
+				      TX_64OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_64_to_127_good_bad,
+				      TX_65TO127OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_128_to_255_good_bad,
+				      TX_128TO255OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_256_to_511_good_bad,
+				      TX_256TO511OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_512_to_1023_good_bad,
+				      TX_512TO1023OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_1024_to_max_good_bad,
+				      TX_1024TOMAXOCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_unicast_good_bad,
+				      TX_UNICAST_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_multicast_good_bad,
+				      TX_MULTICAST_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_broadcast_good_bad,
+				      TX_BROADCAST_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_underflow_error,
+				      TX_UNDERFLOW_ERROR_FRAMES);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_bytes_good,
+				      TX_OCTET_COUNT_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_pkts_good,
+				      TX_FRAME_COUNT_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_TX(tx_lfc, TX_PAUSE_FRAMES);
+
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_pkts_good_bad,
+				      RX_FRAME_COUNT_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_bytes_good_bad,
+				      RX_OCTET_COUNT_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_bytes_good,
+				      RX_OCTET_COUNT_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_broadcast_good,
+				      RX_BROADCAST_FRAMES_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_multicast_good,
+				      RX_MULTICAST_FRAMES_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_crc_error,
+				      RX_CRC_ERROR_FRAMES);
+	dst->rx_runt_error = (u64)
+		le32_to_cpu(raw_lmac_stats->rx_stats[LMAC_TYPE1_RX_RUNT_ERROR_FRAMES]);
+	dst->rx_jabber_error = (u64)
+		le32_to_cpu(raw_lmac_stats->rx_stats[LMAC_TYPE1_RX_JABBER_ERROR_FRAMES]);
+	dst->rx_undersize_good = (u64)
+		le32_to_cpu(raw_lmac_stats->rx_stats[LMAC_TYPE1_RX_UNDERSIZE_FRAMES_GOOD]);
+	dst->rx_oversize_good = (u64)
+		le32_to_cpu(raw_lmac_stats->rx_stats[LMAC_TYPE1_RX_OVERSIZE_FRAMES_GOOD]);
+
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_64_good_bad,
+				      RX_64OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_64_to_127_good_bad,
+				      RX_65TO127OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_128_to_255_good_bad,
+				      RX_128TO255OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_256_to_511_good_bad,
+				      RX_256TO511OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_512_to_1023_good_bad,
+				      RX_512TO1023OCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_1024_to_max_good_bad,
+				      RX_1024TOMAXOCTETS_FRAMES_GOOD_BAD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_unicast_good,
+				      RX_UNICAST_FRAMES_GOOD);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_length_error,
+				      RX_LENGTH_ERROR_FRAMES);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_out_of_range,
+				      RX_OUTOFRANGE_FRAMES);
+	LMAC_STATS_TYPE1_NORMALIZE_RX(rx_lfc, RX_PAUSE_FRAMES);
+
+	dst->tx_lfc_xoff = le32_to_cpu(raw_lmac_stats->fc_lxofftxc);
+	dst->tx_lfc_xon = le32_to_cpu(raw_lmac_stats->fc_lxontxc);
+	dst->rx_lfc_xoff = le32_to_cpu(raw_lmac_stats->fc_lxoffrxc);
+	dst->rx_lfc_xon = le32_to_cpu(raw_lmac_stats->fc_lxonrxc);
+
+	for (i = 0; i < 8; i++) {
+		dst->tx_pfc_xoff[i] = le32_to_cpu(raw_lmac_stats->fc_pxofftxc[i]);
+		dst->tx_pfc_xon[i] = le32_to_cpu(raw_lmac_stats->fc_pxontxc[i]);
+		dst->rx_pfc_xoff[i] = le32_to_cpu(raw_lmac_stats->fc_pxoffrxc[i]);
+		dst->rx_pfc_xon[i] = le32_to_cpu(raw_lmac_stats->fc_pxonrxc[i]);
+	}
+}
+
+#undef LMAC_STATS_TYPE1_NORMALIZE_TX
+#undef LMAC_STATS_TYPE1_NORMALIZE_RX
+
+#define LMAC_STATS_TYPE2_NORMALIZE_TX(dst_field_name, src_idx_name)	\
+		dst->dst_field_name += ((u64)le32_to_cpu( \
+		raw_lmac_stats->tx_stats[LMAC_TYPE2_##src_idx_name##_LO])) | \
+		((u64)le32_to_cpu( \
+		raw_lmac_stats->tx_stats[LMAC_TYPE2_##src_idx_name##_HI]) << 32)
+
+#define LMAC_STATS_TYPE2_NORMALIZE_RX(dst_field_name, src_idx_name)	\
+		dst->dst_field_name += ((u64)le32_to_cpu( \
+		raw_lmac_stats->rx_stats[LMAC_TYPE2_##src_idx_name##_LO])) | \
+		((u64)le32_to_cpu( \
+		raw_lmac_stats->rx_stats[LMAC_TYPE2_##src_idx_name##_HI]) << 32)
+
+void
+nse_lmac_stats_type2_raw_2_normalized(struct nse_hw_port_stats *dst,
+				      struct nse_aqc_lmac_stats_type2 *raw_lmac_stats)
+{
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_64_good_bad, CNTR_TX_64B);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_64_to_127_good_bad,
+				      CNTR_TX_65TO127B);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_128_to_255_good_bad,
+				      CNTR_TX_128TO255B);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_256_to_511_good_bad,
+				      CNTR_TX_256TO511B);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_512_to_1023_good_bad,
+				      CNTR_TX_512TO1023B);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_1024_to_max_good_bad,
+				      CNTR_TX_1024TO1518B);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_1024_to_max_good_bad,
+				      CNTR_TX_1519TOMAXB);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_good_bad,
+				      CNTR_TX_UCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_good_bad,
+				      CNTR_TX_UCAST_CTRL_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_good_bad,
+				      CNTR_TX_UCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_good_bad,
+				      CNTR_TX_UCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_good,
+				      CNTR_TX_UCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_good,
+				      CNTR_TX_UCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_bad,
+				      CNTR_TX_UCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_unicast_bad,
+				      CNTR_TX_UCAST_CTRL_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_good_bad,
+				      CNTR_TX_MCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_good_bad,
+				      CNTR_TX_MCAST_CTRL_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_good_bad,
+				      CNTR_TX_MCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_good_bad,
+				      CNTR_TX_MCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_good,
+				      CNTR_TX_MCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_good,
+				      CNTR_TX_MCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_bad,
+				      CNTR_TX_MCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_multicast_bad,
+				      CNTR_TX_MCAST_CTRL_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_good_bad,
+				      CNTR_TX_BCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_good_bad,
+				      CNTR_TX_BCAST_CTRL_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_good_bad,
+				      CNTR_TX_BCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_good_bad,
+				      CNTR_TX_BCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_good,
+				      CNTR_TX_BCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_good,
+				      CNTR_TX_BCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_bad,
+				      CNTR_TX_BCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_broadcast_bad,
+				      CNTR_TX_BCAST_CTRL_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_lfc, CNTR_TX_PAUSE);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_pfc, CNTR_TX_PFC);
+
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_bytes_good_bad,
+				      CNTR_TX_OCTETSOK);
+	LMAC_STATS_TYPE2_NORMALIZE_TX(tx_bytes_good,
+				      CNTR_TX_PAYLOADOCTETSOK);
+
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_64_good_bad, CNTR_RX_64B);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_64_to_127_good_bad,
+				      CNTR_RX_65TO127B);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_128_to_255_good_bad,
+				      CNTR_RX_128TO255B);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_256_to_511_good_bad,
+				      CNTR_RX_256TO511B);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_512_to_1023_good_bad,
+				      CNTR_RX_512TO1023B);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_1024_to_max_good_bad,
+				      CNTR_RX_1024TO1518B);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_1024_to_max_good_bad,
+				      CNTR_RX_1519TOMAXB);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_broadcast_good,
+				      CNTR_RX_BCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_broadcast_good,
+				      CNTR_RX_BCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_broadcast_bad,
+				      CNTR_RX_BCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_broadcast_bad,
+				      CNTR_RX_BCAST_CTRL_ERR);
+
+	dst->rx_broadcast_good_bad = dst->rx_broadcast_good +
+				     dst->rx_broadcast_bad;
+
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_multicast_good,
+				      CNTR_RX_MCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_multicast_good,
+				      CNTR_RX_MCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_multicast_bad,
+				      CNTR_RX_MCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_multicast_bad,
+				      CNTR_RX_MCAST_CTRL_ERR);
+
+	dst->rx_multicast_good_bad = dst->rx_multicast_good +
+				     dst->rx_multicast_bad;
+
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_unicast_good,
+				      CNTR_RX_UCAST_DATA_OK);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_unicast_good,
+				      CNTR_RX_UCAST_CTRL);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_unicast_bad,
+				      CNTR_RX_UCAST_DATA_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_unicast_bad,
+				      CNTR_RX_UCAST_CTRL_ERR);
+
+	dst->rx_unicast_good_bad = dst->rx_unicast_good +
+				   dst->rx_unicast_bad;
+
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_lfc, CNTR_RX_PAUSE);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_pfc, CNTR_RX_PFC);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_crc_error,
+				      CNTR_RX_FCS_ERR_OKPKT);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_runt_error, CNTR_RX_RUNT);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_jabber_error,
+				      CNTR_RX_JABBERS);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_oversize_good,
+				      CNTR_RX_OVERSIZE);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_length_error,
+				      CNTR_RX_LENERR);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_out_of_range,
+				      CNTR_RX_LENERR);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_bytes_good_bad,
+				      CNTR_RX_OCTETSOK);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_bytes_good,
+				      CNTR_RX_PAYLOADOCTETSOK);
+
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_error, CNTR_RX_FRAGMENTS);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_error, CNTR_RX_JABBERS);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_error,
+				      CNTR_RX_FCS_ERR_OKPKT);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_error,
+				      CNTR_RX_PAUSE_ERR);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_error, CNTR_RX_LENERR);
+	LMAC_STATS_TYPE2_NORMALIZE_RX(rx_error, CNTR_RX_PFC_ERR);
+
+}
+
+#undef LMAC_STATS_TYPE2_NORMALIZE_TX
+#undef LMAC_STATS_TYPE2_NORMALIZE_RX
+
 static void
 nse_ephy_reset_info(struct nse_hw *hw, bool reset_raw_bytes_info)
 {
@@ -363,7 +652,7 @@ nse_lmac_phy_init_early_am(struct nse_hw *hw)
 		} else {
 			/* 25GbaseR */
 			lpinfo->supported_link_types = NSE_ETH_LINK_TYPE_25GBASER |
-						       NSE_ETH_LINK_TYPE_10GBASER;
+				        NSE_ETH_LINK_TYPE_10GBASER;
 			lpinfo->supported_link_speeds = NSE_ETH_LINK_SPEED_25GB |
 							NSE_ETH_LINK_SPEED_10GB;
 			lpinfo->supported_fec = FEC_RS | FEC_BASER | FEC_OFF; /* 25G */

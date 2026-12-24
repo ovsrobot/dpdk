@@ -54,6 +54,15 @@ void nse_test_phy_handle_link_event(struct nse_hw *hw,
 				    struct nse_rq_event_info *event);
 void nse_lmac_phy_subtask(struct nse_pf *pf);
 
+int nse_aq_lmac_read_stats(struct nse_hw *hw,
+			   struct nse_aqc_lmac_stats *lmac_stats);
+void nse_lmac_stats_type1_raw_2_normalized(struct nse_hw_port_stats *dst,
+					   struct nse_aqc_lmac_stats_type1 *raw_lmac_stats);
+void nse_lmac_stats_type2_raw_2_normalized(struct nse_hw_port_stats *dst,
+					   struct nse_aqc_lmac_stats_type2 *raw_lmac_stats);
+int nse_get_pf_stats(struct nse_pf *pf);
+int nse_get_vsi_stats(struct nse_vsi *vsi);
+
 static inline void nse_lmac_phy_lock(struct nse_hw *hw)
 {
 	nse_acquire_lock(&hw->port_info->lmac_phy_info.mtx);

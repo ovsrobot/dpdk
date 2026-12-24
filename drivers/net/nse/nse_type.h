@@ -84,6 +84,117 @@ struct nse_sw {
 #define BRIDGE_MODE_VEB		0 /* Default loopback mode */
 #define BRIDGE_MODE_VEPA	1 /* 802.1Qbg defined VEPA mode */
 
+struct nse_vsi_hw_stats_raw {
+	struct nse_aqc_rc_dma_chan_per_vsi_stats raw_vsi_stats;
+};
+
+struct nse_vsi_hw_stats {
+	u64 rx_drop_err;
+	u64 rx_drop_no_desc;
+	u64 rx_dpkt;
+	u64 rx_goct;
+	u64 rx_gpkt;
+	u64 rx_mpkt;
+	u64 rx_bpkt;
+	u64 rx_upkt;
+
+	u64 tx_gptc;
+	u64 tx_gotc;
+	u64 tx_dptc;
+	u64 tx_mptc;
+	u64 tx_bptc;
+	u64 tx_uptc;
+};
+
+struct nse_hw_port_stats_raw {
+	struct nse_aqc_lmac_stats raw_lmac_stats;
+	struct nse_aqc_qos_db_stat_cnt raw_db_stats;
+};
+
+/* Statistics collected by the MAC */
+struct nse_hw_port_stats {
+	u64 tx_pkts_good_bad;
+	u64 tx_pkts_good;
+	u64 tx_pkts_bad;
+	u64 tx_bytes_good_bad;
+	u64 tx_bytes_good;
+	u64 tx_bytes_bad;
+	u64 tx_broadcast_good_bad;
+	u64 tx_broadcast_good;
+	u64 tx_broadcast_bad;
+	u64 tx_multicast_good_bad;
+	u64 tx_multicast_good;
+	u64 tx_multicast_bad;
+	u64 tx_unicast_good_bad;
+	u64 tx_unicast_good;
+	u64 tx_unicast_bad;
+	u64 tx_64_good_bad;
+	u64 tx_64_to_127_good_bad;
+	u64 tx_128_to_255_good_bad;
+	u64 tx_256_to_511_good_bad;
+	u64 tx_512_to_1023_good_bad;
+	u64 tx_1024_to_max_good_bad;
+	u64 tx_underflow_error;
+	u64 tx_lfc;
+	u64 tx_pfc;
+
+	u64 rx_pkts_good_bad;
+	u64 rx_pkts_good;
+	u64 rx_pkts_bad;
+	u64 rx_bytes_good_bad;
+	u64 rx_bytes_good;
+	u64 rx_bytes_bad;
+	u64 rx_broadcast_good_bad;
+	u64 rx_broadcast_good;
+	u64 rx_broadcast_bad;
+	u64 rx_multicast_good_bad;
+	u64 rx_multicast_good;
+	u64 rx_multicast_bad;
+	u64 rx_unicast_good_bad;
+	u64 rx_unicast_good;
+	u64 rx_unicast_bad;
+	u64 rx_64_good_bad;
+	u64 rx_64_to_127_good_bad;
+	u64 rx_128_to_255_good_bad;
+	u64 rx_256_to_511_good_bad;
+	u64 rx_512_to_1023_good_bad;
+	u64 rx_1024_to_max_good_bad;
+	u64 rx_undersize_good;
+	u64 rx_oversize_good;
+	u64 rx_crc_error;
+	u64 rx_runt_error;
+	u64 rx_jabber_error;
+	u64 rx_length_error;
+	u64 rx_out_of_range;
+
+	u64 rx_lfc;
+	u64 rx_pfc;
+
+	u64 rx_error;
+
+	u64 fdir_match;
+	u64 fdir_miss;
+
+	u64 tx_lfc_xoff;
+	u64 tx_lfc_xon;
+	u64 rx_lfc_xoff;
+	u64 rx_lfc_xon;
+	u64 tx_pfc_xoff[8];
+	u64 tx_pfc_xon[8];
+	u64 rx_pfc_xoff[8];
+	u64 rx_pfc_xon[8];
+
+	/* DB stats, not show all, but some */
+	u64 db_rpb_rx_pkt[9]; /* am is 8, ms is 9 */
+	u64 db_rpb_rx_pkt_sum;
+	u64 db_rpb_miss_pkt[9];
+	u64 db_rpb_miss_pkt_sum;
+
+	u64 db_rdb_rx_pkt;
+	u64 db_rdb_drp_pkt;
+	u64 db_rdb_miss_pkt;
+};
+
 struct nse_pf {
 	struct nse_adapter *adapter;
 	struct rte_eth_dev_data *dev_data;
@@ -93,6 +204,12 @@ struct nse_pf {
 	nse_declare_bitmap(state, NSE_STATE_NBITS);
 
 	struct nse_pf_sw_conf sw_conf;
+
+	struct nse_hw_port_stats stats;
+	struct nse_hw_port_stats stats_prev;
+	struct nse_hw_port_stats stats_new;
+	struct nse_hw_port_stats_raw stats_raw;
+	bool stat_prev_loaded;
 
 	u16 stag_ethertype;
 	u16 vxlan_port;
@@ -295,6 +412,12 @@ struct nse_vsi {
 	u16 *rss_lut;
 	u8 *rss_key;
 	u64 rss_hf;
+
+	struct nse_vsi_hw_stats hw_stats;
+	struct nse_vsi_hw_stats hw_stats_prev;
+	struct nse_vsi_hw_stats hw_stats_new;
+	struct nse_vsi_hw_stats_raw hw_stats_raw;
+	bool hw_stats_prev_loaded;
 };
 
 struct nse_ring {
