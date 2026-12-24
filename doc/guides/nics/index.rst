@@ -56,6 +56,7 @@ Network Interface Controller Drivers
     nfb
     nfp
     ngbe
+    nse
     ntnic
     null
     octeon_ep

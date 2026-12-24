@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright(c) 2015-2026 Beijing WangXun Technology Co., Ltd.
+
+sources = files(
+        'nse_ethdev.c',
+)
+
+deps += ['hash', 'net']
+
+if arch_subdir == 'x86'
+    if is_windows and cc.get_id() != 'clang'
+        cflags += ['-fno-asynchronous-unwind-tables']
+    endif
+endif
+
+require_iova_in_mbuf = false

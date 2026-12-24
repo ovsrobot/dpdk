@@ -1,0 +1,145 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
+
+#include <ethdev_pci.h>
+#include <rte_log.h>
+
+#include "nse_devids.h"
+#include "nse_type.h"
+#include "nse_logs.h"
+#include "nse_ethdev.h"
+
+static const struct eth_dev_ops nse_eth_dev_ops;
+
+static const struct rte_pci_id pci_id_nse_map[] = {
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_FPGA) },
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_FDBTACXX) },
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_FDBTACRX) },
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_DDATACRX) },
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_DDATAIRX) },
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_FQATACRX) },
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_AMBER_DQATACXX) },
+	{ RTE_PCI_DEVICE(PCI_VENDOR_ID_WANGXUN, NSE_DEV_ID_MOONSTONE) },
+	{ .vendor_id = 0, /* sentinel */ },
+};
+
+static int
+nse_dev_init(struct rte_eth_dev *dev, void *param)
+{
+	struct nse_adapter_init_param *init_param = (struct nse_adapter_init_param *)param;
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
+	struct nse_adapter *ad = dev->data->dev_private;
+	struct nse_hw *hw = &ad->hw;
+
+	dev->dev_ops = &nse_eth_dev_ops;
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return 0;
+
+	hw->hw_addr = (uint8_t *)pci_dev->mem_resource[0].addr;
+	hw->vendor_id = pci_dev->id.vendor_id;
+	hw->device_id = pci_dev->id.device_id;
+	hw->subsystem_vendor_id = pci_dev->id.subsystem_vendor_id;
+	hw->subsystem_device_id = pci_dev->id.subsystem_device_id;
+
+	if (init_param && init_param->in_probe_first)
+		hw->probe_remove_state = NSE_PROBE_REMOVE_STATE_IN_PROBE;
+
+	hw->probe_remove_state = 0;
+
+	return 0;
+}
+
+static int
+nse_pci_probe_first(struct rte_pci_device *pci_dev)
+{
+	struct nse_adapter_init_param ad_init_param = {};
+
+	PMD_INIT_FUNC_TRACE();
+
+	ad_init_param.in_probe_first = true;
+
+	return rte_eth_dev_create(&pci_dev->device, pci_dev->device.name,
+				  sizeof(struct nse_adapter),
+				  eth_dev_pci_specific_init, pci_dev,
+				  nse_dev_init, &ad_init_param);
+}
+
+static int
+__nse_dev_close(struct rte_eth_dev *dev __rte_unused)
+{
+	return 0;
+}
+
+static int
+nse_dev_uninit(struct rte_eth_dev *dev)
+{
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return 0;
+
+	return __nse_dev_close(dev);
+}
+
+static int
+nse_pci_probe(struct rte_pci_driver *pci_drv __rte_unused,
+	      struct rte_pci_device *pci_dev)
+{
+	struct rte_eth_dev *ethdev;
+	bool probe_again = false;
+	int ret;
+
+	PMD_INIT_FUNC_TRACE();
+
+	ethdev = rte_eth_dev_allocated(pci_dev->device.name);
+	if (ethdev)
+		probe_again = true;
+
+	if (!probe_again) {
+		ret = nse_pci_probe_first(pci_dev);
+		if (ret) {
+			PMD_INIT_LOG(ERR, "[%s] FAIL: probe_first(), ret=%d", __func__, ret);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+
+static int
+nse_pci_remove(struct rte_pci_device *pci_dev)
+{
+	struct rte_eth_dev *ethdev;
+	struct nse_adapter *ad;
+
+	ethdev = rte_eth_dev_allocated(pci_dev->device.name);
+	if (!ethdev)
+		return 0;
+
+	ad = (struct nse_adapter *)ethdev->data->dev_private;
+	ad->hw.probe_remove_state = NSE_PROBE_REMOVE_STATE_IN_REMOVE;
+
+	return rte_eth_dev_pci_generic_remove(pci_dev, nse_dev_uninit);
+}
+
+static struct rte_pci_driver rte_nse_pmd = {
+	.id_table = pci_id_nse_map,
+	.drv_flags = RTE_PCI_DRV_NEED_MAPPING | RTE_PCI_DRV_INTR_LSC | RTE_PCI_DRV_PROBE_AGAIN,
+	.probe = nse_pci_probe,
+	.remove = nse_pci_remove,
+};
+
+static const struct eth_dev_ops nse_eth_dev_ops = {
+};
+
+RTE_PMD_REGISTER_PCI(net_nse, rte_nse_pmd);
+RTE_PMD_REGISTER_PCI_TABLE(net_nse, pci_id_nse_map);
+RTE_PMD_REGISTER_KMOD_DEP(net_nse, "* igb_uio | uio_pci_generic | vfio-pci");
+
+RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
+RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);
+#ifdef RTE_ETHDEV_DEBUG_RX
+	RTE_LOG_REGISTER_SUFFIX(nse_logtype_rx, rx, DEBUG);
+#endif
+#ifdef RTE_ETHDEV_DEBUG_TX
+	RTE_LOG_REGISTER_SUFFIX(nse_logtype_tx, tx, DEBUG);
+#endif

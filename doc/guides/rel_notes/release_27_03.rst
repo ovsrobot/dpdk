@@ -55,6 +55,10 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added Wangxun nse ethernet driver.**
+
+  Added the PMD for Wangxun 200G/100G/25G/10G Ethernet NICs.
+
 
 Removed Items
 -------------

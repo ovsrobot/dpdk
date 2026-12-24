@@ -46,6 +46,7 @@ drivers = [
         'nfb',
         'nfp',
         'ngbe',
+        'nse',
         'ntnic',
         'null',
         'octeontx',
