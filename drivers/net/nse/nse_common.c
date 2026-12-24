@@ -2,12 +2,34 @@
 /* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
 
 #include "nse_osdep.h"
+#include "nse_devids.h"
 #include "nse_hw_reg.h"
 #include "nse_status.h"
 #include "nse_type.h"
 #include "nse_logs.h"
 #include "nse_fwmng.h"
 #include "nse_common.h"
+
+static int nse_set_mac_type(struct nse_hw *hw)
+{
+	if (hw->vendor_id != PCI_VENDOR_ID_WANGXUN)
+		return NSE_ERR_DEV_NOT_SUP;
+
+	if (hw->device_id == NSE_DEV_ID_AMBER_FPGA ||
+		hw->device_id == NSE_DEV_ID_AMBER_FDBTACXX ||
+		hw->device_id == NSE_DEV_ID_AMBER_FDBTACRX ||
+		hw->device_id == NSE_DEV_ID_AMBER_DDATACRX ||
+		hw->device_id == NSE_DEV_ID_AMBER_DDATAIRX ||
+		hw->device_id == NSE_DEV_ID_AMBER_FQATACRX ||
+		hw->device_id == NSE_DEV_ID_AMBER_DQATACXX)
+		hw->mac_type = NSE_MAC_TYPE_AMBER;
+	else if (hw->device_id == NSE_DEV_ID_MOONSTONE)
+		hw->mac_type = NSE_MAC_TYPE_MOONSTONE;
+	else
+		return NSE_ERR_DEV_NOT_SUP;
+
+	return NSE_SUCCESS;
+}
 
 static int nse_reset_wait_complete(struct nse_hw *hw, u16 wait_flags)
 {
@@ -124,10 +146,258 @@ static int nse_pf_reset(struct nse_hw *hw)
 	return nse_reset_wait_complete(hw, reset_wait_flags);
 }
 
+/**
+ * nse_aq_discover_func_caps
+ * @hw: pointer to the HW struct
+ *
+ * Send cmd: nse_aqc_opc_discover_func_caps to FW
+ * Caller should provide buf and buf_size as IN/OUT arguments.
+ */
+static int
+nse_aq_discover_func_caps(struct nse_hw *hw, void *buf, u16 buf_size)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_BASIC,
+			      NSE_AQ_OPC_DISCOVER_FUNC_CAPS);
+
+	return nse_aq_send_cmd(hw, &desc, buf, buf_size);
+}
+
+static int
+nse_parse_func_caps(struct nse_hw *hw,
+		    struct nse_aqc_discover_func_caps *aqc_func_caps)
+{
+	u32 cap_elem_count = le32_to_cpu(aqc_func_caps->count);
+	struct nse_hw_func_caps *func_caps = &hw->func_caps;
+	struct nse_aqc_discover_cap_elem *cap_elem = NULL;
+	u16 cap_elem_id = 0;
+	u32 val = 0;
+	u32 i = 0;
+
+	memset(func_caps, 0, sizeof(hw->func_caps));
+
+	if (cap_elem_count == 0 || cap_elem_count > NSE_AQC_DISCOVER_CAP_ELEMS_MAX)
+		return NSE_ERR_INVAL_SIZE;
+
+	for (i = 0; i < cap_elem_count; i++) {
+		cap_elem = &aqc_func_caps->caps[i];
+		cap_elem_id = le16_to_cpu(cap_elem->cap_id);
+
+		if (cap_elem_id == NSE_AQC_CAP_ID_BASIC) {
+			val = le32_to_cpu(cap_elem->val0);
+			func_caps->pcore_id	= NSE_G(val, 0xF, 0);
+			func_caps->pcore_pf_id	= NSE_G(val, 0xF, 4);
+			func_caps->dma_id	= NSE_G(val, 0xF, 8);
+			func_caps->dma_pf_id	= NSE_G(val, 0xF, 12);
+			func_caps->chan_id	= NSE_G(val, 0xF, 16);
+			func_caps->chan_pf_id	= NSE_G(val, 0xF, 20);
+			func_caps->lan_id	= NSE_G(val, 0xF, 24);
+			func_caps->pf_type	= NSE_G(val, 0xF, 28);
+
+			val = le32_to_cpu(cap_elem->val1);
+			func_caps->lan_bitmap        = NSE_G(val, 0xF, 0);
+			func_caps->pcore_0_pf_bitmap = NSE_G(val, 0xF, 8);
+			func_caps->pcore_1_pf_bitmap = NSE_G(val, 0xF, 16);
+			if (!func_caps->pcore_id)
+				func_caps->cur_pcore_pf_bitmap = func_caps->pcore_0_pf_bitmap;
+			else
+				func_caps->cur_pcore_pf_bitmap = func_caps->pcore_1_pf_bitmap;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_VSI_SPACE) {
+			func_caps->vsi_space_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->first_vsi = le32_to_cpu(cap_elem->val1) & 0xFF;
+			func_caps->last_vsi = le32_to_cpu(cap_elem->val2) & 0xFF;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_LANRXQ_SPACE) {
+			func_caps->lanrxq_space_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->first_lanrxq = le32_to_cpu(cap_elem->val1) & 0xFFFF;
+			func_caps->last_lanrxq = le32_to_cpu(cap_elem->val2) & 0xFFFF;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_LANTXQ_SPACE) {
+			func_caps->lantxq_space_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->first_lantxq = le32_to_cpu(cap_elem->val1) & 0xFFFF;
+			func_caps->last_lantxq = le32_to_cpu(cap_elem->val2) & 0xFFFF;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_IRQ_SPACE) {
+			func_caps->irq_space_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->first_irq = le32_to_cpu(cap_elem->val1) & 0xFFFF;
+			func_caps->last_irq = le32_to_cpu(cap_elem->val2) & 0xFFFF;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_VF_SPACE) {
+			func_caps->vf_space_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->first_vf = le32_to_cpu(cap_elem->val1) & 0xFF;
+			func_caps->vf_num = le32_to_cpu(cap_elem->val2) & 0xFF;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_LAN_TX_CQ_SPACE) {
+			func_caps->lan_txcq_space_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->first_lan_txcq = le32_to_cpu(cap_elem->val1) & 0xFFFF;
+			func_caps->last_lan_txcq = le32_to_cpu(cap_elem->val2) & 0xFFFF;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_RDMA_QSET_SPACE) {
+			func_caps->rdma_qset_space_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->first_rdma_qset = le32_to_cpu(cap_elem->val1) & 0xFFFF;
+			func_caps->last_rdma_qset = le32_to_cpu(cap_elem->val2) & 0xFFFF;
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_HW_PLATFORM) {
+			func_caps->hw_platform_valid = le32_to_cpu(cap_elem->val0) & 0x1;
+			func_caps->hw_platform = le32_to_cpu(cap_elem->val1);
+		} else if (cap_elem_id == NSE_AQC_CAP_ID_LINK_TYPES_SPEEDS) {
+			func_caps->supported_link_types_speeds_from_fw = 1;
+			func_caps->supported_link_speeds = le32_to_cpu(cap_elem->val32);
+			func_caps->supported_link_types = le64_to_cpu(cap_elem->val64);
+		} else {
+			nse_info(hw, "unknown func_cap element ID: %d",
+				 cap_elem_id);
+		}
+	}
+
+	func_caps->func_caps_valid = true;
+	return NSE_SUCCESS;
+}
+
+/**
+ * nse_get_caps
+ * @hw: pointer to the HW struct
+ *
+ * Send the cmd: nse_aqc_opc_discover_func_caps to FW
+ * Parse the response, and init nse_hw -> struct nse_hw_func_caps func_caps
+ */
+static int nse_get_caps(struct nse_hw *hw)
+{
+	struct nse_aqc_discover_func_caps *aqc_func_caps = NULL;
+	u32 cap_elem_count = 0;
+	int status;
+
+	aqc_func_caps = rte_zmalloc(NULL, NSE_AQ_MAX_BUF_LEN, 0);
+	if (!aqc_func_caps)
+		return NSE_ERR_NOMEM;
+
+	cap_elem_count = NSE_AQC_DISCOVER_CAP_ELEMS_MAX;
+
+	aqc_func_caps->count = cpu_to_le32(cap_elem_count);
+
+	status = nse_aq_discover_func_caps(hw, aqc_func_caps,
+					   NSE_AQ_MAX_BUF_LEN);
+	if (!status)
+		status = nse_parse_func_caps(hw, aqc_func_caps);
+
+	rte_free(aqc_func_caps);
+
+	return status;
+}
+
+static int
+nse_sanity_check_caps(struct nse_hw *hw)
+{
+	struct nse_hw_func_caps *func_caps = &hw->func_caps;
+	struct nse_hw_conf *hw_conf = &hw->hw_conf;
+	int status = NSE_SUCCESS;
+	u8 peer_lan_id = 0;
+
+	if (!func_caps->func_caps_valid) {
+		nse_err(hw, "the whole func_caps_valid = FALSE");
+		status = NSE_ERR_PARAM;
+	}
+
+	/* copy these fields from func_caps to hw, for later runtime easy reference */
+	hw->pcore_id		= func_caps->pcore_id;
+	hw->pcore_pf_id		= func_caps->pcore_pf_id;
+	hw->dma_id		= func_caps->dma_id;
+	hw->dma_pf_id		= func_caps->dma_pf_id;
+	hw->chan_id		= func_caps->chan_id;
+	hw->chan_pf_id		= func_caps->chan_pf_id;
+	hw->lan_id		= func_caps->lan_id;
+	hw->lan_bitmap		= func_caps->lan_bitmap;
+	hw->cur_pcore_pf_bitmap = func_caps->cur_pcore_pf_bitmap;
+
+	hw->pf_type		= func_caps->pf_type;
+	if (hw->pf_type == NSE_PF_TYPE_MH_DPU_SECONDARY)
+		hw->is_mh_dpu_secondary_pf = true;
+	else
+		hw->is_mh_dpu_secondary_pf = false;
+
+	/* shortcut for future check */
+	if (hw->lan_id & 0x1)
+		peer_lan_id = hw->lan_id & ~(0x1);
+	else
+		peer_lan_id = hw->lan_id | 0x1;
+
+	if (hw->lan_bitmap & (1 << peer_lan_id))
+		hw->is_only_lan_in_chan = false;
+	else
+		hw->is_only_lan_in_chan = true;
+
+	if (hw->mac_type == NSE_MAC_TYPE_MOONSTONE)
+		hw->is_only_lan_in_chan = true;
+
+	if (!func_caps->vsi_space_valid ||
+	    func_caps->first_vsi > func_caps->last_vsi ||
+	    (func_caps->last_vsi - func_caps->first_vsi) >= hw_conf->max_vsi_space) {
+		nse_err(hw, "vsi_space_valid=%d, first_vsi=%d, last_vsi=%d",
+			func_caps->vsi_space_valid,
+			func_caps->first_vsi, func_caps->last_vsi);
+		status = NSE_ERR_PARAM;
+	}
+
+	if (!func_caps->lanrxq_space_valid ||
+	    func_caps->first_lanrxq > func_caps->last_lanrxq ||
+	    (func_caps->last_lanrxq - func_caps->first_lanrxq) >= hw_conf->max_lan_rxq_space) {
+		nse_err(hw,
+			"lanrxq_space_valid=%d, first_lanrxq=%d, last_lanrxq=%d",
+			func_caps->lanrxq_space_valid,
+			func_caps->first_lanrxq, func_caps->last_lanrxq);
+		status = NSE_ERR_PARAM;
+	}
+
+	if (!func_caps->lantxq_space_valid ||
+	    func_caps->first_lantxq > func_caps->last_lantxq ||
+	    (func_caps->last_lantxq - func_caps->first_lantxq) >= hw_conf->max_lan_txq_space) {
+		nse_err(hw,
+			"lantxq_space_valid=%d, first_lantxq=%d, last_lantxq=%d",
+			func_caps->lantxq_space_valid,
+			func_caps->first_lantxq, func_caps->last_lantxq);
+		status = NSE_ERR_PARAM;
+	}
+
+	/* need symmetric lan-rxq/txq space */
+	if (func_caps->first_lanrxq != func_caps->first_lantxq ||
+	    func_caps->last_lanrxq != func_caps->last_lantxq) {
+		nse_err(hw, "lan rxq / txq space not symmetric");
+		nse_err(hw, "\tfirst_lanrxq=%d, last_lanrxq=%d",
+			func_caps->first_lanrxq, func_caps->last_lanrxq);
+		nse_err(hw, "\tfirst_lantxq=%d, last_lantxq=%d",
+			func_caps->first_lantxq, func_caps->last_lantxq);
+		status = NSE_ERR_PARAM;
+	}
+
+	if (!func_caps->irq_space_valid ||
+	    func_caps->first_irq > func_caps->last_irq ||
+	    (func_caps->last_irq - func_caps->first_irq) >= hw_conf->max_irq_space) {
+		nse_err(hw, "irq_space_valid=%d, first_irq=%d, last_irq=%d",
+			func_caps->irq_space_valid, func_caps->first_irq,
+			func_caps->last_irq);
+		status = NSE_ERR_PARAM;
+	}
+
+	if (func_caps->lan_txcq_space_valid &&
+	    (func_caps->first_lan_txcq > func_caps->last_lan_txcq ||
+	     ((func_caps->last_lan_txcq - func_caps->first_lan_txcq) >=
+	      hw_conf->max_lan_txcq_space))) {
+		nse_err(hw,
+			"lan_txcq_space_valid=%d, first_lan_txcq=%d, last_lan_txcq=%d",
+			func_caps->lan_txcq_space_valid,
+			func_caps->first_lan_txcq, func_caps->last_lan_txcq);
+		status = NSE_ERR_PARAM;
+
+		/* Even CQ space not right, we can still use LAN with TXQ
+		 * traditional mode, without CQ
+		 */
+		func_caps->lan_txcq_space_valid = 0;
+	}
+
+	return status;
+}
+
 static int
 nse_clear_pf_cfg(struct nse_hw *hw)
 {
 	struct nse_aq_desc desc;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return NSE_SUCCESS;
 
 	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_SWITCH, NSE_AQ_OPC_CLEAR_PF_CFG);
 
@@ -144,6 +414,12 @@ int nse_init_hw(struct nse_hw *hw)
 
 	PMD_INIT_FUNC_TRACE();
 
+	status = nse_set_mac_type(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to set MAC type");
+		return status;
+	}
+
 	nse_init_lock(&hw->fwmng_lock);
 	nse_fwmng_clear_rsp(hw, false, NSE_FWMNG_CLEAR_RSP_ALL);
 
@@ -156,6 +432,30 @@ int nse_init_hw(struct nse_hw *hw)
 	status = nse_init_adminq(hw);
 	if (status) {
 		nse_err_s(hw, status, "FAIL to init Adminq");
+		goto err_shutdown_adminq;
+	}
+
+	status = nse_get_caps(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to get caps");
+		goto err_shutdown_adminq;
+	}
+
+	status = nse_init_hw_conf(hw);
+	if (status) {
+		nse_err_s(hw, status,  "FAIL to init hw conf");
+		goto err_shutdown_adminq;
+	}
+
+	status = nse_init_fw_conf(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to init fw conf");
+		goto err_shutdown_adminq;
+	}
+
+	status = nse_sanity_check_caps(hw);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to sanity check caps");
 		goto err_shutdown_adminq;
 	}
 

@@ -92,6 +92,53 @@ struct __rte_packed_begin nse_aqc_xchg_sw_fw_ver {
 	__le32 refused_by_fw;
 } __rte_packed_end;
 
+struct __rte_packed_begin nse_aqc_discover_cap_elem {
+	__le16 cap_id;		/* capability ID */
+	u8 major_ver;		/* currently, not used at all. */
+	u8 minor_ver;
+	union {
+		struct __rte_packed_begin {
+			__le32 val0;	/* depending on specific capability */
+			__le32 val1;
+			__le32 val2;
+		} __rte_packed_end;
+		struct __rte_packed_begin {
+			__le32 val32;
+			__le32 val64;
+		} __rte_packed_end;
+	};
+} __rte_packed_end;
+
+enum nse_aqc_discover_cap_elem_id {
+	NSE_AQC_CAP_ID_BASIC		= 0,
+	NSE_AQC_CAP_ID_VSI_SPACE,
+	NSE_AQC_CAP_ID_LANRXQ_SPACE,
+	NSE_AQC_CAP_ID_LANTXQ_SPACE,
+	NSE_AQC_CAP_ID_IRQ_SPACE,
+	NSE_AQC_CAP_ID_VF_SPACE,
+	NSE_AQC_CAP_ID_LAN_TX_CQ_SPACE,
+	NSE_AQC_CAP_ID_RDMA_QSET_SPACE,
+	NSE_AQC_CAP_ID_HW_PLATFORM,
+	NSE_AQC_CAP_ID_LINK_TYPES_SPEEDS,
+	NSE_AQC_CAP_ID_MAX,
+};
+
+/* struct for cmd: NSE_AQ_OPC_DISCOVER_FUNC_CAPS */
+struct __rte_packed_begin nse_aqc_discover_func_caps {
+	/*
+	 * Number of capability elements. For input, specify how many elements
+	 * can be written in caps[]. For output, the actual element count
+	 * written back by FW.
+	 */
+	__le32 count;
+	struct nse_aqc_discover_cap_elem caps[0];
+} __rte_packed_end;
+
+/* Capability elements that fit in an NSE_AQ_MAX_BUF_LEN response buffer. */
+#define NSE_AQC_DISCOVER_CAP_ELEMS_MAX \
+	((NSE_AQ_MAX_BUF_LEN - sizeof(__le32)) / \
+	 sizeof(struct nse_aqc_discover_cap_elem))
+
 enum nse_adminq_opc_category {
 	NSE_AQ_OPC_CATEGORY_BASIC	= 0x0,
 	NSE_AQ_OPC_CATEGORY_MISC	= 0x1,
@@ -111,6 +158,7 @@ enum nse_adminq_opc_category_basic_subcodes {
 	NSE_AQ_OPC_XCHG_SW_FW_VER		= 0x1,
 	NSE_AQ_OPC_PING_FW			= 0x2,
 	NSE_AQ_OPC_Q_SHUTDOWN			= 0x3,
+	NSE_AQ_OPC_DISCOVER_FUNC_CAPS		= 0x4,
 	NSE_AQ_OPC_CATEGORY_BASIC_MAX,
 };
 

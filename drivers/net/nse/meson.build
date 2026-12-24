@@ -7,6 +7,8 @@ sources = files(
         'nse_mem.c',
         'nse_aqm.c',
         'nse_fwmng.c',
+        'nse_hw_conf.c',
+        'nse_fw_conf.c',
 )
 
 deps += ['hash', 'net']

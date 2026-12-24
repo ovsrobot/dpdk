@@ -22,4 +22,9 @@ void nse_shutdown_adminq(struct nse_hw *hw, bool drv_unloading);
 int nse_init_hw(struct nse_hw *hw);
 void nse_deinit_hw(struct nse_hw *hw);
 
+bool nse_is_hw_static_fea_set(struct nse_hw *hw, unsigned int f);
+int nse_init_hw_conf(struct nse_hw *hw);
+bool nse_is_fw_fea_set(struct nse_hw *hw, unsigned int f);
+int nse_init_fw_conf(struct nse_hw *hw);
+
 #endif /* _NSE_COMMON_H_ */

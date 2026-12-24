@@ -7,6 +7,9 @@
 #include "nse_osdep.h"
 #include "nse_adminq.h"
 #include "nse_aqm.h"
+#include "nse_bitops.h"
+#include "nse_hw_conf.h"
+#include "nse_fw_conf.h"
 
 #define DRV_VERSION_MAJOR	0
 #define DRV_VERSION_MINOR	1
@@ -34,6 +37,81 @@ struct nse_bus_info {
 	u8 bus_num;
 };
 
+/* MAC types */
+enum nse_mac_type {
+	NSE_MAC_TYPE_UNKNOWN = 0,
+	NSE_MAC_TYPE_AMBER,
+	NSE_MAC_TYPE_MOONSTONE,
+};
+
+enum nse_pf_type {
+	NSE_PF_TYPE_NORMAL		= 0,
+	NSE_PF_TYPE_MH_DPU_PRIMARY	= 1,
+	NSE_PF_TYPE_MH_DPU_SECONDARY	= 2,
+	NSE_PF_TYPE_MAX,
+};
+
+struct nse_hw_func_caps {
+	bool func_caps_valid;	/* the whole struct contains valid data */
+
+	u8 hw_platform_valid;
+	u32 hw_platform;
+
+	/* basic info */
+	u8 pcore_id;
+	u8 pcore_pf_id;
+	u8 dma_id;
+	u8 dma_pf_id;
+	u8 chan_id;
+	u8 chan_pf_id;
+	u8 lan_id;
+	enum nse_pf_type pf_type;
+
+	u8 lan_bitmap;
+	u8 pcore_0_pf_bitmap;
+	u8 pcore_1_pf_bitmap;
+	u8 cur_pcore_pf_bitmap;
+
+	/* vsi space info */
+	u8 vsi_space_valid;
+	u8 first_vsi;
+	u8 last_vsi;
+
+	/* lan-rxq space info */
+	u8 lanrxq_space_valid;
+	u16 first_lanrxq;
+	u16 last_lanrxq;
+
+	/* lan-txq space info */
+	u8 lantxq_space_valid;
+	u16 first_lantxq;
+	u16 last_lantxq;
+
+	/* irq space info */
+	u8 irq_space_valid;
+	u16 first_irq;
+	u16 last_irq;
+
+	/* VF space info */
+	u8 vf_space_valid;
+	u8 first_vf;
+	u8 vf_num;	/* max VF supported */
+
+	/* lan-txcq space info */
+	u8 lan_txcq_space_valid;
+	u16 first_lan_txcq;
+	u16 last_lan_txcq;
+
+	/* rdma-qset space info */
+	u8 rdma_qset_space_valid;
+	u16 first_rdma_qset;
+	u16 last_rdma_qset;
+
+	u8 supported_link_types_speeds_from_fw;	/* if told by FW */
+	u32 supported_link_speeds;
+	u64 supported_link_types;
+};
+
 /* Port hardware description */
 struct nse_hw {
 	u8 *hw_addr;
@@ -47,6 +125,31 @@ struct nse_hw {
 	u16 subsystem_device_id;
 	u16 subsystem_vendor_id;
 	struct nse_bus_info bus;
+
+	enum nse_mac_type mac_type;
+
+	/* basic info from nse_hw_func_caps */
+	u8 pcore_id;
+	u8 pcore_pf_id;
+	u8 dma_id;
+	u8 dma_pf_id;
+	u8 chan_id;
+	u8 chan_pf_id;
+	u8 lan_id;
+	u8 lan_bitmap;
+	u8 cur_pcore_pf_bitmap;
+
+	enum nse_pf_type pf_type;
+	bool is_mh_dpu_secondary_pf;
+
+	/* have any sibling PF using the same Channel ? */
+	bool is_only_lan_in_chan;
+	/* have any sibling PF using the same DMA ? */
+	bool is_only_pf_in_dma;
+
+	struct nse_hw_func_caps func_caps;	/* function capabilities */
+	struct nse_hw_conf hw_conf;
+	struct nse_fw_conf fw_conf;
 
 	unsigned int probe_remove_state;
 
