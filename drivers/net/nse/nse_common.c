@@ -646,7 +646,7 @@ out:
 	return status;
 }
 
-static int
+int
 nse_aq_manage_mac_write(struct nse_hw *hw, const u8 *addr, u16 wflags, u8 wol_mpe)
 {
 	struct nse_aqc_manage_mac *buf = NULL;

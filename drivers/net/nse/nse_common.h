@@ -24,6 +24,8 @@ int nse_init_adminq(struct nse_hw *hw);
 void nse_shutdown_adminq(struct nse_hw *hw, bool drv_unloading);
 int nse_clean_rq_elem(struct nse_hw *hw, struct nse_rq_event_info *e,
 		      u16 *pending);
+int nse_aq_manage_mac_write(struct nse_hw *hw, const u8 *addr,
+			    u16 wflags, u8 wol_mpe);
 int nse_init_hw(struct nse_hw *hw);
 void nse_deinit_hw(struct nse_hw *hw);
 

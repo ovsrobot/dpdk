@@ -8,6 +8,7 @@
 #include <rte_interrupts.h>
 #include <rte_kvargs.h>
 #include <rte_log.h>
+#include <rte_tailq.h>
 
 #include "nse_osdep.h"
 #include "nse_devids.h"
@@ -16,6 +17,8 @@
 #include "nse_logs.h"
 #include "nse_common.h"
 #include "nse_ethdev.h"
+#include "nse_switch.h"
+#include "nse_fltr.h"
 #include "nse_lib.h"
 #include "nse_rxtx.h"
 
@@ -218,6 +221,265 @@ nse_init_mac_address(struct rte_eth_dev *dev)
 	rte_ether_addr_copy((struct rte_ether_addr *)hw->port_info->mac.lan_addr,
 			    &dev->data->mac_addrs[0]);
 	return 0;
+}
+
+/* Find out specific MAC filter */
+static struct nse_mac_filter *
+nse_find_mac_filter(struct nse_vsi *vsi, struct rte_ether_addr *macaddr)
+{
+	struct nse_mac_filter *f;
+
+	TAILQ_FOREACH(f, &vsi->main_vsi_mac_list, next) {
+		if (ether_addr_equal(macaddr, &f->mac_info.mac_addr))
+			return f;
+	}
+
+	return NULL;
+}
+
+static int
+nse_add_mac_filter(struct nse_vsi *vsi, struct rte_ether_addr *mac_addr)
+{
+	char mac_addr_str[RTE_ETHER_ADDR_FMT_SIZE];
+	struct nse_mac_filter *f = NULL;
+	struct nse_hw *hw = vsi->hw;
+	int ret = 0, status;
+
+	if (vsi->type != NSE_VSI_PF) {
+		nse_err(hw, "[%s] this func only for PF-main-VSI, not vsi_type=%d, idx=%d",
+			__func__, (int)vsi->type, vsi->idx);
+		return -EINVAL;
+	}
+
+	rte_ether_format_addr(mac_addr_str, RTE_ETHER_ADDR_FMT_SIZE, mac_addr);
+
+	/* If it's added and configured, return */
+	f = nse_find_mac_filter(vsi, mac_addr);
+	if (f) {
+		PMD_DRV_LOG(INFO, "This MAC filter for %s already exists.", mac_addr_str);
+		return 0;
+	}
+
+	f = rte_zmalloc(NULL, sizeof(*f), 0);
+	if (!f) {
+		PMD_DRV_LOG(ERR, "failed to allocate memory");
+		ret = -ENOMEM;
+		goto out;
+	}
+
+	/* Add the mac */
+	status = nse_fltr_add_mac(vsi, mac_addr->addr_bytes, NSE_FWD_TO_VSI);
+	if (status == NSE_ERR_ALREADY_EXISTS) {
+		nse_debug(hw, NSE_DBG_SW, "[%s] filter for MAC %s already exists",
+			  __func__, mac_addr_str);
+	} else if (status) {
+		PMD_DRV_LOG(ERR, "Failed to add MAC filter");
+		ret = -EINVAL;
+		goto out;
+	}
+
+	ether_addr_copy(&f->mac_info.mac_addr, mac_addr);
+	TAILQ_INSERT_TAIL(&vsi->main_vsi_mac_list, f, next);
+	vsi->main_vsi_mac_num++;
+
+	ret = 0;
+
+out:
+	if (ret && f)
+		rte_free(f);
+
+	return ret;
+}
+
+static int
+nse_remove_mac_filter(struct nse_vsi *vsi, struct rte_ether_addr *mac_addr)
+{
+	struct nse_hw *hw = vsi->hw;
+	struct nse_mac_filter *f;
+	int status;
+
+	if (vsi->type != NSE_VSI_PF) {
+		nse_err(hw, "[%s] this func only for PF-main-VSI, not vsi_type=%d, idx=%d",
+			__func__, (int)vsi->type, vsi->idx);
+		return -EINVAL;
+	}
+
+	/* Can't find it, return an error */
+	f = nse_find_mac_filter(vsi, mac_addr);
+	if (!f)
+		return 0;
+
+	/* remove the mac filter */
+	status = nse_fltr_remove_mac(vsi, (const u8 *)mac_addr->addr_bytes,
+				     NSE_FWD_TO_VSI);
+	if (status && status != NSE_ERR_DOES_NOT_EXIST) {
+		PMD_DRV_LOG(ERR, "Failed to remove MAC filter");
+		return -EINVAL;
+	}
+
+	/* Remove the mac addr from mac list */
+	TAILQ_REMOVE(&vsi->main_vsi_mac_list, f, next);
+	rte_free(f);
+	vsi->main_vsi_mac_num--;
+
+	return 0;
+}
+
+static int
+nse_macaddr_set(struct rte_eth_dev *dev, struct rte_ether_addr *mac_addr)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_vsi *vsi = pf->main_vsi;
+	struct nse_mac_filter *f;
+	u8 flags = 0;
+	int status;
+	int ret;
+
+	if (!is_valid_ether_addr(mac_addr)) {
+		PMD_DRV_LOG(ERR, "Tried to set invalid MAC address.");
+		return -EINVAL;
+	}
+
+	nse_info(hw, "[%s]: Start to set mac addr(" ETHER_ADDR_PRT_FMT ")",
+		 __func__, ETHER_ADDR_BYTES(mac_addr));
+
+	TAILQ_FOREACH(f, &vsi->main_vsi_mac_list, next) {
+		if (ether_addr_equal(&pf->dev_addr, &f->mac_info.mac_addr))
+			break;
+	}
+
+	if (f) {
+		ret = nse_remove_mac_filter(vsi, &f->mac_info.mac_addr);
+		if (ret) {
+			PMD_DRV_LOG(ERR, "Failed to delete mac filter, ret=%d", ret);
+			return -EIO;
+		}
+	}
+
+	ret = nse_add_mac_filter(vsi, mac_addr);
+	if (ret) {
+		PMD_DRV_LOG(ERR, "Failed to add mac filter, ret=%d", ret);
+		return -EIO;
+	}
+
+	ether_addr_copy(&pf->dev_addr, mac_addr);
+
+	flags = NSE_AQC_MAN_MAC_WFLAG_UPDATE_LMAC_ADDR;
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_MISC_SUPPORT_WOL))
+		flags |= NSE_AQC_MAN_MAC_WFLAG_UPDATE_WOL_ADDR;
+
+	status = nse_aq_manage_mac_write(hw, mac_addr->addr_bytes, flags, 0);
+	if (status)
+		PMD_DRV_LOG(ERR, "Failed to set manage mac, status=%d", status);
+
+	return 0;
+}
+
+/* Add a MAC address, and update filters */
+static int
+nse_macaddr_add(struct rte_eth_dev *dev, struct rte_ether_addr *mac_addr,
+		__rte_unused u32 index, __rte_unused u32 pool)
+{
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_vsi *vsi = pf->main_vsi;
+	int ret;
+
+	if (!is_valid_ether_addr(mac_addr))
+		return -EINVAL;
+
+	ret = nse_add_mac_filter(vsi, mac_addr);
+	if (ret)
+		PMD_DRV_LOG(ERR, "Failed to add MAC filter, ret=%d", ret);
+
+	return ret;
+}
+
+/* Remove a MAC address, and update filters */
+static void
+nse_macaddr_remove(struct rte_eth_dev *dev, u32 index)
+{
+	struct rte_eth_dev_data *data = dev->data;
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_vsi *vsi = pf->main_vsi;
+	struct rte_ether_addr *macaddr;
+	int ret;
+
+	macaddr = &data->mac_addrs[index];
+	ret = nse_remove_mac_filter(vsi, macaddr);
+	if (ret)
+		PMD_DRV_LOG(ERR, "Failed to remove MAC filter, ret=%d", ret);
+}
+
+static int
+nse_set_mc_addr_list(struct rte_eth_dev *dev,
+		     struct rte_ether_addr *mc_addr_set, u32 nb_mc_addr)
+{
+	u32 nb_old = 0, removed = 0, added = 0;
+	struct rte_ether_addr *old_addrs = NULL;
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_vsi *vsi = pf->main_vsi;
+	struct nse_mac_filter *f;
+	int ret, rollback_ret;
+	u32 i;
+
+	if (nb_mc_addr > NSE_MAIN_VSI_NUM_MACADDR_MAX)
+		return -ENOSPC;
+	if (nb_mc_addr != 0 && mc_addr_set == NULL)
+		return -EINVAL;
+
+	for (i = 0; i < nb_mc_addr; i++) {
+		if (!is_multicast_ether_addr(&mc_addr_set[i]) ||
+		    is_broadcast_ether_addr(&mc_addr_set[i]))
+			return -EINVAL;
+	}
+
+	if (vsi->main_vsi_mac_num != 0) {
+		old_addrs = rte_malloc(NULL,
+				       sizeof(*old_addrs) * vsi->main_vsi_mac_num, 0);
+		if (old_addrs == NULL)
+			return -ENOMEM;
+	}
+
+	TAILQ_FOREACH(f, &vsi->main_vsi_mac_list, next) {
+		if (is_multicast_ether_addr(&f->mac_info.mac_addr) &&
+		    !is_broadcast_ether_addr(&f->mac_info.mac_addr))
+			ether_addr_copy(&old_addrs[nb_old++],
+					&f->mac_info.mac_addr);
+	}
+
+	/* Replace the multicast list, preserving unicast and broadcast filters. */
+	for (; removed < nb_old; removed++) {
+		ret = nse_remove_mac_filter(vsi, &old_addrs[removed]);
+		if (ret)
+			goto rollback;
+	}
+
+	for (; added < nb_mc_addr; added++) {
+		ret = nse_add_mac_filter(vsi, &mc_addr_set[added]);
+		if (ret)
+			goto rollback;
+	}
+
+	rte_free(old_addrs);
+	return 0;
+
+rollback:
+	while (added != 0) {
+		rollback_ret = nse_remove_mac_filter(vsi, &mc_addr_set[--added]);
+		if (rollback_ret)
+			PMD_DRV_LOG(ERR, "Failed to roll back multicast addition: %d",
+				    rollback_ret);
+	}
+	while (removed != 0) {
+		rollback_ret = nse_add_mac_filter(vsi, &old_addrs[--removed]);
+		if (rollback_ret)
+			PMD_DRV_LOG(ERR, "Failed to roll back multicast removal: %d",
+				    rollback_ret);
+	}
+
+	rte_free(old_addrs);
+	return ret;
 }
 
 void
@@ -1627,6 +1889,10 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.dev_set_link_down = nse_dev_set_link_down,
 	.dev_infos_get = nse_dev_info_get,
 	.link_update = nse_link_update,
+	.mac_addr_set = nse_macaddr_set,
+	.mac_addr_add = nse_macaddr_add,
+	.mac_addr_remove = nse_macaddr_remove,
+	.set_mc_addr_list = nse_set_mc_addr_list,
 	.dev_supported_ptypes_get = nse_dev_supported_ptypes_get,
 	.rx_queue_start = nse_rx_queue_start,
 	.rx_queue_stop = nse_rx_queue_stop,

@@ -5,8 +5,14 @@
 #define _NSE_FLTR_H_
 
 int
+nse_fltr_add_mac(struct nse_vsi *vsi, const u8 *mac,
+		 enum nse_sw_fwd_act_type act_type);
+int
 nse_fltr_add_mac_and_broadcast(struct nse_vsi *vsi, const u8 *mac,
 			       enum nse_sw_fwd_act_type act_type);
+int
+nse_fltr_remove_mac(struct nse_vsi *vsi, const u8 *mac,
+		    enum nse_sw_fwd_act_type act_type);
 void
 nse_fltr_cfg_sw_lldp(struct nse_vsi *vsi, bool tx, bool create);
 void

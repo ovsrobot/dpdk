@@ -21,6 +21,7 @@ Features
 - Interrupt mode for RX
 - Link state information
 - Link status change events
+- MAC filtering
 
 Configuration
 -------------

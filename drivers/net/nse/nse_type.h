@@ -88,6 +88,7 @@ struct nse_pf {
 	struct nse_adapter *adapter;
 	struct rte_eth_dev_data *dev_data;
 	bool adapter_stopped;
+	struct rte_ether_addr dev_addr; /* PF device mac address */
 	nse_declare_bitmap(flags, NSE_PF_FLAGS_NBITS);
 	nse_declare_bitmap(state, NSE_STATE_NBITS);
 

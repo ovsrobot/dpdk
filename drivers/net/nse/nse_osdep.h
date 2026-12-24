@@ -49,9 +49,11 @@ typedef int64_t         s64;
 #define ether_addr_copy(x, y) memcpy(x, y, RTE_ETHER_ADDR_LEN)
 #define ether_addr_equal(x, y) rte_is_same_ether_addr((const struct rte_ether_addr *)x, \
 						      (const struct rte_ether_addr *)y)
+#define is_valid_ether_addr(x) rte_is_valid_assigned_ether_addr((const struct rte_ether_addr *)x)
 #define is_zero_ether_addr(x) rte_is_zero_ether_addr((const struct rte_ether_addr *)x)
 #define is_broadcast_ether_addr(x) rte_is_broadcast_ether_addr((const struct rte_ether_addr *)x)
 #define is_unicast_ether_addr(x) rte_is_unicast_ether_addr((const struct rte_ether_addr *)x)
+#define is_multicast_ether_addr(x) rte_is_multicast_ether_addr((const struct rte_ether_addr *)x)
 
 static inline uint32_t
 readl(volatile void *addr)

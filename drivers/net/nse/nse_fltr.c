@@ -72,6 +72,35 @@ nse_fltr_add_mac_to_list(struct nse_vsi *vsi, struct list_head *list,
 }
 
 /**
+ * nse_fltr_prepare_mac - add or remove MAC rule
+ * @vsi: pointer to VSI struct
+ * @mac: MAC address to add
+ * @act_type: act_type to be performed on filter match
+ * @mac_action: pointer to add or remove MAC function
+ */
+static int
+nse_fltr_prepare_mac(struct nse_vsi *vsi, const u8 *mac,
+		     enum nse_sw_fwd_act_type act_type,
+		     int (*mac_action)(struct nse_vsi *, struct list_head *))
+{
+	struct list_head tmp_list;
+	int status;
+
+	init_list_head(&tmp_list);
+
+	status = nse_fltr_add_mac_to_list(vsi, &tmp_list, mac, act_type);
+	if (status) {
+		nse_fltr_free_list(&tmp_list);
+		return status;
+	}
+
+	status = mac_action(vsi, &tmp_list);
+	nse_fltr_free_list(&tmp_list);
+
+	return status;
+}
+
+/**
  * nse_fltr_prepare_mac_and_broadcast - add or remove MAC and broadcast filter
  * @vsi: pointer to VSI struct
  * @mac: MAC address to add
@@ -114,11 +143,19 @@ nse_fltr_add_mac_list(struct nse_vsi *vsi, struct list_head *list)
 }
 
 static int
+nse_fltr_remove_mac_list(struct nse_vsi *vsi, struct list_head *list)
+{
+	if (!list || !vsi->hw)
+		return NSE_ERR_PARAM;
+
+	return nse_remove_rule_list(vsi->hw, list, RTE_BIT32(NSE_SW_LKUP_MAC));
+}
+
+static int
 nse_fltr_add_mac_flex(struct nse_vsi *vsi, const u8 *mac,
 		      enum nse_sw_fwd_act_type act_type)
 {
-	return nse_fltr_prepare_mac_and_broadcast(vsi, mac, act_type,
-						  nse_fltr_add_mac_list);
+	return nse_fltr_prepare_mac(vsi, mac, act_type, nse_fltr_add_mac_list);
 }
 
 static int
@@ -161,6 +198,27 @@ nse_fltr_add_mac_legacy(struct nse_vsi *vsi, const u8 *mac,
 
 		nse_err_s(hw, status, "[%s] Failed to add mac filter", __func__);
 	}
+
+	return status;
+}
+
+/**
+ * nse_fltr_add_mac - add single MAC filter
+ * @vsi: pointer to VSI struct
+ * @mac: MAC to add
+ * @act_type: act_type to be performed on filter match
+ */
+int
+nse_fltr_add_mac(struct nse_vsi *vsi, const u8 *mac,
+		 enum nse_sw_fwd_act_type act_type)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status = NSE_SUCCESS;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		status = nse_fltr_add_mac_flex(vsi, mac, act_type);
+	else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		status = nse_fltr_add_mac_legacy(vsi, mac, act_type);
 
 	return status;
 }
@@ -209,6 +267,43 @@ nse_fltr_remove_mac_legacy(struct nse_vsi *vsi, const u8 *mac,
 	return NSE_SUCCESS;
 }
 
+static int
+nse_fltr_remove_mac_flex(struct nse_vsi *vsi, const u8 *mac,
+			 enum nse_sw_fwd_act_type act_type)
+{
+	return nse_fltr_prepare_mac(vsi, mac, act_type,
+				    nse_fltr_remove_mac_list);
+}
+
+/**
+ * nse_fltr_remove_mac - remove MAC filter
+ * @vsi: pointer to VSI struct
+ * @mac: filter MAC to remove
+ * @act_type: act_type to remove
+ */
+int
+nse_fltr_remove_mac(struct nse_vsi *vsi, const u8 *mac,
+		    enum nse_sw_fwd_act_type act_type)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status = NSE_SUCCESS;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		status = nse_fltr_remove_mac_flex(vsi, mac, act_type);
+	else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		status = nse_fltr_remove_mac_legacy(vsi, mac, act_type);
+
+	return status;
+}
+
+static int
+nse_fltr_add_mac_and_broadcast_flex(struct nse_vsi *vsi, const u8 *mac,
+				    enum nse_sw_fwd_act_type act_type)
+{
+	return nse_fltr_prepare_mac_and_broadcast(vsi, mac, act_type,
+						  nse_fltr_add_mac_list);
+}
+
 /**
  * nse_fltr_add_mac_and_broadcast - add single MAC and broadcast
  * @vsi: pointer to VSI struct
@@ -223,7 +318,7 @@ nse_fltr_add_mac_and_broadcast(struct nse_vsi *vsi, const u8 *mac,
 	int status;
 
 	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
-		return nse_fltr_add_mac_flex(vsi, mac, act_type);
+		return nse_fltr_add_mac_and_broadcast_flex(vsi, mac, act_type);
 
 	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY)) {
 		u8 broadcast[ETH_ALEN] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
