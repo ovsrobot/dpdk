@@ -55,6 +55,12 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Updated Intel iavf driver.**
+
+  * Added Earliest TxTime First (ETF) offload, also known as Tx packet pacing,
+    advertised as ``RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP`` and available on
+    E830 adapters.
+
 
 Removed Items
 -------------
