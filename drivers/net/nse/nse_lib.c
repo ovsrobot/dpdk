@@ -13,6 +13,7 @@
 #include "nse_lib.h"
 #include "nse_common.h"
 #include "nse_hw_reg.h"
+#include "nse_vsi_vlan.h"
 
 const char *nse_vsi_type_str(enum nse_vsi_type vsi_type)
 {
@@ -878,6 +879,9 @@ nse_vsi_alloc(struct nse_pf *pf, enum nse_vsi_type vsi_type)
 
 	/* set fixed right after vsi allocated */
 	vsi->sw_conf.lan_tx_use_cq = pf->sw_conf.lan_tx_use_cq;
+
+	vsi->vlan_anti_spoof_on = 0;
+	vsi->vlan_filter_on = 1;
 
 	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_TDM_ONLY_HANDLE_L2TAG1))
 		vsi->vlan_tx_flag = NSE_VLAN_TX_FLAG_TAG_LOC_L2TAG1;
@@ -1819,7 +1823,7 @@ nse_free_vsi(struct nse_hw *hw, u16 vsi_handle, struct nse_vsi_ctx *vsi_ctx)
 	return status;
 }
 
-static int
+int
 nse_update_vsi(struct nse_hw *hw, u16 vsi_handle, struct nse_vsi_ctx *vsi_ctx)
 {
 	if (!nse_is_vsi_valid(hw, vsi_handle))
@@ -2152,6 +2156,8 @@ nse_vsi_setup(struct nse_pf *pf, enum nse_vsi_type type)
 
 	nse_vsi_map_rings_to_vectors_default(vsi);
 
+	nse_vsi_init_vlan_ops(vsi);
+
 	status = nse_cfg_vsi_lan(vsi);
 	if (status) {
 		nse_err_s(hw, status, "FAIL: cfg_vsi_lan()");
@@ -2387,4 +2393,164 @@ void nse_vsi_l2_ctrl_set_rx_bam(struct nse_vsi_ctx *ctx)
 void nse_vsi_l2_ctrl_clear_rx_bam(struct nse_vsi_ctx *ctx)
 {
 	ctx->info.rsw_per_vsi_l2ctxt &= cpu_to_le32(~NSE_AQ_VSI_L2_CTRL_FLAG_RSW_BAM);
+}
+
+void
+nse_vsi_ctx_set_vlan_antispoof(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.tpp_per_vsi_ctxt |= cpu_to_le32(NSE_AQ_VSI_SW_FLAG_TPP_VLAN_ANTI_SPOOF);
+}
+
+void
+nse_vsi_ctx_clear_vlan_antispoof(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.tpp_per_vsi_ctxt &= cpu_to_le32(~NSE_AQ_VSI_SW_FLAG_TPP_VLAN_ANTI_SPOOF);
+}
+
+void
+nse_vsi_ctx_set_vlan_rx_filter(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rpp_per_vsi_ctxt |= cpu_to_le32(NSE_AQ_VSI_SW_FLAG_RPP_RX_PRUNE);
+	ctx->info.tpp_per_vsi_ctxt |= cpu_to_le32(NSE_AQ_VSI_SW_FLAG_TPP_RX_PRUNE);
+}
+
+void
+nse_vsi_ctx_clear_vlan_rx_filter(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rpp_per_vsi_ctxt &= cpu_to_le32(~NSE_AQ_VSI_SW_FLAG_RPP_RX_PRUNE);
+	ctx->info.tpp_per_vsi_ctxt &= cpu_to_le32(~NSE_AQ_VSI_SW_FLAG_TPP_RX_PRUNE);
+}
+
+/**
+ * nse_vsi_l2_ctrl_set_rx_vaccept - turn on VACCEPT in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void
+nse_vsi_l2_ctrl_set_rx_vaccept(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt |= cpu_to_le32(NSE_AQ_VSI_L2_CTRL_FLAG_RSW_VACCEPT);
+}
+
+/**
+ * nse_vsi_l2_ctrl_clear_rx_vaccept - turn off VACCEPT in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void
+nse_vsi_l2_ctrl_clear_rx_vaccept(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt &= cpu_to_le32(~NSE_AQ_VSI_L2_CTRL_FLAG_RSW_VACCEPT);
+}
+
+/**
+ * nse_vsi_l2_ctrl_set_rx_aupe - turn on AUPE in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void
+nse_vsi_l2_ctrl_set_rx_aupe(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt |= cpu_to_le32(NSE_AQ_VSI_L2_CTRL_FLAG_RSW_AUPE);
+}
+
+/**
+ * nse_vsi_l2_ctrl_clear_rx_aupe - turn off AUPE in hardware legacy switcher mode
+ * @ctx: pointer to VSI ctx structure
+ */
+void
+nse_vsi_l2_ctrl_clear_rx_aupe(struct nse_vsi_ctx *ctx)
+{
+	ctx->info.rsw_per_vsi_l2ctxt &= cpu_to_le32(~NSE_AQ_VSI_L2_CTRL_FLAG_RSW_AUPE);
+}
+
+static int
+nse_vsi_add_vlan_zero_flex(struct nse_vsi *vsi)
+{
+	struct nse_vsi_vlan_ops *vlan_ops = nse_get_compat_vsi_vlan_ops(vsi);
+	struct nse_vlan vlan;
+	int err;
+
+	vlan = NSE_VLAN(vsi->pf->stag_ethertype, 0, 0);
+	err = vlan_ops->add_vlan(vsi, &vlan);
+	if (err && err != -EEXIST)
+		return err;
+
+	return 0;
+}
+
+static int
+nse_vsi_add_vlan_zero_legacy(struct nse_vsi *vsi)
+{
+	return nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_set_rx_aupe);
+}
+
+int
+nse_vsi_add_vlan_zero(struct nse_vsi *vsi)
+{
+	struct nse_hw *hw;
+	int err = 0;
+
+	if (!vsi)
+		return -EINVAL;
+
+	hw = vsi->hw;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		err = nse_vsi_add_vlan_zero_flex(vsi);
+	else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		err = nse_vsi_add_vlan_zero_legacy(vsi);
+
+	return err;
+}
+
+static int
+nse_vsi_del_vlan_zero_flex(struct nse_vsi *vsi)
+{
+	struct nse_vsi_vlan_ops *vlan_ops = nse_get_compat_vsi_vlan_ops(vsi);
+	struct nse_vlan vlan;
+	int err;
+
+	vlan = NSE_VLAN(vsi->pf->stag_ethertype, 0, 0);
+	err = vlan_ops->del_vlan(vsi, &vlan);
+	if (err && err != -EEXIST)
+		return err;
+
+	/* when deleting the last VLAN filter, make sure to disable the VLAN
+	 * promisc mode so the filter isn't left by accident
+	 */
+	err = nse_clear_vsi_promisc(vsi->hw, vsi->idx,
+				    NSE_MCAST_VLAN_PROMISC_BITS, 0);
+	if (err)
+		return err;
+
+	return 0;
+}
+
+static int
+nse_vsi_del_vlan_zero_legacy(struct nse_vsi *vsi)
+{
+	int err;
+
+	err = nse_vsi_update_switch(vsi, nse_vsi_l2_ctrl_clear_rx_aupe);
+	if (err)
+		return err;
+
+	return 0;
+}
+
+int
+nse_vsi_del_vlan_zero(struct nse_vsi *vsi)
+{
+	struct nse_hw *hw;
+	int err = 0;
+
+	if (!vsi)
+		return -EINVAL;
+
+	hw = vsi->hw;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		err = nse_vsi_del_vlan_zero_flex(vsi);
+	else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		err = nse_vsi_del_vlan_zero_legacy(vsi);
+
+	return err;
 }

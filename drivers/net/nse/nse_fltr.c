@@ -297,6 +297,222 @@ nse_fltr_remove_mac(struct nse_vsi *vsi, const u8 *mac,
 }
 
 static int
+nse_fltr_add_vlan_list(struct nse_vsi *vsi, struct list_head *list)
+{
+	return nse_add_vlan_rule(vsi->hw, list);
+}
+
+static int
+nse_fltr_remove_vlan_list(struct nse_vsi *vsi, struct list_head *list)
+{
+	return nse_remove_rule_list(vsi->hw, list,
+				     RTE_BIT32(NSE_SW_LKUP_VLAN));
+}
+
+static int
+nse_fltr_add_mac_vlan_list(struct nse_vsi *vsi, struct list_head *list)
+{
+	return nse_add_mac_vlan_rule(vsi->hw, list);
+}
+
+static int
+nse_fltr_remove_mac_vlan_list(struct nse_vsi *vsi, struct list_head *list)
+{
+	return nse_remove_rule_list(vsi->hw, list,
+				     RTE_BIT32(NSE_SW_LKUP_MAC_VLAN));
+}
+
+static int
+nse_fltr_add_vlan_to_list(struct nse_vsi *vsi, struct list_head *list,
+			  struct nse_vlan *vlan)
+{
+	struct nse_fltr_info info = { 0 };
+
+	info.sw_id = vsi->port_info->sw_id;
+	info.lkup_type = NSE_SW_LKUP_VLAN;
+	info.fltr_act = NSE_FWD_TO_VSI;
+	info.vsi_handle = vsi->idx;
+	info.l_data.vlan.vlan_id = vlan->vid;
+	info.l_data.vlan.tpid = vlan->tpid;
+	info.l_data.vlan.tpid_valid = true;
+
+	return nse_fltr_add_entry_to_list(&info, list);
+}
+
+static int
+nse_fltr_add_mac_vlan_to_list(struct nse_vsi *vsi, struct list_head *list,
+			      const u8 *mac, u16 vlan_id,
+			      enum nse_sw_fwd_act_type act_type)
+{
+	struct nse_fltr_info info = { 0 };
+
+	if (!is_valid_ether_addr(mac) ||
+	    is_broadcast_ether_addr(mac) || !vlan_id)
+		return NSE_ERR_PARAM;
+
+	info.sw_id = vsi->port_info->sw_id;
+	info.lkup_type = NSE_SW_LKUP_MAC_VLAN;
+	info.fltr_act = act_type;
+	info.vsi_handle = vsi->idx;
+	info.l_data.mac_vlan.vlan_id = vlan_id;
+	ether_addr_copy(info.l_data.mac_vlan.mac_addr, mac);
+
+	return nse_fltr_add_entry_to_list(&info, list);
+}
+
+static int
+nse_fltr_prepare_vlan(struct nse_vsi *vsi, struct nse_vlan *vlan,
+		      int (*vlan_action)(struct nse_vsi *, struct list_head *))
+{
+	struct list_head tmp_list;
+	int status;
+
+	init_list_head(&tmp_list);
+
+	status = nse_fltr_add_vlan_to_list(vsi, &tmp_list, vlan);
+	if (status) {
+		nse_fltr_free_list(&tmp_list);
+		return status;
+	}
+
+	status = vlan_action(vsi, &tmp_list);
+	nse_fltr_free_list(&tmp_list);
+
+	return status;
+}
+
+static int
+nse_fltr_prepare_mac_vlan(struct nse_vsi *vsi, const u8 *mac, u16 vlan_id,
+			  enum nse_sw_fwd_act_type act_type,
+			  int (*mac_vlan_action)(struct nse_vsi *,
+						 struct list_head *))
+{
+	struct list_head tmp_list;
+	int status;
+
+	init_list_head(&tmp_list);
+
+	status = nse_fltr_add_mac_vlan_to_list(vsi, &tmp_list, mac, vlan_id,
+					       act_type);
+	if (status) {
+		nse_fltr_free_list(&tmp_list);
+		return status;
+	}
+
+	status = mac_vlan_action(vsi, &tmp_list);
+	nse_fltr_free_list(&tmp_list);
+
+	return status;
+}
+
+static int
+nse_fltr_add_vlan_flex(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	return nse_fltr_prepare_vlan(vsi, vlan, nse_fltr_add_vlan_list);
+}
+
+static int
+nse_fltr_add_vlan_legacy(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	status = nse_legacy_sw_add_vlan(hw, vlan->vid, vsi->idx);
+	if (status && status != NSE_ERR_ALREADY_EXISTS) {
+		nse_err_s(hw, status,
+			  "[%s] Failed to add vlan filter", __func__);
+		return status;
+	} else if (status == NSE_ERR_ALREADY_EXISTS) {
+		nse_warn(hw,
+			 "[%s] vlan id(%d) is already added to vsi(%d)",
+			 __func__, vlan->vid, vsi->vsi_abs_num);
+	}
+
+	return NSE_SUCCESS;
+}
+
+/* Add a VLAN filter */
+int
+nse_fltr_add_vlan(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	struct nse_hw *hw = vsi->hw;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		return nse_fltr_add_vlan_flex(vsi, vlan);
+	else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return nse_fltr_add_vlan_legacy(vsi, vlan);
+
+	return NSE_SUCCESS;
+}
+
+/* Add a MAC VLAN filter */
+int
+nse_fltr_add_mac_vlan(struct nse_vsi *vsi, const u8 *mac, u16 vlan_id,
+		      enum nse_sw_fwd_act_type act_type)
+{
+	struct nse_hw *hw = vsi->hw;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return NSE_SUCCESS;
+
+	return nse_fltr_prepare_mac_vlan(vsi, mac, vlan_id, act_type,
+					 nse_fltr_add_mac_vlan_list);
+}
+
+static int
+nse_fltr_remove_vlan_flex(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	return nse_fltr_prepare_vlan(vsi, vlan, nse_fltr_remove_vlan_list);
+}
+
+static int
+nse_fltr_remove_vlan_legacy(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	status = nse_legacy_sw_remove_vlan(hw, vlan->vid, vsi->idx);
+	if (status && status != NSE_ERR_DOES_NOT_EXIST) {
+		nse_err_s(hw, status,
+			  "[%s] Failed to remove vlan filter", __func__);
+		return status;
+	} else if (status == NSE_ERR_DOES_NOT_EXIST) {
+		nse_warn(hw, "[%s] vlan id(%d) is not existed in vsi(%d)",
+			 __func__, vlan->vid, vsi->vsi_abs_num);
+	}
+
+	return NSE_SUCCESS;
+}
+
+/* Remove a VLAN filter */
+int
+nse_fltr_remove_vlan(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	struct nse_hw *hw = vsi->hw;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_FLEX))
+		return nse_fltr_remove_vlan_flex(vsi, vlan);
+	else if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return nse_fltr_remove_vlan_legacy(vsi, vlan);
+
+	return NSE_SUCCESS;
+}
+
+/* Remove a MAC VLAN filter */
+int
+nse_fltr_remove_mac_vlan(struct nse_vsi *vsi, const u8 *mac, u16 vlan_id,
+			 enum nse_sw_fwd_act_type act_type)
+{
+	struct nse_hw *hw = vsi->hw;
+
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_SWITCH_LEGACY))
+		return NSE_SUCCESS;
+
+	return nse_fltr_prepare_mac_vlan(vsi, mac, vlan_id, act_type,
+					 nse_fltr_remove_mac_vlan_list);
+}
+
+static int
 nse_fltr_add_mac_and_broadcast_flex(struct nse_vsi *vsi, const u8 *mac,
 				    enum nse_sw_fwd_act_type act_type)
 {

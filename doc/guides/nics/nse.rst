@@ -21,11 +21,12 @@ Features
 - Interrupt mode for RX
 - Link state information
 - Link status change events
-- MAC filtering
+- MAC/VLAN filtering
 - Promiscuous mode
 - Multicast mode
 - Port hardware statistics
 - Extended statistics
+- VLAN/QinQ stripping and inserting
 
 Configuration
 -------------

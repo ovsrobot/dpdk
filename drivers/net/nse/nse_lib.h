@@ -83,6 +83,8 @@ bool nse_is_vsi_valid(struct nse_hw *hw, u16 vsi_handle);
 u16 nse_get_hw_vsi_num(struct nse_hw *hw, u16 vsi_handle);
 struct nse_vsi_ctx *nse_get_vsi_ctx(struct nse_hw *hw, u16 vsi_handle);
 int nse_vsi_cfg_rx_max(struct nse_vsi *vsi, u32 rxmax);
+int nse_update_vsi(struct nse_hw *hw, u16 vsi_handle,
+		   struct nse_vsi_ctx *vsi_ctx);
 void nse_vsi_map_rings_to_vectors_default(struct nse_vsi *vsi);
 void nse_vsi_release_all(struct nse_pf *pf);
 void nse_vsi_dis_irq(struct nse_vsi *vsi);
@@ -98,5 +100,15 @@ void nse_vsi_l2_ctrl_set_rx_mpe(struct nse_vsi_ctx *ctx);
 void nse_vsi_l2_ctrl_clear_rx_mpe(struct nse_vsi_ctx *ctx);
 void nse_vsi_l2_ctrl_set_rx_bam(struct nse_vsi_ctx *ctx);
 void nse_vsi_l2_ctrl_clear_rx_bam(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_set_rx_vaccept(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_clear_rx_vaccept(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_set_rx_aupe(struct nse_vsi_ctx *ctx);
+void nse_vsi_l2_ctrl_clear_rx_aupe(struct nse_vsi_ctx *ctx);
+void nse_vsi_ctx_set_vlan_antispoof(struct nse_vsi_ctx *ctx);
+void nse_vsi_ctx_clear_vlan_antispoof(struct nse_vsi_ctx *ctx);
+void nse_vsi_ctx_set_vlan_rx_filter(struct nse_vsi_ctx *ctx);
+void nse_vsi_ctx_clear_vlan_rx_filter(struct nse_vsi_ctx *ctx);
+int nse_vsi_add_vlan_zero(struct nse_vsi *vsi);
+int nse_vsi_del_vlan_zero(struct nse_vsi *vsi);
 
 #endif /* !_NSE_LIB_H_ */

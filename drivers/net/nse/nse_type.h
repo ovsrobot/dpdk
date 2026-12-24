@@ -14,6 +14,7 @@
 #include "nse_fw_conf.h"
 #include "nse_lmac_phy.h"
 #include "nse_lan_tx_rx.h"
+#include "nse_vsi_vlan.h"
 
 #define DRV_VERSION_MAJOR	0
 #define DRV_VERSION_MINOR	1
@@ -336,6 +337,9 @@ struct nse_vlan {
 	u8 prio;
 };
 
+#define NSE_VLAN(tpid, vid, prio)	\
+	((struct nse_vlan){ tpid, vid, prio })
+
 /* VLAN filter structure */
 struct nse_vlan_filter_info {
 	struct nse_vlan vlan;
@@ -365,6 +369,11 @@ struct nse_vsi {
 	enum nse_vsi_type type; /* VSI types */
 	struct nse_vsi_sw_conf sw_conf;
 	u32 rxdid;
+
+	struct nse_vlan port_vlan_info; /* Port VLAN ID, QoS, and TPID */
+	struct nse_vsi_vlan_ops inner_vlan_ops;
+	struct nse_vsi_vlan_ops outer_vlan_ops;
+	u16 num_vlan;
 
 	struct nse_mac_filter_list main_vsi_mac_list; /* mac filter list */
 	u16 main_vsi_mac_num; /* Total mac number */
@@ -397,6 +406,8 @@ struct nse_vsi {
 	u16 idx; /* vsi_handle: SW index in hw->vsi_ctx, relative index in pf */
 	u16 nonvf_vsi_res_owner_id; /* from nse_nonvf_vsi_owner_id(), only for nonVF VSI */
 
+	u8 vlan_anti_spoof_on; /* The VLAN anti-spoofing enabled */
+	u8 vlan_filter_on; /* The VLAN filter enabled */
 	u8 vlan_tx_flag;
 
 	struct nse_tc_cfg tc_cfg;

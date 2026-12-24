@@ -31,6 +31,10 @@ nse_legacy_sw_add_mac(struct nse_hw *hw, const u8 *addr, u16 vsi_handle);
 int
 nse_legacy_sw_remove_mac(struct nse_hw *hw, const u8 *addr, u16 vsi_handle);
 int
+nse_legacy_sw_add_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle);
+int
+nse_legacy_sw_remove_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle);
+int
 nse_legacy_sw_add_ethtype(struct nse_hw *hw, u16 ethtype, u16 vsi_handle);
 int
 nse_legacy_sw_remove_ethtype(struct nse_hw *hw, u16 ethtype, u16 vsi_handle);

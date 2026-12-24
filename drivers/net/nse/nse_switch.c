@@ -1100,6 +1100,62 @@ int nse_add_eth_mac_rule(struct nse_hw *hw, struct list_head *em_list)
 }
 
 /**
+ * nse_add_vlan_rule - Add VLAN based filter rule
+ * @hw: pointer to the hardware structure
+ * @v_list: list of VLAN entries and forwarding information
+ */
+int
+nse_add_vlan_rule(struct nse_hw *hw, struct list_head *v_list)
+{
+	struct nse_fltr_list_entry *v_list_itr;
+	struct nse_lut_info *lut;
+
+	if (!v_list || !hw)
+		return NSE_ERR_PARAM;
+
+	lut = &hw->switch_info->lut_list[NSE_SW_LKUP_VLAN];
+	list_for_each_entry(v_list_itr, v_list, list_entry) {
+		if (v_list_itr->fltr_info.lkup_type != NSE_SW_LKUP_VLAN)
+			return NSE_ERR_PARAM;
+
+		v_list_itr->status = nse_add_rule_internal(hw, lut,
+							   v_list_itr);
+		if (v_list_itr->status)
+			return v_list_itr->status;
+	}
+
+	return NSE_SUCCESS;
+}
+
+/**
+ * nse_add_mac_vlan_rule - Add MAC and VLAN pair based filter rule
+ * @hw: pointer to the hardware structure
+ * @mv_list: list of MAC and VLAN filters
+ */
+int
+nse_add_mac_vlan_rule(struct nse_hw *hw, struct list_head *mv_list)
+{
+	struct nse_fltr_list_entry *mv_list_itr;
+	struct nse_lut_info *lut;
+
+	if (!mv_list || !hw)
+		return NSE_ERR_PARAM;
+
+	lut = &hw->switch_info->lut_list[NSE_SW_LKUP_MAC_VLAN];
+	list_for_each_entry(mv_list_itr, mv_list, list_entry) {
+		if (mv_list_itr->fltr_info.lkup_type != NSE_SW_LKUP_MAC_VLAN)
+			return NSE_ERR_PARAM;
+
+		mv_list_itr->status = nse_add_rule_internal(hw, lut,
+							    mv_list_itr);
+		if (mv_list_itr->status)
+			return mv_list_itr->status;
+	}
+
+	return NSE_SUCCESS;
+}
+
+/**
  * nse_rem_update_vsi_list
  * @hw: pointer to the hardware structure
  * @vsi_handle: VSI handle of the VSI to remove

@@ -21,6 +21,7 @@
 #include "nse_switch.h"
 #include "nse_fltr.h"
 #include "nse_lib.h"
+#include "nse_vsi_vlan.h"
 #include "nse_rxtx.h"
 
 #define NSE_HW_DEBUG_MASK_ARG		"hw_debug_mask"
@@ -1031,6 +1032,317 @@ rollback:
 	}
 
 	rte_free(old_addrs);
+	return ret;
+}
+
+/* Find out specific VLAN filter */
+static struct nse_vlan_filter *
+nse_find_vlan_filter(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	struct nse_vlan_filter *f;
+
+	TAILQ_FOREACH(f, &vsi->main_vsi_vlan_list, next) {
+		if (vlan->tpid == f->vlan_info.vlan.tpid &&
+		    vlan->vid == f->vlan_info.vlan.vid)
+			return f;
+	}
+
+	return NULL;
+}
+
+static int
+nse_add_vlan_filter(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	struct nse_vsi_vlan_ops *vlan_ops;
+	struct nse_hw *hw = vsi->hw;
+	struct nse_vlan_filter *f;
+	int ret = 0;
+
+	if (vsi->type != NSE_VSI_PF) {
+		nse_err(hw, "[%s] this func only for PF-main-VSI, not vsi_type=%d, idx=%d",
+			__func__, (int)vsi->type, vsi->idx);
+		return -EINVAL;
+	}
+
+	if (!nse_validate_vlan(vsi, vlan))
+		return -EINVAL;
+
+	if (vlan->vid > RTE_ETHER_MAX_VLAN_ID)
+		return -EINVAL;
+
+	/* If it's added and configured, return. */
+	f = nse_find_vlan_filter(vsi, vlan);
+	if (f) {
+		PMD_DRV_LOG(INFO, "This VLAN filter already exists.");
+		return 0;
+	}
+
+	if (!vsi->vlan_anti_spoof_on && !vsi->vlan_filter_on)
+		return 0;
+
+	f = rte_zmalloc(NULL, sizeof(*f), 0);
+	if (!f) {
+		PMD_DRV_LOG(ERR, "failed to allocate memory");
+		return -ENOMEM;
+	}
+
+	vlan_ops = nse_get_compat_vsi_vlan_ops(vsi);
+
+	/* Add the vlan */
+	ret = vlan_ops->add_vlan(vsi, vlan);
+	if (ret) {
+		PMD_DRV_LOG(ERR, "Failed to add VLAN filter, ret=%d", ret);
+		rte_free(f);
+		return ret;
+	}
+
+	f->vlan_info.vlan.tpid = vlan->tpid;
+	f->vlan_info.vlan.vid = vlan->vid;
+	TAILQ_INSERT_TAIL(&vsi->main_vsi_vlan_list, f, next);
+	vsi->main_vsi_vlan_num++;
+
+	return 0;
+}
+
+static int
+nse_remove_vlan_filter(struct nse_vsi *vsi, struct nse_vlan *vlan)
+{
+	struct nse_vsi_vlan_ops *vlan_ops;
+	struct nse_hw *hw = vsi->hw;
+	struct nse_vlan_filter *f;
+	int ret;
+
+	if (vsi->type != NSE_VSI_PF) {
+		nse_err(hw, "[%s] this func only for PF-main-VSI, not vsi_type=%d, idx=%d",
+			__func__, (int)vsi->type, vsi->idx);
+		return -EINVAL;
+	}
+
+	if (!nse_validate_vlan(vsi, vlan))
+		return -EINVAL;
+
+	if (vlan->vid > RTE_ETHER_MAX_VLAN_ID)
+		return -EINVAL;
+
+	/* Can't find it, return an error */
+	f = nse_find_vlan_filter(vsi, vlan);
+	if (!f)
+		return -ENOENT;
+
+	vlan_ops = nse_get_compat_vsi_vlan_ops(vsi);
+
+	ret = vlan_ops->del_vlan(vsi, vlan);
+	if (ret) {
+		PMD_DRV_LOG(ERR, "Failed to remove VLAN filter, ret=%d", ret);
+		return -EINVAL;
+	}
+
+	/* Remove the vlan id from vlan list */
+	TAILQ_REMOVE(&vsi->main_vsi_vlan_list, f, next);
+	rte_free(f);
+	vsi->main_vsi_vlan_num--;
+
+	return 0;
+}
+
+static int
+nse_vlan_filter_set(struct rte_eth_dev *dev, uint16_t vlan_id, int on)
+{
+	struct nse_vlan vlan = NSE_VLAN(RTE_ETHER_TYPE_VLAN, vlan_id, 0);
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_vsi *vsi = pf->main_vsi;
+	int ret;
+
+	PMD_INIT_FUNC_TRACE();
+
+	/**
+	 * Vlan 0 is the generic filter for untagged packets
+	 * and can't be removed or added by user.
+	 */
+	if (vlan_id == 0)
+		return 0;
+
+	if (on) {
+		ret = nse_add_vlan_filter(vsi, &vlan);
+		if (ret)
+			PMD_DRV_LOG(ERR, "Failed to add vlan filter, ret=%d", ret);
+	} else {
+		ret = nse_remove_vlan_filter(vsi, &vlan);
+		if (ret)
+			PMD_DRV_LOG(ERR, "Failed to remove vlan filter, ret=%d", ret);
+	}
+
+	return ret;
+}
+
+/* Configure vlan filter on or off */
+static int
+nse_vsi_config_vlan_filter(struct nse_vsi *vsi, bool on)
+{
+	struct nse_vsi_vlan_ops *vlan_ops = nse_get_compat_vsi_vlan_ops(vsi);
+	struct nse_hw *hw = vsi->hw;
+	int ret;
+
+	if (on)
+		ret = vlan_ops->ena_rx_filtering(vsi);
+	else
+		ret = vlan_ops->dis_rx_filtering(vsi);
+
+	if (ret) {
+		nse_err(hw, "[%s] FAIL: %s(vsi idx=%d)",
+			__func__, on ? "ena_rx_filtering" : "dis_rx_filtering",
+			vsi->idx);
+		return -EIO;
+	}
+
+	/* consist with other drivers, allow untagged packet when vlan filter on */
+	if (on)
+		ret = nse_vsi_add_vlan_zero(vsi);
+	else
+		ret = nse_vsi_del_vlan_zero(vsi);
+
+	return ret;
+}
+
+static int
+nse_vsi_config_vlan_outer_stripping(struct nse_vsi *vsi, bool ena)
+{
+	int ret;
+
+	if (ena)
+		ret = nse_vsi_ena_outer_stripping(vsi,
+						  vsi->pf->stag_ethertype);
+	else
+		ret = nse_vsi_dis_outer_stripping(vsi);
+
+	return ret;
+}
+
+static int
+nse_vsi_config_vlan_inner_stripping(struct nse_vsi *vsi, bool ena)
+{
+	int ret;
+
+	if (ena)
+		ret = nse_vsi_ena_inner_stripping(vsi, ETH_P_8021Q);
+	else
+		ret = nse_vsi_dis_inner_stripping(vsi);
+
+	return ret;
+}
+
+static int
+nse_vlan_offload_set(struct rte_eth_dev *dev, int mask)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	struct rte_eth_rxmode *rxmode;
+	int ret;
+
+	rxmode = &dev->data->dev_conf.rxmode;
+
+	if (mask & RTE_ETH_VLAN_FILTER_MASK) {
+		if (rxmode->offloads & RTE_ETH_RX_OFFLOAD_VLAN_FILTER)
+			ret = nse_vsi_config_vlan_filter(vsi, true);
+		else
+			ret = nse_vsi_config_vlan_filter(vsi, false);
+		if (ret)
+			return ret;
+	}
+
+	if (mask & RTE_ETH_VLAN_STRIP_MASK) {
+		if (rxmode->offloads & RTE_ETH_RX_OFFLOAD_VLAN_STRIP)
+			ret = nse_vsi_config_vlan_outer_stripping(vsi, true);
+		else
+			ret = nse_vsi_config_vlan_outer_stripping(vsi, false);
+		if (ret)
+			return ret;
+	}
+
+	if (mask & RTE_ETH_QINQ_STRIP_MASK) {
+		if (rxmode->offloads & RTE_ETH_RX_OFFLOAD_QINQ_STRIP)
+			ret = nse_vsi_config_vlan_inner_stripping(vsi, true);
+		else
+			ret = nse_vsi_config_vlan_inner_stripping(vsi, false);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int
+nse_vlan_pvid_set(struct rte_eth_dev *dev, uint16_t pvid, int on)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	struct rte_eth_dev_data *data = dev->data;
+	struct nse_vlan port_vlan = { 0 };
+	struct nse_hw *hw = nse_dev_hw(dev);
+	int ret = 0;
+
+	if (!nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_TDM_SUPPORT_PVID)) {
+		nse_err(hw, "[%s] BAD: this mac_type does not support port-based VLAN",
+			__func__);
+		return -ENOTSUP;
+	}
+
+	if (on) {
+		if (!pvid)
+			return -EINVAL;
+
+		port_vlan.tpid = vsi->pf->stag_ethertype;
+		port_vlan.vid = pvid;
+		port_vlan.prio = 0;
+
+		ret = nse_vsi_set_outer_port_vlan(vsi, &port_vlan);
+		if (ret) {
+			nse_err(hw, "[%s] FAIL: vsi_set_outer_port_vlan(), ret=%d",
+				__func__, ret);
+			return ret;
+		}
+
+		vsi->vlan_tx_flag = NSE_VLAN_TX_FLAG_TAG_LOC_L2TAG1;
+
+		if (data->dev_conf.rxmode.offloads &
+		    (RTE_ETH_RX_OFFLOAD_VLAN_STRIP | RTE_ETH_RX_OFFLOAD_QINQ_STRIP))
+			nse_vsi_ena_inner_stripping(vsi, ETH_P_8021Q);
+		else
+			nse_vsi_dis_inner_stripping(vsi);
+
+		if (data->dev_conf.txmode.offloads &
+		    (RTE_ETH_TX_OFFLOAD_VLAN_INSERT | RTE_ETH_TX_OFFLOAD_QINQ_INSERT))
+			nse_vsi_ena_inner_insertion(vsi, ETH_P_8021Q);
+	} else {
+		/* this is a trick before calling the following functions .... */
+		vsi->info.stag_port_based = 0;
+		vsi->info.stag_port_based_tci = 0;
+
+		if (data->dev_conf.rxmode.offloads &
+		    (RTE_ETH_RX_OFFLOAD_VLAN_STRIP | RTE_ETH_RX_OFFLOAD_QINQ_STRIP)) {
+			nse_vsi_ena_outer_stripping(vsi, vsi->pf->stag_ethertype);
+
+			if (data->dev_conf.rxmode.offloads &
+			    RTE_ETH_RX_OFFLOAD_QINQ_STRIP)
+				nse_vsi_ena_inner_stripping(vsi, ETH_P_8021Q);
+		} else {
+			nse_vsi_dis_outer_stripping(vsi);
+			nse_vsi_dis_inner_stripping(vsi);
+		}
+
+		if (data->dev_conf.txmode.offloads &
+		    (RTE_ETH_TX_OFFLOAD_VLAN_INSERT | RTE_ETH_TX_OFFLOAD_QINQ_INSERT)) {
+			nse_vsi_ena_outer_insertion(vsi, vsi->pf->stag_ethertype);
+
+			vsi->vlan_tx_flag = NSE_VLAN_TX_FLAG_TAG_LOC_L2TAG2;
+
+			if (data->dev_conf.txmode.offloads &
+			    RTE_ETH_TX_OFFLOAD_QINQ_INSERT)
+				nse_vsi_ena_inner_insertion(vsi, ETH_P_8021Q);
+		} else {
+			nse_vsi_dis_outer_insertion(vsi);
+			nse_vsi_dis_inner_insertion(vsi);
+		}
+	}
+
 	return ret;
 }
 
@@ -2050,7 +2362,7 @@ nse_dev_start(struct rte_eth_dev *dev)
 	struct nse_vsi *vsi = ad->pf.main_vsi;
 	struct nse_pf *pf = &ad->pf;
 	u32 max_frame_size;
-	int ret;
+	int mask, ret;
 
 	if (!vsi)
 		return -ENODEV;
@@ -2071,6 +2383,14 @@ nse_dev_start(struct rte_eth_dev *dev)
 	ret = nse_start_queues(dev);
 	if (ret)
 		return ret;
+
+	mask = RTE_ETH_VLAN_STRIP_MASK | RTE_ETH_VLAN_FILTER_MASK |
+		RTE_ETH_QINQ_STRIP_MASK;
+	ret = nse_vlan_offload_set(dev, mask);
+	if (ret) {
+		PMD_DRV_LOG(ERR, "Unable to set VLAN offload, ret=%d", ret);
+		return ret;
+	}
 
 	pf->adapter_stopped = false;
 
@@ -2533,6 +2853,9 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.mac_addr_add = nse_macaddr_add,
 	.mac_addr_remove = nse_macaddr_remove,
 	.set_mc_addr_list = nse_set_mc_addr_list,
+	.vlan_filter_set = nse_vlan_filter_set,
+	.vlan_offload_set = nse_vlan_offload_set,
+	.vlan_pvid_set = nse_vlan_pvid_set,
 	.promiscuous_enable = nse_promisc_enable,
 	.promiscuous_disable = nse_promisc_disable,
 	.allmulticast_enable = nse_allmulti_enable,

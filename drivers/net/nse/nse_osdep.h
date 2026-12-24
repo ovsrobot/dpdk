@@ -106,6 +106,11 @@ writeq(uint64_t value, volatile void *addr)
 #define ETH_P_8021AD     0x88A8
 #endif
 
+#define VLAN_PRIO_MASK		0xe000 /* Priority Code Point */
+#define VLAN_PRIO_SHIFT		13
+#define VLAN_CFI_MASK		0x1000 /* Canonical Format Indicator */
+#define VLAN_VID_MASK		0x0fff /* VLAN Identifier */
+
 #ifndef ETH_P_LLDP
 #define ETH_P_LLDP       0x88CC
 #endif

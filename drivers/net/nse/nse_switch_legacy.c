@@ -343,6 +343,83 @@ nse_legacy_sw_sync_vlan_table(struct nse_hw *hw)
 	return status;
 }
 
+int
+nse_legacy_sw_add_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle)
+{
+	struct nse_legacy_switch *sw = NULL;
+	int status = NSE_ERR_MAX_LIMIT;
+	u16 hw_vsi_id;
+	u32 i;
+
+	if (!hw)
+		return NSE_ERR_BAD_PTR;
+
+	sw = hw->legacy_switch;
+	if (!sw) {
+		nse_err(hw, "[%s] legacy switch info is NULL", __func__);
+		return NSE_ERR_BAD_PTR;
+	}
+
+	if (!nse_is_vsi_valid(hw, vsi_handle)) {
+		nse_err(hw, "[%s] invalid vsi handle", __func__);
+		return NSE_ERR_PARAM;
+	}
+
+	hw_vsi_id = nse_get_hw_vsi_num(hw, vsi_handle);
+
+	nse_acquire_lock(&sw->vlan_tbl_lock);
+
+	/* If found, update the VSI list. */
+	for (i = 0; i < sw->num_vlan_entries; i++) {
+		if (!(sw->vlan_table[i].state & NSE_FLTR_STATE_IN_USE))
+			continue;
+
+		if (vid != sw->vlan_table[i].vid)
+			continue;
+
+		if (!(sw->vlan_table[i].vsi_list & BIT_ULL(hw_vsi_id))) {
+			sw->vlan_table[i].state |= NSE_FLTR_STATE_MODIFIED;
+			sw->vlan_table[i].vsi_list |= BIT_ULL(hw_vsi_id);
+
+			nse_debug(hw, NSE_DBG_SW,
+				  "Start to update vlan fltr into legacy switch:");
+			nse_debug(hw, NSE_DBG_SW,
+				  "\t vlan id: %d, vlan entry idx: %d, vsi_list: 0x%x, new vsi: %d",
+				  vid, i, sw->vlan_table[i].vsi_list, hw_vsi_id);
+
+			status = nse_legacy_sw_sync_vlan_table(hw);
+		} else {
+			status = NSE_ERR_ALREADY_EXISTS;
+		}
+
+		goto unlock;
+	}
+
+	/* Not found, allocate a free entry. */
+	for (i = 0; i < sw->num_vlan_entries; i++) {
+		if (sw->vlan_table[i].state & NSE_FLTR_STATE_IN_USE)
+			continue;
+
+		sw->vlan_table[i].state |= NSE_FLTR_STATE_MODIFIED |
+					   NSE_FLTR_STATE_IN_USE;
+		sw->vlan_table[i].vid = vid;
+		sw->vlan_table[i].vsi_list |= BIT_ULL(hw_vsi_id);
+
+		nse_debug(hw, NSE_DBG_SW,
+			  "Start to add a new vlan fltr into legacy switch:");
+		nse_debug(hw, NSE_DBG_SW,
+			  "\t vlan id: %d, vlan entry idx: %d, vsi_list: 0x%x, new vsi: %d",
+			  vid, i, sw->vlan_table[i].vsi_list, hw_vsi_id);
+
+		status = nse_legacy_sw_sync_vlan_table(hw);
+		goto unlock;
+	}
+
+unlock:
+	nse_release_lock(&sw->vlan_tbl_lock);
+	return status;
+}
+
 static int
 nse_legacy_sw_replay_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle)
 {
@@ -364,7 +441,7 @@ nse_legacy_sw_replay_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle)
 			continue;
 
 		sw->vlan_table[i].state |= NSE_FLTR_STATE_MODIFIED;
-		sw->vlan_table[i].vsi_list |= BIT(hw_vsi_id);
+		sw->vlan_table[i].vsi_list |= BIT_ULL(hw_vsi_id);
 
 		nse_debug(hw, NSE_DBG_SW,
 			  "Start to replay vlan fltr into legacy switch:");
@@ -383,7 +460,7 @@ nse_legacy_sw_replay_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle)
 		sw->vlan_table[i].state |= NSE_FLTR_STATE_MODIFIED |
 					   NSE_FLTR_STATE_IN_USE;
 		sw->vlan_table[i].vid = vid;
-		sw->vlan_table[i].vsi_list |= BIT(hw_vsi_id);
+		sw->vlan_table[i].vsi_list |= BIT_ULL(hw_vsi_id);
 
 		nse_debug(hw, NSE_DBG_SW,
 			  "Start to replay a new vlan fltr into legacy switch:");
@@ -399,7 +476,7 @@ unlock:
 	return status;
 }
 
-static int
+int
 nse_legacy_sw_remove_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle)
 {
 	struct nse_legacy_switch *sw = hw->legacy_switch;
@@ -416,7 +493,7 @@ nse_legacy_sw_remove_vlan(struct nse_hw *hw, u16 vid, u16 vsi_handle)
 		if (vid != sw->vlan_table[i].vid)
 			continue;
 
-		if (!(sw->vlan_table[i].vsi_list & BIT(hw_vsi_id)))
+		if (!(sw->vlan_table[i].vsi_list & BIT_ULL(hw_vsi_id)))
 			continue;
 
 		/* Found with VLAN ID and HW VSI ID, sync it. */
@@ -728,7 +805,7 @@ nse_legacy_sw_get_vlan_list_by_vsi(struct nse_legacy_switch *sw,
 		if (!(sw->vlan_table[i].state & NSE_FLTR_STATE_IN_USE))
 			continue;
 
-		if (!(sw->vlan_table[i].vsi_list & BIT(hw_vsi_id)))
+		if (!(sw->vlan_table[i].vsi_list & BIT_ULL(hw_vsi_id)))
 			continue;
 
 		list_itr = rte_zmalloc(NULL, sizeof(*list_itr), 0);

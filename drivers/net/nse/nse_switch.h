@@ -165,6 +165,8 @@ void nse_cleanup_sw_fltr_mgmt(struct nse_hw *hw);
 
 int nse_add_mac_rule(struct nse_hw *hw, struct list_head *m_list);
 int nse_add_eth_mac_rule(struct nse_hw *hw, struct list_head *em_list);
+int nse_add_vlan_rule(struct nse_hw *hw, struct list_head *v_list);
+int nse_add_mac_vlan_rule(struct nse_hw *hw, struct list_head *mv_list);
 int nse_remove_rule_list(struct nse_hw *hw, struct list_head *list,
 			 u32 allowed_types);
 void nse_remove_vsi_fltr_rule(struct nse_hw *hw, u16 vsi_handle);
