@@ -142,6 +142,33 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 }
 
 static int
+nse_init_mac_address(struct rte_eth_dev *dev)
+{
+	struct nse_hw *hw = nse_dev_hw(dev);
+
+	if (!rte_is_unicast_ether_addr((struct rte_ether_addr *)hw->port_info->mac.lan_addr)) {
+		PMD_INIT_LOG(ERR, "Invalid MAC address");
+		return -EINVAL;
+	}
+
+	rte_ether_addr_copy((struct rte_ether_addr *)hw->port_info->mac.lan_addr,
+			    (struct rte_ether_addr *)hw->port_info->mac.perm_addr);
+
+	dev->data->mac_addrs = rte_zmalloc(NULL,
+					   sizeof(struct rte_ether_addr) *
+					   NSE_MAIN_VSI_NUM_MACADDR_MAX, 0);
+	if (!dev->data->mac_addrs) {
+		PMD_INIT_LOG(ERR,
+			     "Failed to allocate memory to store mac address");
+		return -ENOMEM;
+	}
+	/* store it to dev data */
+	rte_ether_addr_copy((struct rte_ether_addr *)hw->port_info->mac.lan_addr,
+			    &dev->data->mac_addrs[0]);
+	return 0;
+}
+
+static int
 nse_dev_init(struct rte_eth_dev *dev, void *param)
 {
 	struct nse_adapter_init_param *init_param = (struct nse_adapter_init_param *)param;
@@ -186,9 +213,20 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		     hw->fw_ver.mini_ver,
 		     hw->fw_ver.build_ver);
 
+	ret = nse_init_mac_address(dev);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: init_mac_address(), ret=%d", ret);
+		goto err_deinit_hw;
+	}
+
 	hw->probe_remove_state = 0;
 
 	return 0;
+
+err_deinit_hw:
+	nse_deinit_hw(hw);
+
+	return ret;
 }
 
 static int

@@ -122,8 +122,16 @@ struct nse_hw_func_caps {
 	u64 supported_link_types;
 };
 
+struct nse_mac_info {
+	u8 lan_addr[ETH_ALEN];
+	u8 perm_addr[ETH_ALEN];
+	u8 port_addr[ETH_ALEN];
+	u8 wol_addr[ETH_ALEN];
+};
+
 struct nse_port_info {
 	struct nse_hw *hw;		/* back pointer to HW instance */
+	struct nse_mac_info mac;
 	struct nse_lmac_phy_info lmac_phy_info;
 };
 

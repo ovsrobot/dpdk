@@ -691,7 +691,17 @@ nse_sq_cmd_is_need_retry(u8 opc_category, u8 opc_subcode,
 	*retry_times = NSE_SQ_CMD_RETRY_TIMES_DFLT;
 	*retry_interval_us = NSE_SQ_CMD_RETRY_INTERVAL_US_DFLT;
 
-	if (opc_category == NSE_AQ_OPC_CATEGORY_LMAC_PHY) {
+	if (opc_category == NSE_AQ_OPC_CATEGORY_MISC) {
+		switch (opc_subcode) {
+		case NSE_AQ_OPC_MANAGE_MAC_READ:
+		case NSE_AQ_OPC_MANAGE_MAC_WRITE:
+			ret = true;
+			*retry_times = NSE_SQ_CMD_RETRY_TIMES_MAX;
+			break;
+		default:
+			break;
+		}
+	} else if (opc_category == NSE_AQ_OPC_CATEGORY_LMAC_PHY) {
 		switch (opc_subcode) {
 		case NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG:
 			ret = true;

@@ -156,6 +156,30 @@ struct __rte_packed_begin nse_aqc_discover_func_caps {
 	((NSE_AQ_MAX_BUF_LEN - sizeof(__le32)) / \
 	 sizeof(struct nse_aqc_discover_cap_elem))
 
+enum nse_aqc_man_mac_addr_type {
+	NSE_AQC_MAN_MAC_ADDR_TYPE_FACTORY	= 0,
+	NSE_AQC_MAN_MAC_ADDR_TYPE_LMAC,
+	NSE_AQC_MAN_MAC_ADDR_TYPE_WOL,
+	NSE_AQC_MAN_MAC_ADDR_TYPE_MAX,
+};
+
+struct __rte_packed_begin nse_aqc_manage_mac_item {
+	u8 mac_addr[ETH_ALEN];
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_MANAGE_MAC_READ */
+/* struct for cmd: NSE_AQ_OPC_MANAGE_MAC_WRITE */
+struct __rte_packed_begin nse_aqc_manage_mac {
+	u8 lan_id;
+	u8 wol_mpe;
+	__le16 wflags;
+	struct nse_aqc_manage_mac_item addrs[NSE_AQC_MAN_MAC_ADDR_TYPE_MAX];
+} __rte_packed_end;
+
+#define NSE_AQC_MAN_MAC_WFLAG_UPDATE_LMAC_ADDR		BIT(0)
+#define NSE_AQC_MAN_MAC_WFLAG_UPDATE_WOL_ADDR		BIT(1)
+#define NSE_AQC_MAN_MAC_WFLAG_UPDATE_WOL_MPE		BIT(2)
+
 struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg_type1 {
 	nse_aqc_generic_common_hdr_t hdr;
 	u8 rw;
@@ -244,6 +268,12 @@ enum nse_adminq_opc_category_basic_subcodes {
 	NSE_AQ_OPC_Q_SHUTDOWN			= 0x3,
 	NSE_AQ_OPC_DISCOVER_FUNC_CAPS		= 0x4,
 	NSE_AQ_OPC_CATEGORY_BASIC_MAX,
+};
+
+enum nse_adminq_opc_category_misc_subcodes {
+	NSE_AQ_OPC_MANAGE_MAC_READ		= 0x2,
+	NSE_AQ_OPC_MANAGE_MAC_WRITE		= 0x3,
+	NSE_AQ_OPC_CATEGORY_MISC_MAX,
 };
 
 enum nse_adminq_opc_category_switch_subcodes {

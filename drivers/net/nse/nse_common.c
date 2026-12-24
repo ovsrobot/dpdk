@@ -404,12 +404,94 @@ nse_clear_pf_cfg(struct nse_hw *hw)
 	return nse_aq_send_cmd(hw, &desc, NULL, 0);
 }
 
+static int
+nse_aq_manage_mac_read(struct nse_hw *hw, struct nse_aqc_manage_mac *buf)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_MISC,
+			      NSE_AQ_OPC_MANAGE_MAC_READ);
+
+	buf->lan_id = hw->lan_id;
+
+	return nse_aq_send_cmd(hw, &desc, buf, sizeof(*buf));
+}
+
+static int
+nse_manage_mac_read(struct nse_hw *hw, u8 *factory_addr)
+{
+	struct nse_aqc_manage_mac *buf = NULL;
+	int status;
+
+	buf = rte_calloc(NULL, 1, sizeof(*buf), 0);
+	if (!buf) {
+		status = NSE_ERR_NOMEM;
+		goto out;
+	}
+
+	status = nse_aq_manage_mac_read(hw, buf);
+	if (status)
+		goto out;
+
+	/* return address value into OUTPUT arguments if not NULL */
+	if (factory_addr)
+		memcpy(factory_addr,
+		       buf->addrs[NSE_AQC_MAN_MAC_ADDR_TYPE_FACTORY].mac_addr,
+		       ETH_ALEN);
+
+out:
+	if (buf != NULL)
+		rte_free(buf);
+
+	return status;
+}
+
+static int
+nse_aq_manage_mac_write(struct nse_hw *hw, const u8 *addr, u16 wflags, u8 wol_mpe)
+{
+	struct nse_aqc_manage_mac *buf = NULL;
+	struct nse_aq_desc desc;
+	int status;
+
+	if (!addr) {
+		status = NSE_ERR_PARAM;
+		goto out;
+	}
+
+	buf = rte_calloc(NULL, 1, sizeof(*buf), 0);
+	if (!buf) {
+		status = NSE_ERR_NOMEM;
+		goto out;
+	}
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_MISC,
+			      NSE_AQ_OPC_MANAGE_MAC_WRITE);
+
+	buf->lan_id = hw->lan_id;
+	buf->wflags = cpu_to_le16(wflags);
+	buf->wol_mpe = wol_mpe;
+
+	memcpy(buf->addrs[NSE_AQC_MAN_MAC_ADDR_TYPE_LMAC].mac_addr,
+	       addr, ETH_ALEN);
+	memcpy(buf->addrs[NSE_AQC_MAN_MAC_ADDR_TYPE_WOL].mac_addr,
+	       addr, ETH_ALEN);
+
+	status = nse_aq_send_cmd(hw, &desc, buf, sizeof(*buf));
+
+out:
+	if (buf != NULL)
+		rte_free(buf);
+
+	return status;
+}
+
 /**
  * nse_init_hw - main hardware initialization routine
  * @hw: pointer to the hardware structure
  */
 int nse_init_hw(struct nse_hw *hw)
 {
+	u8 factory_addr[ETH_ALEN];
 	int status;
 
 	PMD_INIT_FUNC_TRACE();
@@ -480,6 +562,38 @@ int nse_init_hw(struct nse_hw *hw)
 	if (status) {
 		nse_err_s(hw, status, "FAIL to init lmac phy");
 		goto err_free_port_info;
+	}
+
+	/* Get MAC information */
+	status = nse_manage_mac_read(hw, factory_addr);
+	if (status) {
+		nse_err_s(hw, status, "FAIL to read manage MAC");
+		goto err_free_port_info;
+	}
+
+	if (rte_is_valid_assigned_ether_addr((struct rte_ether_addr *)factory_addr) &&
+	    !hw->is_mh_dpu_secondary_pf)
+		memcpy(hw->port_info->mac.perm_addr, factory_addr, ETH_ALEN);
+	else
+		rte_eth_random_addr(hw->port_info->mac.perm_addr);
+
+	memcpy(hw->port_info->mac.lan_addr, hw->port_info->mac.perm_addr, ETH_ALEN);
+
+	/* set LAN/WoL address to HW */
+	if (!hw->is_mh_dpu_secondary_pf) {
+		u16 wflags;
+
+		wflags = NSE_AQC_MAN_MAC_WFLAG_UPDATE_LMAC_ADDR;
+		if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_MISC_SUPPORT_WOL))
+			wflags |= NSE_AQC_MAN_MAC_WFLAG_UPDATE_WOL_ADDR;
+
+		status = nse_aq_manage_mac_write(hw, hw->port_info->mac.lan_addr,
+						 wflags, 0);
+		if (status) {
+			nse_err_s(hw, status,
+				  "FAIL to write manage MAC to set LAN/WoL address");
+			goto err_free_port_info;
+		}
 	}
 
 	return NSE_SUCCESS;

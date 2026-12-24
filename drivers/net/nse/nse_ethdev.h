@@ -16,4 +16,23 @@ struct nse_adapter {
 	struct nse_hw hw;
 };
 
+static inline struct nse_adapter *
+nse_dev_adapter(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = dev->data->dev_private;
+
+	return ad;
+}
+
+static inline struct nse_hw *
+nse_dev_hw(struct rte_eth_dev *dev)
+{
+	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct nse_hw *hw = &ad->hw;
+
+	return hw;
+}
+
+#define NSE_MAIN_VSI_NUM_MACADDR_MAX		64
+
 #endif /* _NSE_ETHDEV_H_ */

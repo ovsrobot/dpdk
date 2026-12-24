@@ -11,6 +11,7 @@
 #include <rte_spinlock.h>
 #include <rte_byteorder.h>
 #include <rte_malloc.h>
+#include <rte_ether.h>
 #include <rte_io.h>
 
 typedef uint8_t         u8;
@@ -37,6 +38,9 @@ typedef int64_t         s64;
 #define le16_to_cpu(a) rte_le_to_cpu_16(a)
 #define le32_to_cpu(c) rte_le_to_cpu_32(c)
 #define le64_to_cpu(k) rte_le_to_cpu_64(k)
+
+#define ETH_ALEN	RTE_ETHER_ADDR_LEN
+
 
 static inline uint32_t
 readl(volatile void *addr)
