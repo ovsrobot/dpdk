@@ -156,6 +156,20 @@ struct __rte_packed_begin nse_aqc_discover_func_caps {
 	((NSE_AQ_MAX_BUF_LEN - sizeof(__le32)) / \
 	 sizeof(struct nse_aqc_discover_cap_elem))
 
+/* struct for cmd: NSE_AQ_OPC_FW_LLDP_AGENT_GET_STATUS */
+struct __rte_packed_begin nse_aqc_fw_lldp_agent_get_status {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 status;
+} __rte_packed_end;
+
+#define FW_LLDP_AGENT_NVM_DEFAULT_RUN	0x100
+
+/* struct for cmd: NSE_AQ_OPC_FW_LLDP_AGENT_START_STOP */
+struct __rte_packed_begin nse_aqc_fw_lldp_agent_start_stop {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 start_or_stop;	/* 1 for start, 0 for stop. */
+} __rte_packed_end;
+
 enum nse_aqc_man_mac_addr_type {
 	NSE_AQC_MAN_MAC_ADDR_TYPE_FACTORY	= 0,
 	NSE_AQC_MAN_MAC_ADDR_TYPE_LMAC,
@@ -179,6 +193,33 @@ struct __rte_packed_begin nse_aqc_manage_mac {
 #define NSE_AQC_MAN_MAC_WFLAG_UPDATE_LMAC_ADDR		BIT(0)
 #define NSE_AQC_MAN_MAC_WFLAG_UPDATE_WOL_ADDR		BIT(1)
 #define NSE_AQC_MAN_MAC_WFLAG_UPDATE_WOL_MPE		BIT(2)
+
+/* struct for cmd: NSE_AQ_OPC_PSR_SET_CTRL */
+struct __rte_packed_begin nse_aqc_psr_set_ctrl {
+	nse_aqc_generic_common_hdr_t hdr;
+	__le32 flags;
+	u8 ctrl_type;
+	u8 dis_or_en;
+	__le16 port_or_etype;
+} __rte_packed_end;
+
+#define NSE_AQC_PSR_SET_CTRL_FLAG_RPSR	BIT(0)
+#define NSE_AQC_PSR_SET_CTRL_FLAG_TPSR	BIT(1)
+
+enum nse_aqc_psr_ctrl_type {
+	NSE_AQC_PSR_CTRL_TYPE_TS_ET,		/* ts_et_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_MPLS_ALT,		/* mpls_alt */
+	NSE_AQC_PSR_CTRL_TYPE_GRE,		/* gre_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_VXLAN_UDP,	/* vxlan_udp_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_ALIVXLAN_UDP,	/* alivxlan_udp_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_VXLAN_GPE_UDP,	/* gpe_udp_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_GENEVE_UDP,	/* geneve_udp_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_MPLS_UDP,		/* mpls_udp_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_TS_UDP,		/* ts_udp_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_NSH,		/* nsh_ctrl */
+	NSE_AQC_PSR_CTRL_TYPE_RFC1071,		/* rfc1071_ctrl, only in RPSR */
+	NSE_AQC_PSR_CTRL_TYPE_MAX,
+};
 
 struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg_type1 {
 	nse_aqc_generic_common_hdr_t hdr;
@@ -247,6 +288,22 @@ struct __rte_packed_begin nse_aqc_lmac_get_set_basic_cfg {
 	};
 } __rte_packed_end;
 
+/* struct for cmd: NSE_AQ_OPC_SET_TSO_HSB */
+struct __rte_packed_begin nse_aqc_set_tso_hsb {
+	nse_aqc_generic_common_hdr_t hdr;
+	u8 reg_id;
+	u8 pad[3];
+	__le32 hsb_lsb;
+	__le32 hsb_msb;
+} __rte_packed_end;
+
+/* struct for cmd: NSE_AQ_OPC_CONF_TDM_LEGACY_WB_MODE */
+struct __rte_packed_begin nse_aqc_conf_tdm_legacy_wb_mode {
+	nse_aqc_generic_common_hdr_t hdr;
+	u32 rw; /* 1 for read, 0 for write */
+	u32 val;
+} __rte_packed_end;
+
 enum nse_adminq_opc_category {
 	NSE_AQ_OPC_CATEGORY_BASIC	= 0x0,
 	NSE_AQ_OPC_CATEGORY_MISC	= 0x1,
@@ -267,12 +324,17 @@ enum nse_adminq_opc_category_basic_subcodes {
 	NSE_AQ_OPC_PING_FW			= 0x2,
 	NSE_AQ_OPC_Q_SHUTDOWN			= 0x3,
 	NSE_AQ_OPC_DISCOVER_FUNC_CAPS		= 0x4,
+	NSE_AQ_OPC_QUERY_STAG_TYPE		= 0x7,
+	NSE_AQ_OPC_FW_LLDP_AGENT_GET_STATUS	= 0x10,
+	NSE_AQ_OPC_FW_LLDP_AGENT_START_STOP	= 0x11,
 	NSE_AQ_OPC_CATEGORY_BASIC_MAX,
 };
 
 enum nse_adminq_opc_category_misc_subcodes {
 	NSE_AQ_OPC_MANAGE_MAC_READ		= 0x2,
 	NSE_AQ_OPC_MANAGE_MAC_WRITE		= 0x3,
+
+	NSE_AQ_OPC_PSR_SET_CTRL			= 0x20,
 	NSE_AQ_OPC_CATEGORY_MISC_MAX,
 };
 
@@ -285,6 +347,12 @@ enum nse_adminq_opc_category_switch_subcodes {
 enum nse_adminq_opc_category_lmac_phy_subcodes {
 	NSE_AQ_OPC_LMAC_GET_SET_BASIC_CFG		= 0x0,
 	NSE_AQ_OPC_CATEGORY_LMAC_PHY_MAX,
+};
+
+enum nse_adminq_opc_category_lan_subcodes {
+	NSE_AQ_OPC_SET_TSO_HSB				= 0xB,
+	NSE_AQ_OPC_CONF_TDM_LEGACY_WB_MODE		= 0x16,
+	NSE_AQ_OPC_CATEGORY_LAN_MAX,
 };
 
 #define NSE_SQ_CMD_RETRY_INTERVAL_US_MAX	100000	/* 100 ms */

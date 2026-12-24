@@ -61,3 +61,12 @@ be passed as part of EAL arguments. For example,
 - ``force_ephy_ftype`` (default **0**)
 
   Force the EPHY FTYPE mode.
+
+- ``lan_tx_use_cq`` (default **1**)
+
+  Use LAN Tx completion queues for Tx descriptor writeback.
+
+- ``lan_tx_use_cq_for_vf`` (default **0**)
+
+  Use LAN Tx completion queues for VF traffic. Requires
+  ``lan_tx_use_cq=1``.

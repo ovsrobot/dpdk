@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2015 - 2026 Beijing WangXun Technology Co., Ltd. */
 
+#include "ethdev_driver.h"
+
 #include "nse_osdep.h"
 #include "nse_devids.h"
 #include "nse_hw_reg.h"
@@ -9,6 +11,7 @@
 #include "nse_logs.h"
 #include "nse_fwmng.h"
 #include "nse_common.h"
+#include "nse_ethdev.h"
 
 static int nse_set_mac_type(struct nse_hw *hw)
 {
@@ -615,4 +618,327 @@ void nse_deinit_hw(struct nse_hw *hw)
 	}
 
 	nse_shutdown_adminq(hw, true);
+}
+
+static void nse_init_pf_resource_space_info(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	/* we already did the check in nse_sanity_check_caps() */
+	pf->vsi_space_start = hw->func_caps.first_vsi;
+	pf->vsi_space_size = hw->func_caps.last_vsi -
+			     hw->func_caps.first_vsi + 1;
+
+	pf->lan_rxq_space_start = hw->func_caps.first_lanrxq;
+	pf->lan_rxq_space_size = hw->func_caps.last_lanrxq -
+				 hw->func_caps.first_lanrxq + 1;
+
+	pf->lan_txq_space_start = hw->func_caps.first_lantxq;
+	pf->lan_txq_space_size = hw->func_caps.last_lantxq -
+				 hw->func_caps.first_lantxq + 1;
+
+	if (hw->func_caps.lan_txcq_space_valid) {
+		pf->lan_txcq_space_valid = 1;
+		pf->lan_txcq_space_start = hw->func_caps.first_lan_txcq;
+		pf->lan_txcq_space_size = hw->func_caps.last_lan_txcq -
+					  hw->func_caps.first_lan_txcq + 1;
+	}
+
+	/* 4096 / 1024 = 4 */
+	pf->rss_lut_start = pf->lan_rxq_space_start * NSE_RXQ_RSS_LUT_SCALE;
+	pf->rss_lut_size = pf->lan_rxq_space_size * NSE_RXQ_RSS_LUT_SCALE;
+
+	pf->irq_space_start = hw->func_caps.first_irq;
+	pf->irq_space_size = hw->func_caps.last_irq -
+			     hw->func_caps.first_irq + 1;
+}
+
+static int nse_init_pf_sw_conf(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	struct nse_pf_sw_conf *conf;
+
+	conf = &pf->sw_conf;
+	memset(conf, 0, sizeof(*conf));
+
+	conf->lan_tx_use_cq = hw->devargs.lan_tx_use_cq;
+	conf->lan_tx_use_cq_for_vf = hw->devargs.lan_tx_use_cq_for_vf;
+	if (conf->lan_tx_use_cq_for_vf && !conf->lan_tx_use_cq)
+		conf->lan_tx_use_cq_for_vf = 0;
+	if (nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_TDM_ONLY_CQ_WB)) {
+		conf->lan_tx_use_cq = 1;
+		conf->lan_tx_use_cq_for_vf = 1;
+	}
+
+	/* sanity check */
+	if (conf->lan_tx_use_cq &&
+	    (!pf->lan_txcq_space_valid || !pf->lan_txcq_space_size)) {
+		nse_err(hw, "[%s]LAN-CQ is used, but LAN-CQ space not available", __func__);
+		return NSE_ERR_NOT_SUP;
+	}
+
+	return 0;
+}
+
+static int nse_aq_query_stag_type(struct nse_hw *hw, u16 *stag_ethertype)
+{
+	struct nse_aq_desc desc;
+	int status;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_BASIC,
+			      NSE_AQ_OPC_QUERY_STAG_TYPE);
+
+	status = nse_aq_send_cmd(hw, &desc, NULL, 0);
+	if (!status)
+		*stag_ethertype = le32_to_cpu(desc.param0);
+
+	return status;
+}
+
+static int nse_determine_stag_type(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	int status;
+
+	status = nse_aq_query_stag_type(hw, &pf->stag_ethertype);
+	if (!status) {
+		if (pf->stag_ethertype != ETH_P_8021Q &&
+		    pf->stag_ethertype != ETH_P_8021AD)
+			status = NSE_ERR_NOT_SUP;
+	}
+
+	if (status)
+		nse_err_s(hw, status, "FAIL: determine_stag_type()");
+
+	return status;
+}
+
+static int nse_aq_lan_set_tso_hsb(struct nse_hw *hw, u64 dma_addr)
+{
+	struct nse_aqc_set_tso_hsb cmd_buf = {};
+	struct nse_aq_desc desc;
+	u32 val32;
+
+	dma_addr >>= 12; /* 4KB boundary */
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_LAN, NSE_AQ_OPC_SET_TSO_HSB);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_buf.hdr, NSE_VSI_INVAL_ID);
+
+	cmd_buf.reg_id = hw->pcore_pf_id;
+
+	val32 = (dma_addr & UINT32_MAX);
+	cmd_buf.hsb_lsb = cpu_to_le32(val32);
+
+	val32 = (dma_addr >> 32);
+	cmd_buf.hsb_msb = cpu_to_le32(val32);
+
+	return nse_aq_send_cmd(hw, &desc, &cmd_buf, sizeof(cmd_buf));
+}
+
+static void nse_lan_deinit_tso_hsb(struct nse_pf *pf)
+{
+	pf->tso_hsb_usable = false;
+	if (pf->tso_hsb.va)
+		nse_free_dma_mem(&pf->tso_hsb);
+
+	memset(&pf->tso_hsb, 0, sizeof(pf->tso_hsb));
+}
+
+static void nse_lan_init_tso_hsb(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	u64 tso_hsb_size = 512 * 1024;
+
+	memset(&pf->tso_hsb, 0, sizeof(pf->tso_hsb));
+
+	if (nse_alloc_dma_mem(&pf->tso_hsb, tso_hsb_size)) {
+		nse_info(hw, "FAIL to alloc tso_hsb, disable TSO for all VSI of this PF");
+		goto fail;
+	}
+
+	if (nse_aq_lan_set_tso_hsb(hw, pf->tso_hsb.pa)) {
+		nse_info(hw, "FAIL to set tso_hsb to HW, disable TSO for all VSI of this PF");
+		goto fail;
+	}
+
+	pf->tso_hsb_usable = true;
+	return;
+
+fail:
+	nse_lan_deinit_tso_hsb(pf);
+}
+
+static int
+nse_aq_psr_set_ctrl(struct nse_hw *hw, struct nse_aqc_psr_set_ctrl *cmd_buf)
+{
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_MISC, NSE_AQ_OPC_PSR_SET_CTRL);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_buf->hdr, NSE_VSI_INVAL_ID);
+
+	return nse_aq_send_cmd(hw, &desc, cmd_buf, sizeof(*cmd_buf));
+}
+
+static void nse_udp_tunnels_init(struct nse_pf *pf)
+{
+	struct nse_aqc_psr_set_ctrl psr_cmd_buf;
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	if (!nse_is_hw_static_fea_set(hw, NSE_HW_STATIC_FEA_PSR_SUPPORT_TNL) ||
+				      hw->is_mh_dpu_secondary_pf)
+		return;
+
+	memset(&psr_cmd_buf, 0, sizeof(psr_cmd_buf));
+	psr_cmd_buf.flags = cpu_to_le32(NSE_AQC_PSR_SET_CTRL_FLAG_RPSR |
+					NSE_AQC_PSR_SET_CTRL_FLAG_TPSR);
+	psr_cmd_buf.dis_or_en = 0; /* dis = 0 */
+	psr_cmd_buf.ctrl_type = NSE_AQC_PSR_CTRL_TYPE_VXLAN_UDP;
+	if (pf->vxlan_port)
+		psr_cmd_buf.port_or_etype = cpu_to_le16(pf->vxlan_port);
+	else
+		psr_cmd_buf.port_or_etype = cpu_to_le16(4789); /*default*/
+	nse_aq_psr_set_ctrl(hw, &psr_cmd_buf);
+
+	psr_cmd_buf.ctrl_type = NSE_AQC_PSR_CTRL_TYPE_VXLAN_GPE_UDP;
+	if (pf->vxlan_gpe_port)
+		psr_cmd_buf.port_or_etype = cpu_to_le16(pf->vxlan_gpe_port);
+	else
+		psr_cmd_buf.port_or_etype = cpu_to_le16(4790); /*default*/
+	nse_aq_psr_set_ctrl(hw, &psr_cmd_buf);
+
+	psr_cmd_buf.ctrl_type = NSE_AQC_PSR_CTRL_TYPE_GENEVE_UDP;
+	if (pf->geneve_port)
+		psr_cmd_buf.port_or_etype = cpu_to_le16(pf->geneve_port);
+	else
+		psr_cmd_buf.port_or_etype = cpu_to_le16(6081); /*default*/
+	nse_aq_psr_set_ctrl(hw, &psr_cmd_buf);
+}
+
+static void nse_lan_set_tdm_legacy_wb_mode(struct nse_pf *pf)
+{
+	struct nse_aqc_conf_tdm_legacy_wb_mode cmd = {};
+	struct nse_hw *hw = nse_pf_hw(pf);
+	struct nse_aq_desc desc;
+	int status;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_LAN,
+			      NSE_AQ_OPC_CONF_TDM_LEGACY_WB_MODE);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd.hdr, NSE_VSI_INVAL_ID);
+
+	cmd.rw = 0; /* for write */
+	cmd.val = cpu_to_le32(1); /* enable */
+
+	status = nse_aq_send_cmd(hw, &desc, &cmd, sizeof(cmd));
+	if (status)
+		nse_warn(hw, "%s fail, status=%d, tdm wb perf may be lower a little bit",
+			 __func__, status);
+}
+
+static int nse_aq_fw_lldp_agent_get_status(struct nse_hw *hw, u32 *st)
+{
+	struct nse_aqc_fw_lldp_agent_get_status cmd_data = {};
+	struct nse_aq_desc desc;
+	int ret;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_BASIC,
+			      NSE_AQ_OPC_FW_LLDP_AGENT_GET_STATUS);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data.hdr, NSE_VSI_INVAL_ID);
+
+	ret = nse_aq_send_cmd(hw, &desc, &cmd_data, sizeof(cmd_data));
+	if (!ret)
+		*st = le32_to_cpu(cmd_data.status);
+
+	return ret;
+}
+
+static int nse_aq_fw_lldp_agent_start_stop(struct nse_hw *hw, bool start)
+{
+	struct nse_aqc_fw_lldp_agent_start_stop cmd_data = {};
+	struct nse_aq_desc desc;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_BASIC,
+			      NSE_AQ_OPC_FW_LLDP_AGENT_START_STOP);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_data.hdr, NSE_VSI_INVAL_ID);
+
+	if (start)
+		cmd_data.start_or_stop = cpu_to_le32(1);
+	else
+		cmd_data.start_or_stop = cpu_to_le32(0);
+
+	return nse_aq_send_cmd(hw, &desc, &cmd_data, sizeof(cmd_data));
+}
+
+static void nse_init_pf_fw_opt_features(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+	u32 st = 0;
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s]probe_remove_state=0x%X",
+		  __func__, hw->probe_remove_state);
+
+	if (hw->probe_remove_state != NSE_PROBE_REMOVE_STATE_IN_PROBE)
+		return;
+
+	if (!nse_is_fw_fea_set(hw, NSE_FW_FEA_SUPPORT_LLDP))
+		return;
+
+	nse_debug(hw, NSE_DBG_SYS, "handle fw-lldp");
+
+	if (!(nse_aq_fw_lldp_agent_get_status(hw, &st))) {
+		nse_debug(hw, NSE_DBG_SYS, "fw-lldp-agent status=0x%X", st);
+		if (st & FW_LLDP_AGENT_NVM_DEFAULT_RUN)
+			nse_set_bit(NSE_PF_FW_LLDP_AGENT_DFLT_ENA, pf->flags);
+	}
+
+	nse_aq_fw_lldp_agent_start_stop(hw, false); /* stop */
+}
+
+static void nse_deinit_pf_fw_opt_features(struct nse_pf *pf)
+{
+	struct nse_hw *hw = nse_pf_hw(pf);
+
+	nse_debug(hw, NSE_DBG_SYS, "[%s]probe_remove_state=0x%X",
+		  __func__, hw->probe_remove_state);
+
+	if (hw->probe_remove_state != NSE_PROBE_REMOVE_STATE_IN_REMOVE)
+		return;
+
+	if (!nse_is_fw_fea_set(hw, NSE_FW_FEA_SUPPORT_LLDP))
+		return;
+
+	/* resume fw-lldp-agent after DPDK unloaded */
+	if (nse_is_bit_set(NSE_PF_FW_LLDP_AGENT_DFLT_ENA, pf->flags))
+		nse_aq_fw_lldp_agent_start_stop(hw, true);
+}
+
+int nse_init_pf(struct nse_pf *pf)
+{
+	int status = NSE_SUCCESS;
+
+	nse_zero_bitmap(pf->flags, NSE_PF_FLAGS_NBITS);
+
+	nse_init_pf_resource_space_info(pf);
+
+	status = nse_init_pf_sw_conf(pf);
+	if (status)
+		return status;
+
+	status = nse_determine_stag_type(pf);
+	if (status)
+		return status;
+
+	nse_lan_init_tso_hsb(pf);
+	nse_udp_tunnels_init(pf);
+
+	nse_lan_set_tdm_legacy_wb_mode(pf);
+
+	nse_init_pf_fw_opt_features(pf);
+
+	return NSE_SUCCESS;
+}
+
+void nse_deinit_pf(struct nse_pf *pf)
+{
+	nse_lan_deinit_tso_hsb(pf);
+	nse_deinit_pf_fw_opt_features(pf);
 }

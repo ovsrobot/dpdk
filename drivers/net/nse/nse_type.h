@@ -7,6 +7,7 @@
 #include "nse_osdep.h"
 #include "nse_adminq.h"
 #include "nse_aqm.h"
+#include "nse_mem.h"
 #include "nse_bitops.h"
 #include "nse_hw_conf.h"
 #include "nse_fw_conf.h"
@@ -24,6 +25,51 @@
 
 #define NSE_VSI_INVAL_ID	0xFFFF
 
+enum nse_pf_flags {
+	NSE_PF_FW_LLDP_AGENT_DFLT_ENA,	/* FW-LLDP-agent default running from NVM setting */
+	NSE_PF_FLAGS_NBITS		/* must be last */
+};
+
+struct nse_pf_sw_conf {
+	/* fixed, only set at init time, not changed after */
+	bool lan_tx_use_cq;
+	bool lan_tx_use_cq_for_vf;
+};
+
+struct nse_pf {
+	struct nse_adapter *adapter;
+	nse_declare_bitmap(flags, NSE_PF_FLAGS_NBITS);
+
+	struct nse_pf_sw_conf sw_conf;
+
+	u16 stag_ethertype;
+	u16 vxlan_port;
+	u16 vxlan_gpe_port;
+	u16 geneve_port;
+
+	u16 vsi_space_start;
+	u16 vsi_space_size;
+
+	u16 lan_rxq_space_start;
+	u16 lan_rxq_space_size;
+	u16 lan_txq_space_start;
+	u16 lan_txq_space_size;
+	u16 lan_txcq_space_start;
+	u16 lan_txcq_space_size;
+	u16 lan_txcq_space_valid;
+
+	u16 rss_lut_start;
+	u16 rss_lut_size;
+
+	u16 irq_space_start;
+	u16 irq_space_size;
+
+	struct nse_dma_mem tso_hsb;
+	bool tso_hsb_usable;
+};
+
+#define NSE_RXQ_RSS_LUT_SCALE	4
+
 enum nse_probe_remove_state {
 	NSE_PROBE_REMOVE_STATE_IN_PROBE  = 1,  /* in probe_first, not probe_again */
 	NSE_PROBE_REMOVE_STATE_IN_REMOVE = 2,
@@ -38,6 +84,8 @@ struct nse_devargs {
 	u32 loopback_mode;
 	u32 req_fec_from_user;
 	u32 force_ephy_ftype;
+	bool lan_tx_use_cq;
+	bool lan_tx_use_cq_for_vf;
 };
 
 /* Bus parameters */

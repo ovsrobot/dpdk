@@ -19,6 +19,8 @@
 #define NSE_LOOPBACK_MODE_ARG		"loopback_mode"
 #define NSE_LMAC_PHY_REQ_FEC_ARG	"req_fec"
 #define NSE_LMAC_PHY_FORCE_EPHY_FTYPE	"force_ephy_ftype"
+#define NSE_LAN_TX_USE_CQ_ARG		"lan_tx_use_cq"
+#define NSE_LAN_TX_USE_CQ_FOR_VF_ARG	"lan_tx_use_cq_for_vf"
 
 static const char * const nse_valid_devargs[] = {
 	NSE_HW_DEBUG_MASK_ARG,
@@ -26,6 +28,8 @@ static const char * const nse_valid_devargs[] = {
 	NSE_LOOPBACK_MODE_ARG,
 	NSE_LMAC_PHY_REQ_FEC_ARG,
 	NSE_LMAC_PHY_FORCE_EPHY_FTYPE,
+	NSE_LAN_TX_USE_CQ_ARG,
+	NSE_LAN_TX_USE_CQ_FOR_VF_ARG,
 	NULL
 };
 
@@ -90,6 +94,29 @@ parse_u64_base16(__rte_unused const char *key, const char *value, void *args)
 }
 
 static int
+parse_bool(__rte_unused const char *key, const char *value, void *args)
+{
+	bool *enabled = args;
+	unsigned long tmp;
+	char *tailp;
+
+	if (value == NULL || args == NULL)
+		return -EINVAL;
+
+	errno = 0;
+	tmp = strtoul(value, &tailp, 10);
+	if (*value == '\0' || *tailp != '\0')
+		return -EINVAL;
+
+	if (errno == ERANGE || (tmp != 0 && tmp != 1))
+		return -EINVAL;
+
+	*enabled = tmp != 0;
+
+	return 0;
+}
+
+static int
 nse_parse_devargs(struct rte_eth_dev *dev)
 {
 	struct nse_adapter *ad = (struct nse_adapter *)dev->data->dev_private;
@@ -108,6 +135,8 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 		{ NSE_LOOPBACK_MODE_ARG, parse_u32_base10, &hw->devargs.loopback_mode },
 		{ NSE_LMAC_PHY_REQ_FEC_ARG, parse_u32_base10, &hw->devargs.req_fec_from_user },
 		{ NSE_LMAC_PHY_FORCE_EPHY_FTYPE, parse_u32_base10, &hw->devargs.force_ephy_ftype },
+		{ NSE_LAN_TX_USE_CQ_ARG, parse_bool, &hw->devargs.lan_tx_use_cq},
+		{ NSE_LAN_TX_USE_CQ_FOR_VF_ARG, parse_bool, &hw->devargs.lan_tx_use_cq_for_vf},
 		{ NULL, NULL, NULL }
 	};
 
@@ -117,6 +146,8 @@ nse_parse_devargs(struct rte_eth_dev *dev)
 	hw->devargs.loopback_mode = 0;
 	hw->devargs.req_fec_from_user = 1;
 	hw->devargs.force_ephy_ftype = 0;
+	hw->devargs.lan_tx_use_cq = 1;
+	hw->devargs.lan_tx_use_cq_for_vf = 0;
 
 	if (devargs == NULL)
 		return 0;
@@ -175,6 +206,7 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, *pci_dev);
 	struct nse_adapter *ad = dev->data->dev_private;
 	struct nse_hw *hw = &ad->hw;
+	struct nse_pf *pf = &ad->pf;
 	int ret = 0;
 
 	dev->dev_ops = &nse_eth_dev_ops;
@@ -213,17 +245,26 @@ nse_dev_init(struct rte_eth_dev *dev, void *param)
 		     hw->fw_ver.mini_ver,
 		     hw->fw_ver.build_ver);
 
+	pf->adapter = ad;
+	ret = nse_init_pf(pf);
+	if (ret) {
+		PMD_INIT_LOG(ERR, "FAIL: init_pf(), ret=%d", ret);
+		ret = -EIO;
+		goto err_deinit_pf;
+	}
+
 	ret = nse_init_mac_address(dev);
 	if (ret) {
 		PMD_INIT_LOG(ERR, "FAIL: init_mac_address(), ret=%d", ret);
-		goto err_deinit_hw;
+		goto err_deinit_pf;
 	}
 
 	hw->probe_remove_state = 0;
 
 	return 0;
 
-err_deinit_hw:
+err_deinit_pf:
+	nse_deinit_pf(pf);
 	nse_deinit_hw(hw);
 
 	return ret;
@@ -249,7 +290,9 @@ __nse_dev_close(struct rte_eth_dev *dev)
 {
 	struct nse_adapter *ad = dev->data->dev_private;
 	struct nse_hw *hw = &ad->hw;
+	struct nse_pf *pf = &ad->pf;
 
+	nse_deinit_pf(pf);
 	nse_deinit_hw(hw);
 
 	return 0;
@@ -324,6 +367,8 @@ RTE_PMD_REGISTER_PARAM_STRING(net_nse,
 			      NSE_LOOPBACK_MODE_ARG "=<0|1|2|3>"
 			      NSE_LMAC_PHY_REQ_FEC_ARG "=<0|1|2|3>"
 			      NSE_LMAC_PHY_FORCE_EPHY_FTYPE "=<0|1>"
+			      NSE_LAN_TX_USE_CQ_ARG "=<0|1>"
+			      NSE_LAN_TX_USE_CQ_FOR_VF_ARG "=<0|1>"
 );
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_init, init, NOTICE);
 RTE_LOG_REGISTER_SUFFIX(nse_logtype_driver, driver, NOTICE);

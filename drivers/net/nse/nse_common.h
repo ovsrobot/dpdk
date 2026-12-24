@@ -32,4 +32,7 @@ int nse_init_fw_conf(struct nse_hw *hw);
 
 int nse_lmac_phy_init_early(struct nse_hw *hw);
 
+int nse_init_pf(struct nse_pf *pf);
+void nse_deinit_pf(struct nse_pf *pf);
+
 #endif /* _NSE_COMMON_H_ */

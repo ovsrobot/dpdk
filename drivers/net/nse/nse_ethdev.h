@@ -14,6 +14,7 @@ struct nse_adapter_init_param {
 struct nse_adapter {
 	/* Common for both PF and VF */
 	struct nse_hw hw;
+	struct nse_pf pf;
 };
 
 static inline struct nse_adapter *
@@ -28,6 +29,15 @@ static inline struct nse_hw *
 nse_dev_hw(struct rte_eth_dev *dev)
 {
 	struct nse_adapter *ad = nse_dev_adapter(dev);
+	struct nse_hw *hw = &ad->hw;
+
+	return hw;
+}
+
+static inline struct nse_hw *
+nse_pf_hw(struct nse_pf *pf)
+{
+	struct nse_adapter *ad = pf->adapter;
 	struct nse_hw *hw = &ad->hw;
 
 	return hw;

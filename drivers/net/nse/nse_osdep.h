@@ -83,6 +83,14 @@ writeq(uint64_t value, volatile void *addr)
 
 #define MIN_T(_t, _a, _b)       RTE_MIN_T(_a, _b, _t)
 
+#ifndef ETH_P_8021Q
+#define ETH_P_8021Q      0x8100
+#endif
+
+#ifndef ETH_P_8021AD
+#define ETH_P_8021AD     0x88A8
+#endif
+
 /* SW spinlock */
 struct nse_lock {
 	rte_spinlock_t spinlock;
