@@ -27,6 +27,7 @@ Features
 - Port hardware statistics
 - Extended statistics
 - VLAN/QinQ stripping and inserting
+- Receiver Side Scaling (RSS)
 
 Configuration
 -------------

@@ -1346,6 +1346,133 @@ nse_vlan_pvid_set(struct rte_eth_dev *dev, uint16_t pvid, int on)
 	return ret;
 }
 
+static int
+nse_rss_reta_update(struct rte_eth_dev *dev,
+		    struct rte_eth_rss_reta_entry64 *reta_conf,
+		    u16 reta_size)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	u16 idx, shift, i;
+	int ret;
+
+	if (reta_size != vsi->rss_lut_size_aligned) {
+		PMD_DRV_LOG(ERR,
+			    "The size of hash lookup table configured (%u) doesn't "
+			    "match the number the device can support (%u)",
+			    reta_size, vsi->rss_lut_size_aligned);
+		return -EINVAL;
+	}
+
+	for (i = 0; i < reta_size; i++) {
+		idx = i / RTE_ETH_RETA_GROUP_SIZE;
+		shift = i % RTE_ETH_RETA_GROUP_SIZE;
+		if ((reta_conf[idx].mask & (1ULL << shift)) &&
+		    (reta_conf[idx].reta[shift] < vsi->num_rxq))
+			vsi->rss_lut[i] = reta_conf[idx].reta[shift];
+	}
+
+	ret = nse_rss_set_lut(vsi, vsi->rss_lut, vsi->rss_lut_size_aligned);
+
+	return ret;
+}
+
+static int
+nse_rss_reta_query(struct rte_eth_dev *dev,
+		   struct rte_eth_rss_reta_entry64 *reta_conf,
+		   u16 reta_size)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	u16 i, lut_size = vsi->rss_lut_size_aligned;
+	u16 idx, shift;
+	u16 *lut;
+	int ret;
+
+	if (reta_size != lut_size) {
+		PMD_DRV_LOG(ERR,
+			    "The size of hash lookup table configured (%u) doesn't "
+			    "match the number hardware can support (%u)",
+			    reta_size, lut_size);
+		return -EINVAL;
+	}
+
+	lut = rte_zmalloc(NULL, sizeof(u16) * reta_size, 0);
+	if (!lut) {
+		PMD_DRV_LOG(ERR, "No memory can be allocated");
+		return -ENOMEM;
+	}
+
+	ret = nse_rss_get_lut(vsi, lut, reta_size);
+	if (ret)
+		goto out;
+
+	for (i = 0; i < reta_size; i++) {
+		idx = i / RTE_ETH_RETA_GROUP_SIZE;
+		shift = i % RTE_ETH_RETA_GROUP_SIZE;
+		if (reta_conf[idx].mask & (1ULL << shift))
+			reta_conf[idx].reta[shift] = lut[i];
+	}
+
+out:
+	rte_free(lut);
+
+	return ret;
+}
+
+static int
+nse_rss_hash_update(struct rte_eth_dev *dev,
+		    struct rte_eth_rss_conf *rss_conf)
+{
+	struct nse_pf *pf = nse_dev_pf(dev);
+	struct nse_hw *hw = nse_dev_hw(dev);
+	struct nse_vsi *vsi = pf->main_vsi;
+	int ret;
+
+	nse_debug(hw, NSE_DBG_RCF,
+		  "[%s] rss_conf -> key_len=%d, rss_hf=0x%" PRIx64,
+		  __func__, rss_conf->rss_key_len, rss_conf->rss_hf);
+
+	/* set hash key */
+	if (rss_conf->rss_key_len != 0) {
+		if (rss_conf->rss_key_len != NSE_RSS_KEY_SIZE) {
+			PMD_DRV_LOG(ERR, "Invalid key length %u",
+				    rss_conf->rss_key_len);
+			return -EINVAL;
+		}
+
+		ret = nse_rss_set_key(vsi, rss_conf->rss_key);
+		if (ret) {
+			PMD_DRV_LOG(ERR, "FAIL: rss_set_key(), ret=%d", ret);
+			return ret;
+		}
+
+		memcpy(vsi->rss_key, rss_conf->rss_key, vsi->rss_key_size);
+	}
+
+	/* RSS hash configuration */
+	ret = nse_rss_set_hf(vsi, rss_conf->rss_hf);
+	if (ret)
+		PMD_DRV_LOG(ERR, "FAIL: rss_set_hf(), ret=%d", ret);
+
+	return ret;
+}
+
+static int
+nse_rss_hash_conf_get(struct rte_eth_dev *dev,
+		      struct rte_eth_rss_conf *rss_conf)
+{
+	struct nse_vsi *vsi = nse_dev_pf(dev)->main_vsi;
+	int ret;
+
+	ret = nse_rss_get_key(vsi, rss_conf->rss_key);
+	if (ret)
+		return ret;
+
+	rss_conf->rss_key_len = NSE_RSS_KEY_SIZE;
+	rss_conf->rss_hf = vsi->rss_hf;
+
+	return 0;
+}
+
 void
 nse_set_no_poll(struct nse_hw *hw, bool link_change)
 {
@@ -2856,6 +2983,10 @@ static const struct eth_dev_ops nse_eth_dev_ops = {
 	.vlan_filter_set = nse_vlan_filter_set,
 	.vlan_offload_set = nse_vlan_offload_set,
 	.vlan_pvid_set = nse_vlan_pvid_set,
+	.reta_update = nse_rss_reta_update,
+	.reta_query = nse_rss_reta_query,
+	.rss_hash_update = nse_rss_hash_update,
+	.rss_hash_conf_get = nse_rss_hash_conf_get,
 	.promiscuous_enable = nse_promisc_enable,
 	.promiscuous_disable = nse_promisc_disable,
 	.allmulticast_enable = nse_allmulti_enable,

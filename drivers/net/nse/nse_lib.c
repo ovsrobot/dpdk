@@ -1092,6 +1092,61 @@ static int nse_aq_rss_set_key(struct nse_vsi *vsi, u8 *key)
 	return nse_aq_send_cmd(hw, &desc, &cmd_buf, sizeof(cmd_buf));
 }
 
+static int nse_aq_rss_get_key(struct nse_vsi *vsi, u8 *key)
+{
+	struct nse_aqc_rss_get_set_key *cmd_buf;
+	struct nse_hw *hw = vsi->hw;
+	struct nse_aq_desc desc;
+	int status;
+
+	cmd_buf = rte_zmalloc(NULL, sizeof(*cmd_buf), 0);
+	if (!cmd_buf)
+		return NSE_ERR_NOMEM;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_RCF,
+			      NSE_AQ_OPC_RSS_GET_KEY);
+	nse_fill_dflt_aq_common_hdr(hw, &cmd_buf->hdr, vsi->vsi_abs_num);
+
+	status = nse_aq_send_cmd(hw, &desc, cmd_buf, sizeof(*cmd_buf));
+	if (!status)
+		memcpy(key, cmd_buf->key, NSE_RSS_KEY_SIZE);
+
+	rte_free(cmd_buf);
+	return status;
+}
+
+static int nse_aq_rss_get_lut(struct nse_vsi *vsi, u16 lut_start,
+			      u16 lut_size, u16 *lut_data)
+{
+	struct nse_aqc_rss_get_set_lut *buf;
+	struct nse_hw *hw = vsi->hw;
+	struct nse_aq_desc desc;
+	size_t buf_size;
+	int status;
+	u16 i;
+
+	buf_size = sizeof(*buf) + (size_t)lut_size * sizeof(u16);
+	buf = rte_zmalloc(NULL, buf_size, 0);
+	if (!buf)
+		return NSE_ERR_NOMEM;
+
+	nse_fill_dflt_aq_desc(&desc, NSE_AQ_OPC_CATEGORY_RCF,
+			      NSE_AQ_OPC_RSS_GET_LUT);
+	nse_fill_dflt_aq_common_hdr(hw, &buf->hdr, vsi->vsi_abs_num);
+
+	buf->lut_start = cpu_to_le16(lut_start);
+	buf->lut_size = cpu_to_le16(lut_size);
+
+	status = nse_aq_send_cmd(hw, &desc, buf, buf_size);
+	if (!status) {
+		for (i = 0; i < lut_size; i++)
+			lut_data[i] = le16_to_cpu(buf->lut_data[i]);
+	}
+
+	rte_free(buf);
+	return status;
+}
+
 static int nse_aq_rss_set_lut(struct nse_vsi *vsi, u16 lut_start,
 			      u16 lut_size, u16 *lut_data)
 {
@@ -1153,7 +1208,7 @@ static int nse_rss_set_ctl(struct nse_vsi *vsi)
 	return 0;
 }
 
-static int nse_rss_set_hf(struct nse_vsi *vsi, u64 rss_hf)
+int nse_rss_set_hf(struct nse_vsi *vsi, u64 rss_hf)
 {
 	struct nse_hw *hw = vsi->hw;
 	int status;
@@ -1186,7 +1241,24 @@ static int nse_rss_set_hf(struct nse_vsi *vsi, u64 rss_hf)
 	return status;
 }
 
-static int nse_rss_set_key(struct nse_vsi *vsi, u8 *seed)
+int nse_rss_get_key(struct nse_vsi *vsi, u8 *seed)
+{
+	struct nse_hw *hw = vsi->hw;
+	int status;
+
+	if (!seed)
+		return -EINVAL;
+
+	status = nse_aq_rss_get_key(vsi, seed);
+	if (status) {
+		nse_err_s(hw, status, "FAIL: aq_rss_get_key()");
+		return -EIO;
+	}
+
+	return 0;
+}
+
+int nse_rss_set_key(struct nse_vsi *vsi, u8 *seed)
 {
 	struct nse_hw *hw = vsi->hw;
 	int status;
@@ -1203,7 +1275,43 @@ static int nse_rss_set_key(struct nse_vsi *vsi, u8 *seed)
 	return 0;
 }
 
-static int nse_rss_set_lut(struct nse_vsi *vsi, u16 *lut, u16 lut_size)
+int nse_rss_get_lut(struct nse_vsi *vsi, u16 *lut, u16 lut_size)
+{
+	struct nse_hw *hw = vsi->hw;
+	struct nse_pf *pf = vsi->pf;
+	u16 i, rel_id;
+	int status;
+
+	if (!lut || !lut_size)
+		return -EINVAL;
+
+	/* not allow to get beyond my part */
+	if (lut_size > vsi->rss_lut_size_aligned)
+		return -EINVAL;
+
+	status = nse_aq_rss_get_lut(vsi, vsi->rss_lut_start + pf->rss_lut_start,
+				    lut_size, lut);
+	if (status) {
+		nse_err_s(hw, status, "FAIL: aq_rss_get_lut()");
+		return -EIO;
+	}
+
+	for (i = 0; i < lut_size; i++) {
+		rel_id = lut[i] - (pf->lan_rxq_space_start +
+				   vsi->vsi_rxq_space_start);
+
+		if (rel_id >= vsi->alloc_rxq) {
+			nse_err(hw, "RSS lut out of range, lut[%d]=%d", i, lut[i]);
+			return -ERANGE;
+		}
+
+		lut[i] = rel_id;
+	}
+
+	return 0;
+}
+
+int nse_rss_set_lut(struct nse_vsi *vsi, u16 *lut, u16 lut_size)
 {
 	struct nse_pf *pf = vsi->pf;
 	struct nse_hw *hw = vsi->hw;
