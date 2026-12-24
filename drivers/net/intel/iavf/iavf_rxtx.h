@@ -21,6 +21,33 @@
 /* Base address of the HW descriptor ring should be 128B aligned. */
 #define IAVF_RING_BASE_ALIGN      128
 
+/* Tx Time (Earliest TxTime First / SO_TXTIME) offload definitions */
+#define IAVF_TXTIME_TX_DESC_IDX_M	RTE_GENMASK32(12, 0)
+#define IAVF_TXTIME_STAMP_S		13
+#define IAVF_TXTIME_STAMP_M		RTE_GENMASK32(31, 13)
+/* Tx time ring timestamp resolution is 128ns */
+#define IAVF_TXTIME_RESOLUTION_128NS	7
+#define IAVF_TXTIME_ROUND_NS		(1 << (IAVF_TXTIME_RESOLUTION_128NS - 1))
+/* Furthest launch time accepted, inside the ~33.5 ms future half of the window */
+#define IAVF_TXTIME_HORIZON_NS		30000000ULL
+/* Full timestamp window, the longest a packet can wait for its launch time */
+#define IAVF_TXTIME_WINDOW_NS		\
+	((uint64_t)((IAVF_TXTIME_STAMP_M >> IAVF_TXTIME_STAMP_S) + 1) << \
+	 IAVF_TXTIME_RESOLUTION_128NS)
+
+/* Structure associated with a Tx Time based queue */
+struct iavf_txtime {
+	volatile struct iavf_ts_desc *ts_ring; /* Tx time ring virtual address */
+	volatile uint8_t *tail; /* timestamp ring doorbell register address */
+	uint16_t nb_ts_desc; /* number of Tx Time descriptors */
+	uint16_t ts_tail; /* current value of tail register */
+	int ts_offset; /* dynamic mbuf Tx timestamp field offset */
+	uint64_t ts_flag; /* dynamic mbuf Tx timestamp flag */
+	uint64_t now; /* estimated PHC time at the start of a Tx burst, 0 if unknown */
+	uint64_t last_launch; /* latest launch time scheduled, 0 if none */
+	const struct rte_memzone *ts_mz;
+};
+
 /* used for Rx Bulk Allocate */
 #define IAVF_RX_MAX_BURST         CI_RX_MAX_BURST
 
@@ -51,6 +78,7 @@
 		RTE_ETH_TX_OFFLOAD_MULTI_SEGS |		\
 		RTE_ETH_TX_OFFLOAD_MBUF_FAST_FREE |	\
 		RTE_ETH_TX_OFFLOAD_SECURITY |		\
+		RTE_ETH_TX_OFFLOAD_SEND_ON_TIMESTAMP |	\
 		RTE_ETH_TX_OFFLOAD_OUTER_UDP_CKSUM)
 
 /* basic scalar path */
@@ -470,6 +498,7 @@ int iavf_dev_tx_queue_setup(struct rte_eth_dev *dev,
 			   const struct rte_eth_txconf *tx_conf);
 int iavf_dev_tx_queue_start(struct rte_eth_dev *dev, uint16_t tx_queue_id);
 int iavf_dev_tx_queue_stop(struct rte_eth_dev *dev, uint16_t tx_queue_id);
+void iavf_txtime_drain(struct rte_eth_dev *dev, uint16_t first, uint16_t nb);
 int iavf_dev_tx_done_cleanup(void *txq, uint32_t free_cnt);
 void iavf_dev_tx_queue_release(struct rte_eth_dev *dev, uint16_t qid);
 void iavf_stop_queues(struct rte_eth_dev *dev);
