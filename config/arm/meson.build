@@ -263,6 +263,15 @@ implementer_hisilicon = {
                 ['RTE_MAX_LCORE', 1280],
                 ['RTE_MAX_NUMA_NODES', 16]
             ]
+        },
+        '0xd22': {
+            'mcpu': 'mcpu_hip11',
+            'flags': [
+                ['RTE_MACHINE', '"Kunpeng 920F"'],
+                ['RTE_ARM_FEATURE_ATOMICS', true],
+                ['RTE_MAX_LCORE', 1024],
+                ['RTE_MAX_NUMA_NODES', 32]
+            ]
         }
     }
 }
@@ -722,6 +731,10 @@ mcpu_defs = {
         'march_extensions': ['crc']
     },
     'mcpu_hip10': {
+        'march': 'armv8.5-a',
+        'march_extensions': ['crypto', 'sve']
+    },
+    'mcpu_hip11': {
         'march': 'armv8.5-a',
         'march_extensions': ['crypto', 'sve']
     },
