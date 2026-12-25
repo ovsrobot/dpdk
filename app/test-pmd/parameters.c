@@ -577,9 +577,14 @@ init_peer_eth_addrs(const char *config_filename)
 	}
 
 	for (i = 0; i < RTE_MAX_ETHPORTS; i++) {
+		size_t len;
 
 		if (fgets(buf, sizeof(buf), config_file) == NULL)
 			break;
+
+		len = strlen(buf);
+		while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+			buf[--len] = '\0';
 
 		if (rte_ether_unformat_addr(buf, &peer_eth_addrs[i]) < 0) {
 			fprintf(stderr, "Bad MAC address format on line %d\n",
