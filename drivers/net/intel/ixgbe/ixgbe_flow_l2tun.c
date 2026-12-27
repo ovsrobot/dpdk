@@ -71,7 +71,9 @@ ixgbe_process_l2_tunnel_e_tag(void *ctx,
 	const struct rte_flow_item_e_tag *e_tag_spec = item->spec;
 
 	l2tun_ctx->l2_tunnel.l2_tunnel_type = RTE_ETH_L2_TUNNEL_TYPE_E_TAG;
-	l2tun_ctx->l2_tunnel.tunnel_id = rte_be_to_cpu_16(e_tag_spec->rsvd_grp_ecid_b);
+	/* Mask is 0x3FFF, so keep only GRP and E-CID base (14 bits). */
+	l2tun_ctx->l2_tunnel.tunnel_id =
+		rte_be_to_cpu_16(e_tag_spec->rsvd_grp_ecid_b) & 0x3FFF;
 
 	return 0;
 }
