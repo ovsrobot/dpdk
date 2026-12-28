@@ -977,13 +977,20 @@ struct nfp_item_calculate_param {
 typedef int (*nfp_flow_key_check_item_fn)(struct nfp_item_calculate_param *param);
 typedef void (*nfp_flow_key_calculate_item_fn)(struct nfp_item_calculate_param *param);
 
+/*
+ * The port id is 32 bit wide while a DPDK port id is not, so the range has
+ * to be checked before it is narrowed. Otherwise an id such as 0x10000 is
+ * taken for port 0 here and used unnarrowed to index rte_eth_devices[]
+ * when the key is calculated.
+ */
 static int
 nfp_flow_item_check_port(struct nfp_item_calculate_param *param)
 {
 	const struct rte_flow_item_port_id *port_id;
 
 	port_id = param->item->spec;
-	if (port_id == NULL || rte_eth_dev_is_valid_port(port_id->id) == 0)
+	if (port_id == NULL || port_id->id >= RTE_MAX_ETHPORTS ||
+			rte_eth_dev_is_valid_port(port_id->id) == 0)
 		return -ERANGE;
 
 	return 0;
