@@ -1304,6 +1304,14 @@ struct nfp_action_calculate_param {
 typedef int (*nfp_flow_key_check_action_fn)(struct nfp_action_calculate_param *param);
 typedef void (*nfp_flow_key_calculate_action_fn)(struct nfp_action_calculate_param *param);
 
+/*
+ * The id of a PORT_ID action is 32 bit wide while a DPDK port id is not,
+ * so the range has to be checked before it is narrowed. Otherwise an id
+ * such as 0x10000 is taken for port 0 here and used unnarrowed to index
+ * rte_eth_devices[] in nfp_flow_action_output().
+ *
+ * REPRESENTED_PORT carries a uint16_t and needs no range check.
+ */
 static int
 nfp_flow_action_check_port(struct nfp_action_calculate_param *param)
 {
@@ -1324,7 +1332,8 @@ nfp_flow_action_check_port(struct nfp_action_calculate_param *param)
 		port_id = action_port_id->id;
 	}
 
-	if (rte_eth_dev_is_valid_port(port_id) == 0)
+	if (port_id >= RTE_MAX_ETHPORTS ||
+			rte_eth_dev_is_valid_port(port_id) == 0)
 		return -ERANGE;
 
 	return 0;
