@@ -1353,7 +1353,6 @@ static int eth_flow_query(struct rte_eth_dev *eth_dev,
 		return -1;
 	}
 
-	rte_flow_error_set(err, 0, RTE_FLOW_ERROR_TYPE_NONE, NULL, "Success");
 	return 0;
 }
 
