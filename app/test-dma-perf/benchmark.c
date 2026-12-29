@@ -714,6 +714,9 @@ teardown_memory_env(uint32_t nr_buf, struct rte_mbuf **srcs, struct rte_mbuf **d
 	rte_free(dst_sges);
 	dst_sges = NULL;
 
+	/* dma_ops[0] points to the contiguous block allocated in setup_memory_env() */
+	if (dma_ops != NULL)
+		rte_free(dma_ops[0]);
 	rte_free(dma_ops);
 }
 
