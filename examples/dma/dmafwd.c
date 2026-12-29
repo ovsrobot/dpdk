@@ -1105,8 +1105,8 @@ main(int argc, char **argv)
 					cfg.ports[i].dmadev_ids[j]);
 				rte_dma_stop(cfg.ports[i].dmadev_ids[j]);
 			}
-		} else /* copy_mode == COPY_MODE_SW_NUM */
-			rte_ring_free(cfg.ports[i].rx_to_tx_ring);
+		}
+		rte_ring_free(cfg.ports[i].rx_to_tx_ring);
 	}
 
 	/* clean up the EAL */
