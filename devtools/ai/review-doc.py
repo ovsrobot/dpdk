@@ -23,15 +23,19 @@ from pathlib import Path
 from typing import Any
 
 from _common import (
+    DEFAULT_REASONING_TOKENS,
     PROVIDERS,
     TokenUsage,
+    add_reasoning_args,
     add_token_args,
     error,
     get_auth_string,
     get_git_config,
     list_providers,
     print_token_summary,
+    resolve_max_tokens,
     send_request,
+    validate_reasoning_effort,
 )
 
 # Map output format to file extension
@@ -360,6 +364,7 @@ def call_api(
     include_diff_markers: bool = False,
     verbose: bool = False,
     timeout: int = 120,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, TokenUsage]:
     """Build the per-provider request body and dispatch via _common."""
     if provider == "anthropic":
@@ -399,6 +404,7 @@ def call_api(
         request_data,
         timeout=timeout,
         verbose=verbose,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -610,8 +616,11 @@ Token Usage:
         "-t",
         "--tokens",
         type=int,
-        default=8192,
-        help="Max tokens for response (default: 8192)",
+        default=None,
+        help=(
+            f"Max tokens for response (default: 8192, "
+            f"or {DEFAULT_REASONING_TOKENS} with --reasoning-effort)"
+        ),
     )
     parser.add_argument(
         "-o",
@@ -626,6 +635,7 @@ Token Usage:
         help="Show API request details",
     )
     add_token_args(parser)
+    add_reasoning_args(parser)
     parser.add_argument(
         "--auth",
         choices=["auto", "direct", "vertex"],
@@ -710,6 +720,9 @@ Token Usage:
     config = PROVIDERS[args.provider]
     model = args.model or config["default_model"]
 
+    validate_reasoning_effort(args.provider, args.reasoning_effort)
+    max_tokens = resolve_max_tokens(args.tokens, 8192, args.reasoning_effort)
+
     # Get authentication string
     auth = get_auth_string(args.auth, args.provider)
 
@@ -784,6 +797,8 @@ Token Usage:
             print(f"Provider: {args.provider}", file=sys.stderr)
             print(f"Auth method: {'vertex' if auth == 'vertex' else 'direct'}", file=sys.stderr)
             print(f"Model: {model}", file=sys.stderr)
+            if args.reasoning_effort:
+                print(f"Reasoning effort: {args.reasoning_effort}", file=sys.stderr)
             print(f"Output format: {args.output_format}", file=sys.stderr)
             print(f"AGENTS file: {args.agents}", file=sys.stderr)
             print(f"Doc file: {doc_file}", file=sys.stderr)
@@ -802,7 +817,7 @@ Token Usage:
             args.provider,
             auth,
             model,
-            args.tokens,
+            max_tokens,
             agents_content,
             doc_content,
             doc_file,
@@ -811,6 +826,7 @@ Token Usage:
             args.diff,
             args.verbose,
             args.timeout,
+            args.reasoning_effort,
         )
         total_usage.add(call_usage)
 

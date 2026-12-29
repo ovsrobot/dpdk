@@ -21,15 +21,19 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from _common import (
+    DEFAULT_REASONING_TOKENS,
     PROVIDERS,
     TokenUsage,
+    add_reasoning_args,
     add_token_args,
     error,
     get_auth_string,
     get_git_config,
     list_providers,
     print_token_summary,
+    resolve_max_tokens,
     send_request,
+    validate_reasoning_effort,
 )
 
 # Output formats
@@ -714,6 +718,7 @@ def call_api(
     output_format: str = "text",
     verbose: bool = False,
     timeout: int = 300,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, TokenUsage]:
     """Build the per-provider request body and dispatch via _common."""
     if provider == "anthropic":
@@ -750,6 +755,7 @@ def call_api(
         request_data,
         timeout=timeout,
         verbose=verbose,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -952,8 +958,11 @@ Exit Codes:
         "-t",
         "--tokens",
         type=int,
-        default=4096,
-        help="Max tokens for response (default: 4096)",
+        default=None,
+        help=(
+            f"Max tokens for response (default: 4096, "
+            f"or {DEFAULT_REASONING_TOKENS} with --reasoning-effort)"
+        ),
     )
     parser.add_argument(
         "-v",
@@ -962,6 +971,7 @@ Exit Codes:
         help="Show API request details",
     )
     add_token_args(parser)
+    add_reasoning_args(parser)
     parser.add_argument(
         "--auth",
         choices=["auto", "direct", "vertex"],
@@ -1085,6 +1095,9 @@ Exit Codes:
     config = PROVIDERS[args.provider]
     model = args.model or config["default_model"]
 
+    validate_reasoning_effort(args.provider, args.reasoning_effort)
+    max_tokens = resolve_max_tokens(args.tokens, 4096, args.reasoning_effort)
+
     # Get authentication string
     auth = get_auth_string(args.auth, args.provider)
 
@@ -1196,7 +1209,7 @@ Exit Codes:
                     args.provider,
                     auth,
                     model,
-                    args.tokens,
+                    max_tokens,
                     system_prompt,
                     agents_content,
                     patch,
@@ -1204,6 +1217,7 @@ Exit Codes:
                     args.output_format,
                     args.verbose,
                     args.timeout,
+                    args.reasoning_effort,
                 )
                 total_usage.add(call_usage)
                 all_reviews.append((patch_label, review_text))
@@ -1266,7 +1280,7 @@ Exit Codes:
                     args.provider,
                     auth,
                     model,
-                    args.tokens,
+                    max_tokens,
                     system_prompt,
                     agents_content,
                     chunk,
@@ -1274,6 +1288,7 @@ Exit Codes:
                     args.output_format,
                     args.verbose,
                     args.timeout,
+                    args.reasoning_effort,
                 )
                 total_usage.add(call_usage)
                 all_reviews.append((chunk_label, review_text))
@@ -1294,6 +1309,8 @@ Exit Codes:
             file=sys.stderr,
         )
         print(f"Model: {model}", file=sys.stderr)
+        if args.reasoning_effort:
+            print(f"Reasoning effort: {args.reasoning_effort}", file=sys.stderr)
         print(f"Review date: {review_date}", file=sys.stderr)
         if args.release:
             lts_status = " (LTS)" if is_lts_release(args.release) else ""
@@ -1323,7 +1340,7 @@ Exit Codes:
             args.provider,
             auth,
             model,
-            args.tokens,
+            max_tokens,
             system_prompt,
             agents_content,
             patch_content,
@@ -1331,6 +1348,7 @@ Exit Codes:
             args.output_format,
             args.verbose,
             args.timeout,
+            args.reasoning_effort,
         )
         total_usage.add(call_usage)
 

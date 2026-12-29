@@ -52,6 +52,26 @@ PROVIDERS: dict[str, dict[str, str]] = {
 }
 
 
+REASONING_EFFORT_LEVELS = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+
+PROVIDER_REASONING_EFFORTS: dict[str, tuple[str, ...]] = {
+    "anthropic": ("low", "medium", "high", "xhigh", "max"),
+    "openai": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
+    "xai": ("none", "low", "medium", "high", "xhigh"),
+    "google": ("minimal", "low", "medium", "high", "xhigh"),
+}
+
+DEFAULT_REASONING_TOKENS = 16384
+
+
 def error(msg: str) -> NoReturn:
     """Print error message to stderr and exit with status 1."""
     print(f"Error: {msg}", file=sys.stderr)
@@ -130,6 +150,43 @@ def add_token_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Show token usage summary on stderr after the run",
     )
+
+
+def add_reasoning_args(parser: argparse.ArgumentParser) -> None:
+    """Add the --reasoning-effort flag to an ArgumentParser."""
+    levels = ", ".join(REASONING_EFFORT_LEVELS)
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=REASONING_EFFORT_LEVELS,
+        help=(
+            f"Reasoning/thinking effort level ({levels}; "
+            "availability varies by provider and model)"
+        ),
+    )
+
+
+def validate_reasoning_effort(provider: str, effort: str | None) -> None:
+    """Validate that the requested reasoning effort is supported by provider."""
+    if not effort:
+        return
+    supported = PROVIDER_REASONING_EFFORTS.get(provider, ())
+    if effort not in supported:
+        supported_str = ", ".join(supported)
+        error(
+            f"--reasoning-effort '{effort}' is not supported for provider "
+            f"'{provider}' (supported: {supported_str})"
+        )
+
+
+def resolve_max_tokens(
+    tokens: int | None, default: int, reasoning_effort: str | None
+) -> int:
+    """Return effective max output tokens, raising default when reasoning is enabled."""
+    if tokens is not None:
+        return tokens
+    if reasoning_effort and reasoning_effort != "none":
+        return max(default, DEFAULT_REASONING_TOKENS)
+    return default
 
 
 def print_token_summary(
@@ -369,6 +426,22 @@ def _print_verbose_usage(usage: TokenUsage) -> None:
     print("===================", file=sys.stderr)
 
 
+def _apply_reasoning_effort(
+    provider: str, request_data: dict[str, Any], reasoning_effort: str
+) -> None:
+    """Apply provider-specific reasoning effort fields to request_data."""
+    if provider == "anthropic":
+        request_data["thinking"] = {"type": "adaptive"}
+        request_data["output_config"] = {"effort": reasoning_effort}
+    elif provider == "google":
+        gen_cfg = request_data.setdefault("generationConfig", {})
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": reasoning_effort.upper()}
+    else:  # openai, xai
+        if "max_tokens" in request_data:
+            request_data["max_completion_tokens"] = request_data.pop("max_tokens")
+        request_data["reasoning_effort"] = reasoning_effort
+
+
 def send_request(
     provider: str,
     auth: str,
@@ -377,6 +450,7 @@ def send_request(
     *,
     timeout: int = 120,
     verbose: bool = False,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, TokenUsage]:
     """Send a prebuilt request to a provider and return (response_text, usage).
 
@@ -391,10 +465,13 @@ def send_request(
         request_data: Provider-specific request payload
         timeout: Request timeout in seconds
         verbose: Show detailed token usage
+        reasoning_effort: Optional provider reasoning/thinking effort level
 
     Returns:
         Tuple of (response_text, token_usage)
     """
+    if reasoning_effort:
+        _apply_reasoning_effort(provider, request_data, reasoning_effort)
     url, headers, request_data = _build_request_meta(provider, auth, model, request_data)
     body = json.dumps(request_data).encode("utf-8")
     req = Request(url, data=body, headers=headers)
