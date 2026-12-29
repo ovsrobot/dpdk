@@ -1247,7 +1247,7 @@ extseg_walk(const struct rte_memseg_list *msl, void *arg)
 	struct rte_mem_config *mcfg = rte_eal_get_configuration()->mem_config;
 	struct extseg_walk_arg *wa = arg;
 
-	if (msl->base_va == wa->va_addr && msl->len == wa->len) {
+	if (msl->external && msl->base_va == wa->va_addr && msl->len == wa->len) {
 		unsigned int found_idx;
 
 		/* msl is const */
