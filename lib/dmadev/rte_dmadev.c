@@ -63,6 +63,10 @@ int16_t
 rte_dma_next_dev(int16_t start_dev_id)
 {
 	int16_t dev_id = start_dev_id;
+
+	if (dev_id < 0 || rte_dma_devices == NULL)
+		return -1;
+
 	while (dev_id < dma_devices_max && rte_dma_devices[dev_id].state == RTE_DMA_DEV_UNUSED)
 		dev_id++;
 

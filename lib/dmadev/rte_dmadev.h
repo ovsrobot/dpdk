@@ -210,7 +210,7 @@ uint16_t rte_dma_count_avail(void);
  * @param start_dev_id
  *   The id of the next possible dmadev.
  * @return
- *   Next valid dmadev, UINT16_MAX if there is none.
+ *   Next valid dmadev, -1 if there is none.
  */
 int16_t rte_dma_next_dev(int16_t start_dev_id);
 
