@@ -2521,6 +2521,9 @@ rte_pmd_tun_probe(struct rte_vdev_device *dev)
 	params = rte_vdev_device_args(dev);
 	memset(remote_iface, 0, IFNAMSIZ);
 
+	TAP_LOG(WARNING,
+		"TUN device support is deprecated and will be removed in a future release");
+
 	if (rte_eal_process_type() == RTE_PROC_SECONDARY &&
 	    strlen(params) == 0) {
 		eth_dev = rte_eth_dev_attach_secondary(name);

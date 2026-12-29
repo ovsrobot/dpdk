@@ -114,3 +114,13 @@ Deprecation Notices
 * bus/vmbus: Starting DPDK 25.11, all the vmbus API defined in
   ``drivers/bus/vmbus/rte_bus_vmbus.h`` will become internal to DPDK.
   Those API functions are used internally by DPDK core and netvsc PMD.
+
+* net/tap: The TUN device support (the ``net_tun`` vdev) is deprecated
+  and will be removed in a future release.
+  Beyond the datapath it shares with the TAP PMD, the L3 mode does not
+  fit the ethdev model: packets have no Ethernet header, so the MAC
+  address, promiscuous mode, flow API and most offloads are meaningless.
+  Bugs that would break any multi-process user of TUN have gone
+  unreported for years, indicating the mode has no real users.
+  Applications needing a kernel L3 interface should use
+  the TAP PMD together with kernel routing instead.

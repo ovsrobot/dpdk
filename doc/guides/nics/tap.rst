@@ -75,6 +75,11 @@ But this behavior can be overridden by the use of the persist flag, example::
 TUN devices
 -----------
 
+.. note::
+
+   TUN device support is deprecated and will be removed in a future release.
+   Use the TAP PMD with kernel routing instead.
+
 The TAP device can be used as an L3 tunnel only device (TUN).
 This type of device does not include the Ethernet (L2) header;
 all packets are sent and received as IP packets.
