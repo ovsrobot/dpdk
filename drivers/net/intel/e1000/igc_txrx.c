@@ -370,6 +370,7 @@ igc_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, uint16_t nb_pkts)
 			rxq->rx_timestamp = (uint64_t)ts[3] * NSEC_PER_SEC +
 					ts[2];
 			rxm->timesync = rxq->queue_id;
+			rxm->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
 		}
 
 		/*
@@ -600,7 +601,8 @@ next_desc:
 					uint32_t *, -IGC_TS_HDR_LEN);
 			rxq->rx_timestamp = (uint64_t)ts[3] * NSEC_PER_SEC +
 					ts[2];
-			rxm->timesync = rxq->queue_id;
+			first_seg->timesync = rxq->queue_id;
+			first_seg->ol_flags |= RTE_MBUF_F_RX_IEEE1588_TMST;
 		}
 
 		/*
