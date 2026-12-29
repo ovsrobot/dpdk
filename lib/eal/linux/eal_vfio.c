@@ -351,11 +351,11 @@ compact_user_maps(struct vfio_user_mem_maps *user_mem_maps)
 		user_mem_map_cmp);
 
 	/* we'll go over the list backwards when merging */
-	for (i = RTE_DIM(user_mem_maps->maps) - 2; i != 0; i--) {
+	for (i = RTE_DIM(user_mem_maps->maps) - 1; i != 0; i--) {
 		struct vfio_user_mem_map *l, *r;
 
-		l = &user_mem_maps->maps[i];
-		r = &user_mem_maps->maps[i + 1];
+		l = &user_mem_maps->maps[i - 1];
+		r = &user_mem_maps->maps[i];
 
 		if (is_null_map(l) || is_null_map(r))
 			continue;
