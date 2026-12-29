@@ -1055,11 +1055,10 @@ test_m2d_auto_free(int16_t dev_id, uint16_t vchan)
 	}
 
 	for (i = 0; i < NR_MBUF; i++) {
-		ret = rte_dma_copy(dev_id, vchan, rte_mbuf_data_iova(src[i]), dst,
-				   COPY_LEN, RTE_DMA_OP_FLAG_AUTO_FREE);
-
-		if (ret < 0) {
+		if (rte_dma_copy(dev_id, vchan, rte_mbuf_data_iova(src[i]), dst,
+				 COPY_LEN, RTE_DMA_OP_FLAG_AUTO_FREE) < 0) {
 			printf("rte_dma_copy returned error.\n");
+			ret = -1;
 			goto done;
 		}
 	}
