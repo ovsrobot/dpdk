@@ -5351,8 +5351,10 @@ int rte_eth_timesync_disable(uint16_t port_id);
  * @param timestamp
  *   Pointer to the timestamp struct.
  * @param flags
- *   Device specific flags. Used to pass the Rx timesync register index to
- *   i40e. Unused in igb/ixgbe, pass 0 instead.
+ *   Device specific flags. Pass the ``timesync`` field of the received mbuf
+ *   with the RTE_MBUF_F_RX_IEEE1588_TMST flag: it holds the Rx timesync
+ *   register index on i40e and the Rx queue id on ice, igc and idpf.
+ *   It is unused by other drivers.
  *
  * @return
  *   - 0: Success.
