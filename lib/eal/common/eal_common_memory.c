@@ -870,6 +870,8 @@ rte_memseg_get_fd_thread_unsafe(const struct rte_memseg *ms)
 
 	msl_idx = msl - mcfg->memsegs;
 	seg_idx = rte_fbarray_find_idx(arr, ms);
+	if (seg_idx < 0)
+		return -1;
 
 	if (!rte_fbarray_is_used(arr, seg_idx)) {
 		rte_errno = ENOENT;
@@ -927,6 +929,8 @@ rte_memseg_get_fd_offset_thread_unsafe(const struct rte_memseg *ms,
 
 	msl_idx = msl - mcfg->memsegs;
 	seg_idx = rte_fbarray_find_idx(arr, ms);
+	if (seg_idx < 0)
+		return -1;
 
 	if (!rte_fbarray_is_used(arr, seg_idx)) {
 		rte_errno = ENOENT;
