@@ -1923,12 +1923,15 @@ zxdh_vf_np_stats_update(struct zxdh_hw *pf_hw, uint16_t vport,
 		return ret;
 	}
 	idx = zxdh_vport_to_vfid(vport_num) + ZXDH_UNICAST_STATS_EGRESS_BASE;
+	memset(&stats_data, 0, sizeof(stats_data));
 	ret = zxdh_np_dtb_stats_get(pf_hw->dev_id, pf_hw->dev_sd->dtb_sd.queueid,
 			0, idx, (uint32_t *)&stats_data);
 	if (ret) {
 		PMD_DRV_LOG(ERR, "get stats failed. code:%d", ret);
 		return ret;
 	}
+	ZXDH_SET(hw_np_stats, hw_stats_addr, tx_unicast_pkts, stats_data.n_pkts_dropped);
+	ZXDH_SET(hw_np_stats, hw_stats_addr, tx_unicast_bytes, stats_data.n_bytes_dropped);
 	zxdh_data_hi_to_lo(tx_unicast_pkts_addr);
 	zxdh_data_hi_to_lo(tx_unicast_bytes_addr);
 
@@ -1940,16 +1943,21 @@ zxdh_vf_np_stats_update(struct zxdh_hw *pf_hw, uint16_t vport,
 		PMD_DRV_LOG(ERR, "get stats failed. code:%d", ret);
 		return ret;
 	}
+	ZXDH_SET(hw_np_stats, hw_stats_addr, rx_unicast_pkts, stats_data.n_pkts_dropped);
+	ZXDH_SET(hw_np_stats, hw_stats_addr, rx_unicast_bytes, stats_data.n_bytes_dropped);
 	zxdh_data_hi_to_lo(rx_unicast_pkts_addr);
 	zxdh_data_hi_to_lo(rx_unicast_bytes_addr);
 
 	idx = zxdh_vport_to_vfid(vport_num) + ZXDH_MULTICAST_STATS_EGRESS_BASE;
+	memset(&stats_data, 0, sizeof(stats_data));
 	ret = zxdh_np_dtb_stats_get(pf_hw->dev_id, pf_hw->dev_sd->dtb_sd.queueid,
 			0, idx, (uint32_t *)&stats_data);
 	if (ret) {
 		PMD_DRV_LOG(ERR, "get stats failed. code:%d", ret);
 		return ret;
 	}
+	ZXDH_SET(hw_np_stats, hw_stats_addr, tx_multicast_pkts, stats_data.n_pkts_dropped);
+	ZXDH_SET(hw_np_stats, hw_stats_addr, tx_multicast_bytes, stats_data.n_bytes_dropped);
 	zxdh_data_hi_to_lo(tx_multicast_pkts_addr);
 	zxdh_data_hi_to_lo(tx_multicast_bytes_addr);
 
@@ -1961,16 +1969,21 @@ zxdh_vf_np_stats_update(struct zxdh_hw *pf_hw, uint16_t vport,
 		PMD_DRV_LOG(ERR, "get stats failed. code:%d", ret);
 		return ret;
 	}
+	ZXDH_SET(hw_np_stats, hw_stats_addr, rx_multicast_pkts, stats_data.n_pkts_dropped);
+	ZXDH_SET(hw_np_stats, hw_stats_addr, rx_multicast_bytes, stats_data.n_bytes_dropped);
 	zxdh_data_hi_to_lo(rx_multicast_pkts_addr);
 	zxdh_data_hi_to_lo(rx_multicast_bytes_addr);
 
 	idx = zxdh_vport_to_vfid(vport_num) + ZXDH_BROAD_STATS_EGRESS_BASE;
+	memset(&stats_data, 0, sizeof(stats_data));
 	ret = zxdh_np_dtb_stats_get(pf_hw->dev_id, pf_hw->dev_sd->dtb_sd.queueid,
 			0, idx, (uint32_t *)&stats_data);
 	if (ret) {
 		PMD_DRV_LOG(ERR, "get stats failed. code:%d", ret);
 		return ret;
 	}
+	ZXDH_SET(hw_np_stats, hw_stats_addr, tx_broadcast_pkts, stats_data.n_pkts_dropped);
+	ZXDH_SET(hw_np_stats, hw_stats_addr, tx_broadcast_bytes, stats_data.n_bytes_dropped);
 	zxdh_data_hi_to_lo(tx_broadcast_pkts_addr);
 	zxdh_data_hi_to_lo(tx_broadcast_bytes_addr);
 
@@ -1982,6 +1995,8 @@ zxdh_vf_np_stats_update(struct zxdh_hw *pf_hw, uint16_t vport,
 		PMD_DRV_LOG(ERR, "get stats failed. code:%d", ret);
 		return ret;
 	}
+	ZXDH_SET(hw_np_stats, hw_stats_addr, rx_broadcast_pkts, stats_data.n_pkts_dropped);
+	ZXDH_SET(hw_np_stats, hw_stats_addr, rx_broadcast_bytes, stats_data.n_bytes_dropped);
 	zxdh_data_hi_to_lo(rx_broadcast_pkts_addr);
 	zxdh_data_hi_to_lo(rx_broadcast_bytes_addr);
 
