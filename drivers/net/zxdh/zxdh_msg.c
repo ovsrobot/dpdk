@@ -915,7 +915,11 @@ zxdh_bar_msg_sync_msg_proc(uint64_t reply_addr,
 	uint16_t reps_len = 0;
 	uint8_t *reps_buffer = NULL;
 
-	reps_buffer = rte_malloc(NULL, ZXDH_BAR_MSG_PAYLOAD_MAX_LEN, 0);
+	/*
+	 * Reply handlers may leave trailing bytes unwritten; make sure those
+	 * bytes are zero rather than whatever the allocation returned.
+	 */
+	reps_buffer = rte_zmalloc(NULL, ZXDH_BAR_MSG_PAYLOAD_MAX_LEN, 0);
 	if (reps_buffer == NULL)
 		return;
 
