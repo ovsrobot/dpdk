@@ -581,6 +581,8 @@ init_peer_eth_addrs(const char *config_filename)
 		if (fgets(buf, sizeof(buf), config_file) == NULL)
 			break;
 
+		/* The address ends at whitespace or a comment. */
+		buf[strcspn(buf, "# \t\r\n")] = '\0';
 		if (rte_ether_unformat_addr(buf, &peer_eth_addrs[i]) < 0) {
 			fprintf(stderr, "Bad MAC address format on line %d\n",
 				i + 1);
