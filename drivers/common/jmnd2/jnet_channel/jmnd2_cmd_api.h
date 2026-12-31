@@ -26,6 +26,17 @@ enum jmnd_cmd_send_status {
 	CMD_SEND_STAT_OUT_BUF_ERR = -4,
 };
 
+struct jmnd_cmd_input_header {
+	uint16_t command_op;
+	uint16_t command_id;
+};
+
+static inline void *
+jmnd_cmd_in_data(struct jmnd_cmd_input_header *hdr)
+{
+	return hdr + 1;
+}
+
 struct jmnd_cmd_output_header {
 	uint32_t error_type : 24;
 	uint32_t status : 8;
@@ -219,6 +230,13 @@ struct jmnd_cmd_channel *
 jmnd2_cmd_channel_create(const char *name, struct jmnd_cmd_channel_param *param);
 int32_t
 jmnd2_cmd_channel_destroy(struct jmnd_cmd_channel *channel);
+
+int32_t
+jmnd2_cmd_send(struct jmnd_cmd_channel *channel, char *cmd_data,
+	       int32_t cmd_data_size, int32_t result_buf_size);
+int32_t
+jmnd2_cmd_poll_result(struct jmnd_cmd_channel *channel, char *result_addr,
+		     int32_t *result_length);
 
 void
 jmnd2_cmd_set_status_and_error_type(void *out_data,

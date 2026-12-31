@@ -98,3 +98,18 @@ jmnd2_cmd_channel_destroy(struct jmnd_cmd_channel *channel)
 	free(channel);
 	return ret;
 }
+
+int32_t
+jmnd2_cmd_send(struct jmnd_cmd_channel *channel, char *cmd_data,
+	      int32_t cmd_data_size, int32_t result_buf_size)
+{
+	return channel->ops.send_cpy(channel, cmd_data, cmd_data_size, result_buf_size);
+}
+
+int32_t
+jmnd2_cmd_poll_result(struct jmnd_cmd_channel *channel, char *result_addr,
+		     int32_t *result_length)
+{
+	/* The command path has a single entry, its ID is always 0. */
+	return channel->ops.poll_result(channel, 0, result_addr, result_length);
+}
