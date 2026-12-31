@@ -288,6 +288,19 @@ int jmnd2_tx_queue_setup(struct rte_eth_dev *dev, uint16_t tx_queue_id,
 			 const struct rte_eth_txconf *tx_conf);
 
 void jmnd2_tx_queue_release(struct rte_eth_dev *dev, uint16_t queue_id);
+int jmnd2_rx_queue_count(void *rx_queue);
+int jmnd2_rx_descriptor_status(void *rx_queue, uint16_t offset);
+int jmnd2_tx_descriptor_status(void *tx_queue, uint16_t offset);
+
+int jmnd2_rx_burst_mode_get(struct rte_eth_dev *dev, uint16_t queue_id __rte_unused,
+			    struct rte_eth_burst_mode *mode);
+int jmnd2_tx_burst_mode_get(struct rte_eth_dev *dev, uint16_t queue_id __rte_unused,
+			    struct rte_eth_burst_mode *mode);
+
+void jmnd2_rxq_info_get(struct rte_eth_dev *dev, uint16_t rx_queue_id,
+			struct rte_eth_rxq_info *qinfo);
+void jmnd2_txq_info_get(struct rte_eth_dev *dev, uint16_t tx_queue_id,
+			struct rte_eth_txq_info *qinfo);
 
 uint16_t jmnd2_xmit_cleanup(struct jnet_queue *jq, uint16_t num);
 uint16_t jmnd2_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, uint16_t nb_pkts);

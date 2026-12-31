@@ -638,6 +638,56 @@ static const alignas(RTE_CACHE_LINE_SIZE) uint32_t jmnd2_ptype_table[0x360] = {
 		     RTE_PTYPE_INNER_L4_FRAG,
 };
 
+static const struct {
+	eth_rx_burst_t pkt_burst;
+	const char *info;
+} jmnd2_rx_burst_info[] = {
+	{jmnd2_recv_pkts,		"Scalar"},
+};
+
+int
+jmnd2_rx_burst_mode_get(struct rte_eth_dev *dev, uint16_t queue_id __rte_unused,
+			struct rte_eth_burst_mode *mode)
+{
+	eth_rx_burst_t pkt_burst = dev->rx_pkt_burst;
+	size_t i;
+
+	for (i = 0; i < RTE_DIM(jmnd2_rx_burst_info); i++) {
+		if (pkt_burst == jmnd2_rx_burst_info[i].pkt_burst) {
+			strlcpy(mode->info, jmnd2_rx_burst_info[i].info,
+				sizeof(mode->info));
+			return 0;
+		}
+	}
+
+	return -EINVAL;
+}
+
+static const struct {
+	eth_tx_burst_t pkt_burst;
+	const char *info;
+} jmnd2_tx_burst_info[] = {
+	{jmnd2_xmit_pkts,		"Scalar"},
+};
+
+int
+jmnd2_tx_burst_mode_get(struct rte_eth_dev *dev, uint16_t queue_id __rte_unused,
+			struct rte_eth_burst_mode *mode)
+{
+	eth_tx_burst_t pkt_burst = dev->tx_pkt_burst;
+	size_t i;
+
+	for (i = 0; i < RTE_DIM(jmnd2_tx_burst_info); i++) {
+		if (pkt_burst == jmnd2_tx_burst_info[i].pkt_burst) {
+			strlcpy(mode->info, jmnd2_tx_burst_info[i].info,
+				sizeof(mode->info));
+			return 0;
+		}
+	}
+
+	return -EINVAL;
+}
+
 void
 jmnd2_init_jq_ring(struct rte_eth_dev *dev, uint16_t queue_idx)
 {
@@ -1033,6 +1083,42 @@ out:
 	return ret;
 }
 
+void
+jmnd2_rxq_info_get(struct rte_eth_dev *dev, uint16_t queue_id, struct rte_eth_rxq_info *qinfo)
+{
+	struct jnet_queue *jq = dev->data->rx_queues[queue_id];
+	struct jnet_rx *rxq = &jq->rxq;
+
+	qinfo->mp = rxq->mpool;
+
+	/*
+	 * If there are no available Rx buffer descriptors, incoming packets
+	 * are always dropped by hardware.
+	 */
+	qinfo->conf.rx_drop_en = 1;
+	qinfo->conf.rx_free_thresh = rxq->rx_free_thresh;
+	qinfo->conf.rx_deferred_start = rxq->rx_deferred_start;
+	qinfo->scattered_rx = dev->data->scattered_rx;
+	qinfo->rx_buf_size = rte_pktmbuf_data_room_size(rxq->mpool) - RTE_PKTMBUF_HEADROOM;
+	qinfo->conf.offloads = dev->data->dev_conf.rxmode.offloads;
+	qinfo->nb_desc = jq->que_nentries;
+}
+
+void
+jmnd2_txq_info_get(struct rte_eth_dev *dev, uint16_t queue_id, struct rte_eth_txq_info *qinfo)
+{
+	struct jnet_queue *jq = dev->data->tx_queues[queue_id];
+	struct jnet_tx *txq = &jq->txq;
+
+	qinfo->nb_desc = jq->que_nentries;
+	qinfo->conf.tx_deferred_start = txq->tx_deferred_start;
+	qinfo->conf.offloads = txq->offloads;
+	qinfo->conf.tx_thresh.pthresh = 0;
+	qinfo->conf.tx_thresh.hthresh = 0;
+	qinfo->conf.tx_thresh.wthresh = 0;
+	qinfo->conf.tx_free_thresh = txq->tx_free_thresh;
+}
+
 int
 jmnd2_rx_queue_setup(struct rte_eth_dev *dev, uint16_t rx_queue_id,
 		     uint16_t nb_rx_desc, unsigned int socket_id,
@@ -1354,6 +1440,80 @@ jmnd2_tx_queue_stop(struct rte_eth_dev *eth_dev, uint16_t tx_qid)
 	jq->swq_started = 0;
 
 	return 0;
+}
+
+int
+jmnd2_rx_queue_count(void *rx_queue)
+{
+	uint16_t used_idx, next_buf_id, id, step, bd_type;
+	volatile struct jmnd2_rq_cqe_32B *cqe;
+	struct jnet_queue *jq = rx_queue;
+	uint16_t bd_size = 0;
+	uint16_t wrap_cnt = jq->cq_wrap_cnt;
+	uint16_t max_loops = jq->cq_nentries;
+	uint32_t count = 0;
+
+	cqe = jq->rxq.cq_ring_addr;
+	used_idx = jq->cq_cons_idx;
+	next_buf_id = jq->rxq.next_buf_id;
+	while (max_loops-- > 0 && cqe[used_idx].wrap_counter == wrap_cnt) {
+		bd_type = get_rq_cqe_type_size(&cqe[used_idx], &bd_size);
+		if (unlikely(bd_type == JMND2_CQE_TYPE_INVALID))
+			return count;
+		step = (bd_size == CQE_SIZE_64B) ? 2 : 1;
+		if (bd_type == CQE_TYPE_EVT || bd_type == CQE_TYPE_PADDING) {
+			used_idx += step;
+			if (used_idx >= jq->cq_nentries) {
+				used_idx -= jq->cq_nentries;
+				wrap_cnt ^= 1;
+			}
+			continue;
+		}
+
+		id = cqe[used_idx].buf_id;
+		if (next_buf_id <= id)
+			count += id - next_buf_id + 1;
+		else
+			count += id + jq->que_nentries - next_buf_id + 1;
+
+		next_buf_id = (id + 1) & (jq->que_nentries - 1);
+		used_idx += step;
+		if (used_idx >= jq->cq_nentries) {
+			used_idx -= jq->cq_nentries;
+			wrap_cnt ^= 1;
+		}
+	}
+
+	return count;
+}
+
+int
+jmnd2_rx_descriptor_status(void *rx_queue, uint16_t offset)
+{
+	struct jnet_queue *jq = rx_queue;
+
+	if (offset >= jq->que_nentries)
+		return -EINVAL;
+	if (offset + jq->rxq.evt_rsv >= jq->que_nentries)
+		return RTE_ETH_RX_DESC_UNAVAIL;
+	if (offset < jmnd2_rx_queue_count(rx_queue))
+		return RTE_ETH_RX_DESC_DONE;
+	return RTE_ETH_RX_DESC_AVAIL;
+}
+
+int
+jmnd2_tx_descriptor_status(void *tx_queue, uint16_t offset)
+{
+	struct jnet_queue *jq = tx_queue;
+
+	if (offset >= jq->que_nentries)
+		return -EINVAL;
+
+	jmnd2_xmit_cleanup(jq, jq->que_nentries - jq->que_free_cnt);
+	if (offset < jq->que_free_cnt)
+		return RTE_ETH_TX_DESC_DONE;
+
+	return RTE_ETH_TX_DESC_FULL;
 }
 
 void

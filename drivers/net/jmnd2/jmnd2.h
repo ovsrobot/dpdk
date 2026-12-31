@@ -37,6 +37,8 @@
 			 RTE_ETH_LINK_SPEED_100G | \
 			 RTE_ETH_LINK_SPEED_25G)
 
+#define JMND_FW_VERSION_LEN 32
+
 #define JMND2_DEV_PRIVATE(priv) ((struct jmnd2_priv *)priv)
 
 /* QSIZE: number of ring descs */

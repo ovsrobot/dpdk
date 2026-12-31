@@ -61,6 +61,7 @@ Features of the JMND2 PMD are:
 
 - Multiple Tx and Rx queues
 - Queue start/stop
+- Burst mode information
 - Scattered Rx and multi-segment Tx
 - Jumbo frames up to 10218 bytes of MTU
 - MTU update
@@ -72,7 +73,9 @@ Features of the JMND2 PMD are:
 - RETA update
 - CRC keeping
 - Packet type parsing
+- Rx/Tx descriptor status
 - Basic statistics per queue
+- Firmware version
 - Multi-process, with the data path only in secondary processes
   (see :ref:`jmnd2_limitations`)
 
@@ -100,6 +103,8 @@ Limitations
     starting the port starts every configured queue.
   - The requested number of descriptors is clamped to the firmware limit
     and rounded up to a power of two.
+    The effective value can be read back with ``rte_eth_rx_queue_info_get()``
+    and ``rte_eth_tx_queue_info_get()``.
 
 - MTU:
 
@@ -201,6 +206,9 @@ Supported Firmware Versions
 ---------------------------
 
 The PMD requires firmware version 10.1.27 or later.
+
+The running firmware version can be queried with ``rte_eth_dev_fw_version_get()``
+(or ``show port info`` in testpmd).
 
 
 Supported Hardware Offloads

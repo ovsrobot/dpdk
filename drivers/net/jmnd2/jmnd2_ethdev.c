@@ -2131,6 +2131,26 @@ error:
 	return ret;
 }
 
+static int
+jmnd2_fw_version_get(struct rte_eth_dev *dev, char *fw_ver, size_t fw_size)
+{
+	char version[JMND_FW_VERSION_LEN];
+	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+
+	snprintf(version, JMND_FW_VERSION_LEN, "%u.%u.%u", priv->fw_ver_major,
+		 priv->fw_ver_minor, priv->fw_revision);
+
+	size_t size = strnlen(version, sizeof(version)) + 1;
+
+	if (fw_size < size)
+		return size;
+
+	if (fw_ver != NULL)
+		strlcpy(fw_ver, version, fw_size);
+
+	return 0;
+}
+
 static const struct eth_dev_ops jmnd2_eth_ops = {
 	.dev_configure = jmnd2_dev_configure,
 	.dev_start = jmnd2_dev_start,
@@ -2156,10 +2176,15 @@ static const struct eth_dev_ops jmnd2_eth_ops = {
 	.rx_queue_release = jmnd2_rx_queue_release,
 	.tx_queue_setup = jmnd2_tx_queue_setup,
 	.tx_queue_release = jmnd2_tx_queue_release,
+	.rx_burst_mode_get = jmnd2_rx_burst_mode_get,
+	.tx_burst_mode_get = jmnd2_tx_burst_mode_get,
 	.mac_addr_set = jmnd2_default_mac_addr_set,
 	.mac_addr_add = jmnd2_mac_addr_add,
 	.mac_addr_remove = jmnd2_mac_addr_remove,
 	.set_mc_addr_list = jmnd2_mc_mac_addr_list_set,
+	.rxq_info_get = jmnd2_rxq_info_get,
+	.txq_info_get = jmnd2_txq_info_get,
+	.fw_version_get = jmnd2_fw_version_get,
 	.reta_update = jmnd2_rss_reta_update,
 	.reta_query = jmnd2_rss_reta_query,
 	.rss_hash_update = jmnd2_rss_hash_update,
@@ -2386,6 +2411,9 @@ jmnd2_dev_init(struct rte_eth_dev *eth_dev, void *params)
 	struct jmnd2_vport_info *vport = &priv->vport_info;
 
 	eth_dev->dev_ops = &jmnd2_eth_ops;
+	eth_dev->rx_queue_count = jmnd2_rx_queue_count;
+	eth_dev->rx_descriptor_status = jmnd2_rx_descriptor_status;
+	eth_dev->tx_descriptor_status = jmnd2_tx_descriptor_status;
 
 	if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
 		jmnd2_set_rxtx_funcs(eth_dev);
