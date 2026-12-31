@@ -1061,6 +1061,11 @@ F: drivers/net/txgbe/
 F: doc/guides/nics/txgbe.rst
 F: doc/guides/nics/features/txgbe.ini
 
+Yunbao jmnd2
+M: Jayden Tian <jayden.tian@jaguarmicro.com>
+M: Gibson Yang <gibson.yang@jaguarmicro.com>
+F: drivers/common/jmnd2/
+
 Yunsilicon xsc
 M: Renyong Wan <wanry@yunsilicon.com>
 M: Na Na <nana@yunsilicon.com>

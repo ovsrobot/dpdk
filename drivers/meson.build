@@ -6,6 +6,7 @@ subdirs = [
         'common',
         'bus',
         'common/cnxk',    # depends on bus.
+        'common/jmnd2',   # depends on bus.
         'common/mlx5',    # depends on bus.
         'common/nfp',     # depends on bus.
         'common/nitrox',  # depends on bus.
