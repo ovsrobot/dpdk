@@ -843,6 +843,16 @@ openssl_set_session_aead_parameters(struct openssl_session *sess,
 				&sess->cipher.ctx);
 }
 
+/** Free private session cipher parameters */
+static void
+openssl_session_cipher_parameters_free(struct openssl_session *sess)
+{
+	EVP_CIPHER_CTX_free(sess->cipher.ctx);
+
+	if (sess->chain_order == OPENSSL_CHAIN_CIPHER_BPI)
+		EVP_CIPHER_CTX_free(sess->cipher.bpi_ctx);
+}
+
 /** Parse crypto xform chain and set private session parameters */
 int
 openssl_set_session_parameters(struct openssl_session *sess,
@@ -894,6 +904,8 @@ openssl_set_session_parameters(struct openssl_session *sess,
 	if (auth_xform) {
 		ret = openssl_set_session_auth_parameters(sess, auth_xform);
 		if (ret != 0) {
+			if (cipher_xform)
+				openssl_session_cipher_parameters_free(sess);
 			OPENSSL_LOG(ERR,
 				"Invalid/unsupported auth parameters");
 			return ret;
@@ -945,8 +957,6 @@ openssl_reset_session(struct openssl_session *sess)
 		}
 	}
 
-	EVP_CIPHER_CTX_free(sess->cipher.ctx);
-
 	switch (sess->auth.mode) {
 	case OPENSSL_AUTH_AS_AUTH:
 		EVP_MD_CTX_destroy(sess->auth.auth.ctx);
@@ -959,8 +969,7 @@ openssl_reset_session(struct openssl_session *sess)
 		break;
 	}
 
-	if (sess->chain_order == OPENSSL_CHAIN_CIPHER_BPI)
-		EVP_CIPHER_CTX_free(sess->cipher.bpi_ctx);
+	openssl_session_cipher_parameters_free(sess);
 }
 
 /** Provide session for operation */
