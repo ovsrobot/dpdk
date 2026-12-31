@@ -1065,6 +1065,9 @@ Yunbao jmnd2
 M: Jayden Tian <jayden.tian@jaguarmicro.com>
 M: Gibson Yang <gibson.yang@jaguarmicro.com>
 F: drivers/common/jmnd2/
+F: drivers/net/jmnd2/
+F: doc/guides/nics/jmnd2.rst
+F: doc/guides/nics/features/jmnd2.ini
 
 Yunsilicon xsc
 M: Renyong Wan <wanry@yunsilicon.com>

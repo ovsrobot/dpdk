@@ -45,6 +45,7 @@ Network Interface Controller Drivers
     ionic
     ipn3ke
     ixgbe
+    jmnd2
     mana
     memif
     mlx4

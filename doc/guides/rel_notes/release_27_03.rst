@@ -55,6 +55,11 @@ New Features
      Also, make sure to start the actual text at the margin.
      =======================================================
 
+* **Added Yunbao jmnd2 net driver.**
+
+  Added network driver for the YunbaoFengchi 2.0 NIC series of adapters.
+  See the :doc:`../nics/jmnd2` guide for more details.
+
 
 Removed Items
 -------------

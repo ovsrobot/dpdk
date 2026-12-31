@@ -1,0 +1,117 @@
+..  SPDX-License-Identifier: BSD-3-Clause
+    Copyright(c) 2026 Shenzhen Yunbao Microsystems Co., Ltd.
+    All rights reserved.
+
+.. include:: <isonum.txt>
+
+JMND2 Poll Mode Driver
+======================
+
+The JMND2 Ethernet poll mode driver library (``librte_net_jmnd2``)
+provides support for the YunbaoFengchi\ |reg| 2.0 NIC series
+of 25/100/200/400 Gb/s adapters,
+as well as their virtual functions (VF) in SR-IOV context.
+The series covers single-port and dual-port adapters
+in PCIe (CEM) and OCP form factors.
+
+More information about the adapters can be found on the
+`official product page <https://www.jaguarmicro.com/en/products1-5.html>`_.
+
+The PMD relies on the common library ``librte_common_jmnd2``,
+which registers the PCI driver
+and owns the firmware command channel.
+
+
+Design
+------
+
+JMND2 is a pure user space PMD:
+it does not depend on a vendor kernel module nor on a verbs library.
+The data path programs the queues and rings their doorbells directly,
+while the control path (link, MTU, filters, RSS, statistics
+and firmware queries) is carried over a BAR based command channel
+to the device firmware.
+
+The driver is split into two parts:
+
+``drivers/common/jmnd2``
+   Registers the PCI driver ``jmnd2_pci``,
+   negotiates capabilities with the firmware
+   and provides the command channel.
+
+``drivers/net/jmnd2``
+   Registers the ``jmnd2_eth`` class driver
+   which implements the ethdev operations.
+   Every PCI function probed by ``jmnd2_pci`` is handed to it.
+
+As the ethdev port is attached to the PCI device,
+the driver name reported in ``rte_eth_dev_info.driver_name``
+(``Driver name`` in testpmd ``show port info``) is ``jmnd2_pci``.
+
+As the PMD is not a bifurcated driver,
+the PF and the VF must be unbound from the vendor kernel driver
+before the DPDK application starts,
+and a given function cannot be shared with the Linux network stack.
+
+
+.. _jmnd2_limitations:
+
+Limitations
+-----------
+
+- The PMD is not bifurcated.
+  The PF and VF must be bound to ``vfio-pci``, ``igb_uio`` or ``uio_pci_generic``,
+  see :ref:`linux_gsg_binding_kernel`.
+
+- 32-bit architectures, FreeBSD and Windows are not supported.
+
+
+Configuration
+-------------
+
+Environment Configuration
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The PMD has no specific environment requirement beyond the generic ones.
+Both IOVA modes are supported,
+so ``vfio-pci`` with or without IOMMU and ``igb_uio`` can be used.
+
+Firmware Configuration
+~~~~~~~~~~~~~~~~~~~~~~
+
+There is no user visible firmware configuration step.
+The capabilities are negotiated with the firmware when the device is probed:
+the PMD keeps the intersection of the firmware capabilities
+and what it implements, and reports the result through ``rte_eth_dev_info``.
+
+Runtime Configuration
+~~~~~~~~~~~~~~~~~~~~~
+
+The PMD has no device argument.
+
+
+Supported NICs
+--------------
+
+The following YunbaoFengchi\ |reg| 2.0 NIC series adapters
+are supported by the same driver.
+
+Single port adapters:
+
+- YunbaoFengchi\ |reg| 2.0 NIC N1400 Series (1x400GbE)
+
+Dual port adapters:
+
+- YunbaoFengchi\ |reg| 2.0 NIC N2025 Series (2x25GbE)
+- YunbaoFengchi\ |reg| 2.0 NIC N2100 Series (2x100GbE)
+- YunbaoFengchi\ |reg| 2.0 NIC N2200 Series (2x200GbE)
+
+Each PCI function is exposed as one ethdev port.
+A port is identified by the vendor ID ``0x1f53``
+and the device ID ``0x1b20`` for a PF or ``0x1b21`` for a VF.
+
+
+Supported Firmware Versions
+---------------------------
+
+The PMD requires firmware version 10.1.27 or later.
