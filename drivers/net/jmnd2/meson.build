@@ -8,6 +8,8 @@ if not is_linux or not dpdk_conf.get('RTE_ARCH_64')
     subdir_done()
 endif
 
+deps += 'common_jmnd2'
 sources = files(
         'jmnd2_ethdev.c',
+        'jmnd2_logs.c',
 )
