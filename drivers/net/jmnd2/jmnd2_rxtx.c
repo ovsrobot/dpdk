@@ -455,9 +455,10 @@ jmnd2_rx_queue_setup(struct rte_eth_dev *dev, uint16_t rx_queue_id,
 	}
 	buffer_size = (uint16_t)(data_room_size - RTE_PKTMBUF_HEADROOM);
 
-	if (JMND2_MRU((uint32_t)dev->data->mtu) > buffer_size) {
+	if (!(dev->data->dev_conf.rxmode.offloads & RTE_ETH_RX_OFFLOAD_SCATTER) &&
+	    JMND2_MRU((uint32_t)dev->data->mtu) > buffer_size) {
 		JMND2_INIT_LOG(ERR,
-			       "Rx buf size %u < MRU %u (port=%u queue=%u).",
+			       "Rx buf size %u < MRU %u without SCATTER (port=%u queue=%u).",
 			       buffer_size, JMND2_MRU((uint32_t)dev->data->mtu),
 			       dev->data->port_id, rx_queue_id);
 		return -ENOTSUP;
@@ -901,4 +902,441 @@ jmnd2_xmit_cleanup(struct jnet_queue *jq, uint16_t num)
 	jq->cq_cons_buf_idx += free_cnt;
 
 	return jq->que_free_cnt;
+}
+
+static inline int
+jmnd2_enqueue_xmit(struct jnet_tx *txq, struct rte_mbuf *cookie)
+{
+	struct jnet_queue *jq = jnet_txq_to_que(txq);
+	struct jmnd2_sqe_16B *dp_base;
+	struct jmnd2_sqe_16B *dp;
+	struct rte_mbuf *mbuf = cookie;
+	struct que_desc_extra *dxp;
+	uint16_t i, buf_id, avail_idx;
+	uint16_t nb_segs = cookie->nb_segs;
+
+	if (unlikely(nb_segs == 0 || nb_segs > JMND2_TX_MAX_SEGS)) {
+		JMND2_TX_LOG(ERR, "invalid nb_segs=%u, port=%d, queue=%d",
+			     nb_segs, txq->port_id, txq->queue_id);
+		txq->stats.errors++;
+		return -1;
+	}
+
+	if (unlikely(nb_segs > jq->que_free_cnt))
+		return -1;
+
+	dp_base = jq->txq.txq_ring_addr;
+	avail_idx = jq->que_avail_idx;
+	buf_id = avail_idx & (jq->que_nentries - 1);
+	for (i = 0; i < nb_segs; i++) {
+		if (!mbuf) {
+			JMND2_TX_LOG(ERR, "mbuf seg %d is null, port=%d,queue=%d", i,
+				     txq->port_id, txq->queue_id);
+			txq->stats.errors++;
+			return -1;
+		}
+		dp = &dp_base[avail_idx & (jq->que_nentries - 1)];
+		/* The ring slot may hold a stale descriptor, rewrite all of it. */
+		*dp = (struct jmnd2_sqe_16B){
+			.bd_size = JMND2_SQE_TYPE_16B,
+			.addr = JMND2_MBUF_DATA_DMA_ADDR(mbuf, jq),
+			.buf_len = mbuf->data_len,
+		};
+		if (i == 0) {
+			dp->bd_num = nb_segs;
+			dxp = &jq->que_descx[buf_id];
+			dxp->cookie = cookie;
+		}
+		avail_idx++;
+		mbuf = mbuf->next;
+	}
+
+	/** last seg */
+	dp->buf_id = buf_id;
+	dp->eop = 1;
+
+	jq->que_avail_idx = avail_idx;
+	jq->que_free_cnt -= nb_segs;
+	return 0;
+}
+
+uint16_t
+jmnd2_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, uint16_t nb_pkts)
+{
+	struct jnet_queue *jq = tx_queue;
+	struct jnet_tx *txq = &jq->txq;
+	struct jmnd2_priv *hw = jq->hw;
+	struct rte_mbuf *txm = NULL;
+	uint16_t nb_tx = 0;
+	int ret = 0;
+
+	if (unlikely(!hw->started || !jq->swq_started))
+		return nb_tx;
+
+	if (unlikely(nb_pkts == 0))
+		return 0;
+
+	if (jmnd2_tx_bds_inflight(jq) >= txq->tx_free_thresh)
+		jmnd2_xmit_cleanup(jq, jq->que_nentries);
+
+	for (nb_tx = 0; nb_tx < nb_pkts; nb_tx++) {
+		txm = tx_pkts[nb_tx];
+		ret = jmnd2_enqueue_xmit(txq, txm);
+		if (ret < 0)
+			break;
+		jmnd2_stats_updated(&txq->stats, txm);
+	}
+	if (likely(nb_tx)) {
+		jnet_doorbell_sq(jq);
+		txq->stats.packets += nb_tx;
+	}
+	return nb_tx;
+}
+
+static void
+jmnd2_handle_cqe_event_type(struct jmnd_evt_entry *evt_entry, struct jnet_queue *jq)
+{
+	uint8_t i;
+	uint8_t data_length = evt_entry->event_data_length;
+	uint16_t type = evt_entry->event_type + evt_entry->event_sub_type;
+	uint32_t *data = (uint32_t *)evt_entry->event_data;
+
+	if (data_length > JMND_EVT_ENTRY_LEN_MAX - 1) {
+		JMND2_EVT_LOG(ERR, "event invalid data length");
+		return;
+	}
+
+	switch (type) {
+	case RX_REPORT_TEST:
+		for (i = 0; i < data_length; i++)
+			JMND2_EVT_LOG(INFO, " data[%u]: %x", i, data[i]);
+		jq->rxq.stats.events++;
+		break;
+	default:
+		jq->rxq.stats.err_event_type++;
+		JMND2_EVT_LOG(ERR, "receive event entry, type: %x", type);
+		break;
+	}
+}
+
+static void
+jmnd2_handle_cqe_event(struct jnet_queue *jq, uint16_t index)
+{
+	uint8_t seq, entry_length, data_length;
+	uint16_t offset = 0;
+	struct jmnd2_rq_cqe_32B *cqe;
+	struct jmnd_evt_buff *evt_cqe;
+	struct jmnd_evt_entry *evt_entry_base, *evt_entry;
+
+	cqe = jq->rxq.cq_ring_addr;
+	evt_cqe = (struct jmnd_evt_buff *)&cqe[index];
+	seq = evt_cqe->event_seq;
+	entry_length = evt_cqe->event_entry_length;
+
+	if ((seq || jq->last_evt_seq) &&
+	    (jq->last_evt_seq == seq || (uint8_t)(seq - jq->last_evt_seq) > 1))
+		JMND2_EVT_LOG(ERR, "check seq fail, seq: [%u-%u]", seq, jq->last_evt_seq);
+
+	jq->last_evt_seq = seq;
+
+	if (entry_length > JMND_EVT_ENTRY_LEN_MAX) {
+		jq->rxq.stats.err_events++;
+		JMND2_EVT_LOG(ERR, "the entry length is out of range, length: %u", entry_length);
+		goto exit;
+	}
+
+	if (!jmnd2_check_event_signature(evt_cqe)) {
+		jq->rxq.stats.err_events++;
+		JMND2_EVT_LOG(ERR, "signature check err, signature: %u", evt_cqe->event_signature);
+		goto exit;
+	}
+
+	evt_entry_base = (struct jmnd_evt_entry *)evt_cqe->event_entries;
+	while (offset < entry_length) {
+		evt_entry = (struct jmnd_evt_entry *)((uint32_t *)evt_entry_base + offset);
+		data_length = evt_entry->event_data_length;
+
+		if (data_length > JMND_EVT_ENTRY_LEN_MAX - 1) {
+			jq->rxq.stats.err_events++;
+			JMND2_EVT_LOG(ERR, "the data length=%u is out of range", data_length);
+			goto exit;
+		}
+
+		offset = offset + data_length + JMND_EVT_ENTRY_HDR_SIZE;
+		if (offset > entry_length) {
+			jq->rxq.stats.err_events++;
+			JMND2_EVT_LOG(ERR, "the data length is out of range");
+			goto exit;
+		}
+
+		jmnd2_handle_cqe_event_type(evt_entry, jq);
+	}
+
+exit:
+	jnet_doorbell_evtq(jq, 1);
+}
+
+static inline void
+jmnd2_rx_reclaim_bufs(struct jnet_queue *jq, uint16_t start_id, uint16_t end_id)
+{
+	struct rte_mbuf *mbuf;
+	uint16_t buf_id = start_id;
+	struct que_desc_extra *descx;
+
+	while (1) {
+		descx = &jq->que_descx[buf_id];
+		mbuf = (struct rte_mbuf *)descx->cookie;
+		rte_pktmbuf_free(mbuf);
+		descx->cookie = NULL;
+		jq->que_free_cnt++;
+
+		if (buf_id == end_id)
+			break;
+		if (++buf_id >= jq->que_nentries)
+			buf_id -= jq->que_nentries;
+	}
+}
+
+static struct rte_mbuf *
+jmnd2_reassemble_packets(struct jnet_queue *jq, uint16_t start_id, uint16_t end_id,
+			 uint32_t pkt_size)
+{
+	struct rte_mbuf *cur;
+	struct rte_mbuf *prev = NULL;
+	struct rte_mbuf *head = NULL;
+	struct rte_mbuf *end = NULL;
+	uint16_t buf_id = start_id;
+	struct que_desc_extra *descx = NULL;
+
+	while (1) {
+		descx = &jq->que_descx[buf_id];
+		cur = (struct rte_mbuf *)descx->cookie;
+		if (unlikely(cur == NULL)) {
+			JMND2_DRV_LOG(ERR, "descx[%u]=NULL start_id %u end_id %u pktsize %u",
+				      buf_id, start_id, end_id, pkt_size);
+			goto err;
+		}
+		descx->cookie = NULL;
+		cur->next = NULL;
+		cur->data_len = cur->buf_len - RTE_PKTMBUF_HEADROOM;
+
+		if (head == NULL) {
+			head = cur;
+			head->nb_segs = 1;
+			head->pkt_len = 0;
+			/* process SOP padding on first segment */
+			if (jq->hw->features.netdev & JMND2_NETDEV_F_SOP_PADDING) {
+				if (unlikely(cur->data_len < JMND2_SOP_PADDING_LEN)) {
+					JMND2_DRV_LOG(ERR,
+						      "invalid first seg len %u with SOP padding, "
+						      "start_id %u end_id %u",
+						      cur->data_len, start_id, end_id);
+					goto err;
+				}
+				cur->data_off += JMND2_SOP_PADDING_LEN;
+				cur->data_len -= JMND2_SOP_PADDING_LEN;
+			}
+		} else {
+			prev->next = cur;
+			head->nb_segs++;
+		}
+		prev = cur;
+
+		if (buf_id == end_id) {
+			end = cur;
+			end->next = NULL;
+			break;
+		}
+
+		/* accumulate non-final segment length for final size validation */
+		head->pkt_len += cur->data_len;
+		buf_id++;
+		if (buf_id >= jq->que_nentries)
+			buf_id -= jq->que_nentries;
+	}
+
+	if (unlikely(end == NULL)) {
+		JMND2_DRV_LOG(ERR, "vring last descriptor with no mbuf cookie at %u", buf_id);
+		goto err;
+	}
+
+	/* validate packet length and cap final segment length */
+	if (pkt_size <= head->pkt_len ||
+	    (pkt_size > (head->pkt_len + end->data_len))) {
+		JMND2_DRV_LOG(ERR, "rx pkt size 0x%x, head pkt size 0x%x, end seg len 0x%x",
+			      pkt_size, head->pkt_len, end->data_len);
+		goto err;
+	}
+
+	end->data_len = pkt_size - head->pkt_len;
+	head->pkt_len = pkt_size;
+	jq->que_free_cnt += head->nb_segs;
+	return head;
+
+err:
+	rte_pktmbuf_free(head);
+	jmnd2_rx_reclaim_bufs(jq, start_id, end_id);
+	return NULL;
+}
+
+static uint16_t
+jmnd2_dequeue_burst_rx(struct jnet_queue *jq, struct rte_mbuf **rx_pkts, uint32_t *len,
+			    uint16_t num)
+{
+	struct rte_mbuf *mbuf;
+	uint16_t used_idx, id, step, next_buf_id;
+	uint16_t i = 0;
+	struct jmnd2_rq_cqe_32B *cqe = jq->rxq.cq_ring_addr;
+	uint16_t bd_type, bd_size = 0;
+
+	while (i < num) {
+		used_idx = jq->cq_cons_idx;
+		rte_prefetch0(&cqe[used_idx]);
+		if (!rq_cqe_is_used(&cqe[used_idx], jq))
+			return i;
+		bd_type = get_rq_cqe_type_size(&cqe[used_idx], &bd_size);
+		if (unlikely(bd_type == JMND2_CQE_TYPE_INVALID))
+			return i;
+
+		step = (bd_size == CQE_SIZE_64B) ? 2 : 1;
+		if (bd_type == CQE_TYPE_EVT || bd_type == CQE_TYPE_PADDING) {
+			jmnd2_update_cqe_idx(jq, step);
+			if (bd_type == CQE_TYPE_EVT)
+				jmnd2_handle_cqe_event(jq, used_idx);
+			continue;
+		}
+
+		if (bd_size == CQE_SIZE_64B) {
+			rte_prefetch0(&cqe[(used_idx + 1) & (jq->cq_nentries - 1)]);
+			if (used_idx + 1 < jq->cq_nentries) {
+				if (!rq_cqe_is_used(&cqe[used_idx + 1], jq)) {
+					JMND2_DRV_LOG(DEBUG, "cqe 0x%x 64B BD is not ready",
+						      used_idx);
+					break;
+				}
+			} else {
+				if (rq_cqe_is_used(&cqe[(used_idx + 1) & (jq->cq_nentries - 1)],
+						   jq)) {
+					JMND2_DRV_LOG(DEBUG,
+						      "cqe reverse 0x%x 64B BD is not ready",
+						      used_idx);
+					break;
+				}
+			}
+		}
+
+		next_buf_id = jq->rxq.next_buf_id;
+		id = cqe[used_idx].buf_id;
+		if (unlikely(id >= jq->que_nentries)) {
+			JMND2_DRV_LOG(ERR, "invalid rx cqe id: 0x%x", id);
+			return i;
+		}
+
+		len[i] = cqe[used_idx].pkt_len;
+
+		if (cqe[used_idx].rx_drop_counter > 0) {
+			jq->rxq.stats.drop_counter_stats += cqe[used_idx].rx_drop_counter;
+			if (cqe[used_idx].rx_drop_counter == JMND2_RX_MAX_DROP_CNT)
+				jq->rxq.stats.max_drop_counter_stats++;
+		}
+
+		mbuf = jmnd2_reassemble_packets(jq, next_buf_id, id, len[i]);
+		if (unlikely(mbuf == NULL)) {
+			jq->rxq.stats.errors++;
+			jq->rxq.next_buf_id = (id + 1) & (jq->que_nentries - 1);
+			jmnd2_update_cqe_idx(jq, step);
+			continue;
+		}
+
+		rte_prefetch0(mbuf);
+		rte_prefetch1(rte_pktmbuf_mtod(mbuf, void *));
+		rx_pkts[i] = mbuf;
+
+		jq->rxq.next_buf_id = (id + 1) & (jq->que_nentries - 1);
+		jmnd2_update_cqe_idx(jq, step);
+		i++;
+	}
+	return i;
+}
+
+uint16_t
+jmnd2_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, uint16_t nb_pkts)
+{
+	struct jnet_queue *jq = rx_queue;
+	struct jnet_rx *rxq = &jq->rxq;
+	struct jmnd2_priv *hw = jq->hw;
+	struct rte_mbuf *rxm;
+	uint16_t num, nb_rx = 0;
+	struct rte_mbuf *rcv_pkts[JNET_BURST_MAX];
+	uint32_t len[JNET_BURST_MAX] = {0};
+	uint32_t nb_enqueued = 0;
+	uint32_t i;
+	int error;
+
+	nb_rx = 0;
+	if (unlikely(!hw->started || !jq->swq_started))
+		return nb_rx;
+	num = RTE_MIN(JNET_BURST_MAX, nb_pkts);
+	if (num > jq->que_nentries || num > JNET_BURST_MAX) {
+		JMND2_RX_LOG(ERR, "invalid num:%d", num);
+		return 0;
+	}
+	num = jmnd2_dequeue_burst_rx(jq, rcv_pkts, len, num);
+	if (num > jq->que_nentries || num > JNET_BURST_MAX) {
+		JMND2_RX_LOG(ERR, "dequeue num(%u) have overflowed", num);
+		return 0;
+	}
+	if (num == 0)
+		goto rxq_mbuf_refill;
+
+	nb_enqueued = 0;
+	for (i = 0; i < num; i++) {
+		rxm = rcv_pkts[i];
+
+		if (unlikely(len[i] < RTE_ETHER_HDR_LEN)) {
+			nb_enqueued++;
+			rxq->stats.errors++;
+			rte_pktmbuf_free(rxm);
+			continue;
+		}
+
+		rx_pkts[nb_rx++] = rxm;
+		jmnd2_stats_updated(&rxq->stats, rxm);
+	}
+
+	rxq->stats.packets += nb_rx;
+
+rxq_mbuf_refill:
+	while (!jnet_queue_full(jq)) {
+		struct rte_mbuf *new_pkts[JNET_BURST_MAX];
+		uint16_t free_cnt = RTE_MIN(jq->que_free_cnt, JNET_BURST_MAX);
+
+		if (unlikely(rte_pktmbuf_alloc_bulk(rxq->mpool, new_pkts, free_cnt) != 0)) {
+			struct rte_eth_dev *dev = &rte_eth_devices[rxq->port_id];
+
+			dev->data->rx_mbuf_alloc_failed += free_cnt;
+			break;
+		}
+		error = jmnd2_rx_queue_mbufs_refill(jq, new_pkts, free_cnt);
+		if (unlikely(error)) {
+			for (i = 0; i < free_cnt; i++)
+				rte_pktmbuf_free(new_pkts[i]);
+			break;
+		}
+		nb_enqueued += free_cnt;
+	}
+
+	if (likely(nb_enqueued))
+		jnet_doorbell_rq(jq);
+
+	return nb_rx;
+}
+
+void
+jmnd2_set_rxtx_funcs(struct rte_eth_dev *eth_dev)
+{
+	JMND2_INIT_LOG(DEBUG, "port %d setup  TX/RX func", eth_dev->data->port_id);
+
+	eth_dev->rx_pkt_burst = jmnd2_recv_pkts;
+	eth_dev->tx_pkt_burst = jmnd2_xmit_pkts;
 }

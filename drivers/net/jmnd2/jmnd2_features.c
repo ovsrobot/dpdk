@@ -15,6 +15,32 @@
 #include "jmnd2_cmd_api.h"
 #include "jmnd2_dev_cmds.h"
 
+void
+jmnd2_handle_offload_features(struct rte_eth_dev *dev, uint64_t *p_net_fs, uint64_t *p_ol_fs)
+{
+	const struct rte_eth_rxmode *rxmode = &dev->data->dev_conf.rxmode;
+
+	if (rxmode->offloads & RTE_ETH_RX_OFFLOAD_SCATTER)
+		*p_net_fs |= JMND2_NETDEV_F_RX_MERGE; /* rx_merge_en forever on */
+
+	if (rxmode->offloads & RTE_ETH_RX_OFFLOAD_KEEP_CRC)
+		*p_ol_fs |= JMND2_OFFLOAD_F_RX_KEEP_CRC;
+}
+
+void
+jmnd2_get_rte_offloads(struct rte_eth_dev *dev, uint64_t *rx_offloads)
+{
+	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	uint64_t net_fs = priv->fs_cap.netdev;
+	uint64_t ol_fs = priv->fs_cap.offloads;
+
+	if (net_fs & JMND2_NETDEV_F_RX_MERGE)
+		*rx_offloads |= RTE_ETH_RX_OFFLOAD_SCATTER;
+
+	if (ol_fs & JMND2_OFFLOAD_F_RX_KEEP_CRC)
+		*rx_offloads |= RTE_ETH_RX_OFFLOAD_KEEP_CRC;
+}
+
 int
 jmnd2_get_dev_feature(struct rte_eth_dev *dev, uint16_t feature_type, uint64_t *payload)
 {

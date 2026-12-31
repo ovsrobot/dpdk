@@ -71,6 +71,8 @@ struct jmnd2_features {
 
 struct rte_eth_dev;
 
+void jmnd2_handle_offload_features(struct rte_eth_dev *dev, uint64_t *p_net_fs, uint64_t *p_ol_fs);
+void jmnd2_get_rte_offloads(struct rte_eth_dev *dev, uint64_t *rx_offloads);
 int jmnd2_get_dev_feature(struct rte_eth_dev *dev, uint16_t feature_type, uint64_t *payload);
 int jmnd2_set_dev_feature(struct rte_eth_dev *dev, uint16_t feature_type, uint64_t payload);
 int jmnd2_get_net_feature(struct rte_eth_dev *dev, uint16_t op_type, uint16_t *en);

@@ -33,10 +33,79 @@ struct __rte_packed_begin jmnd2_rqe_bd {
 #define JMND2_RX_CQE_BD_SIZE_MASK 0x7
 #define JMND2_RX_CQE_BD_TYPE_MASK (0x3 << 3)
 
+struct __rte_packed_begin jmnd2_rq_cqe_32B {
+	/* dw0 */
+	uint16_t bd_size : 3;
+	uint16_t bd_type : 2;
+	uint16_t rsv : 2;
+	uint16_t wrap_counter : 1;
+	uint16_t pkt_err_type : 3;
+	uint16_t l4_chksum_ok : 1;
+	uint16_t l3_chksum_ok : 1;
+	uint16_t l2_type : 2;
+	uint16_t ptp_type : 1;
+	uint16_t buf_id;
+
+	/* dw1 here bit span byte so not use bit*/
+	uint32_t pkt_len : 17;
+	uint32_t l4_hdr_type : 3;
+	uint32_t l3_hdr_type : 3;
+	uint32_t outer_l3_type : 1;
+	uint32_t ip_frag : 1;
+	uint32_t tunnel_mode : 2;
+	uint32_t l2_valid : 1;
+	uint32_t outer_ip_ext_opts : 1;
+	uint32_t tunnel_ip_ext_opts : 1;
+	uint32_t tunnel_l3_type : 1;
+	uint32_t ip_ext_opts : 1;
+
+	/* dw2 */
+	uint16_t src_port_id : 12;
+	uint16_t rsv1 : 4;
+	uint16_t pkt_type : 4;
+	uint16_t rsv2 : 2;
+	uint16_t rss_level : 2;
+	uint16_t rss_type : 8;
+
+	/* dw3 */
+	uint32_t rss_hash;
+	/* dw4 */
+	uint32_t timestamp;
+	/* dw5 */
+	uint16_t vlan_tci;
+	uint16_t strip_vlan_tpid : 3;
+	uint16_t vlan_strip : 1;
+	uint16_t rsv3 : 4;
+	uint16_t rx_drop_counter : 8;
+	/* dw6 */
+	uint32_t metadata0;
+	/* dw7 */
+	uint32_t metadata1;
+} __rte_packed_end;
+
 #define JNET_SQE_BD_SIZE_SHIFT 0
 
 /* Maximum transmit burst for JMND vector mode.  */
 #define RTE_JMND2_MAX_TX_BURST 64U
+struct __rte_packed_begin jmnd2_sqe_16B {
+	/* dw 0 */
+	uint16_t bd_size : 3;
+	uint16_t rsv0 : 2;
+	uint16_t eop : 1;
+	uint16_t debug_trace : 1;
+	uint16_t rsv1 : 1;
+	uint16_t bd_num : 6;
+	uint16_t outmost_l3_cksum : 1;
+	uint16_t outmost_l4_cksum : 1;
+	uint16_t buf_id;
+	/* dw 1 */
+	uint16_t dst_port : 12;
+	uint16_t rsv2 : 3;
+	uint16_t dst_port_valid : 1;
+	uint16_t buf_len;
+	/* dw 2/3 */
+	uint64_t addr;
+} __rte_packed_end;
 
 struct __rte_packed_begin jmnd2_sq_cqe {
 	/* dw 0 */
@@ -66,7 +135,18 @@ struct __rte_packed_begin jmnd2_sq_cqe {
 #define SQ_CQE_CACHE_SEGMENTS 0x4
 #define SQ_RSV_CNT 2
 
+#define JMND2_CQE_TYPE_INVALID 0x1F
+#define JMND2_BYTES_PER_DW 4
 #define JMND2_SOP_PADDING_LEN 2
+#define JMND2_RX_MAX_DROP_CNT 255
+#define JMND2_TX_MAX_SEGS 63
+
+enum {
+	JMND2_SQE_TYPE_16B = 0,
+	JMND2_SQE_TYPE_32B = 1,
+	JMND2_SQE_TYPE_48B = 2,
+	JMND2_SQE_TYPE_INVALID = 0xF,
+};
 
 enum jmnd2_event_type {
 	/* completion group */
@@ -78,6 +158,37 @@ enum jmnd2_event_type {
 	PTP_TIMESTAMP = 0x400,
 };
 
+static inline bool
+jmnd2_check_event_signature(struct jmnd_evt_buff *evt_buff)
+{
+	uint8_t i;
+	uint8_t signature = 0;
+	uint8_t len = (evt_buff->event_entry_length + JMND_EVT_BUFF_HDR_SIZE) *
+		      JMND2_BYTES_PER_DW;
+	uint8_t *data = (uint8_t *)evt_buff;
+
+	/* skip wrap_counter when calculating the signature */
+	signature ^= (data[0] & 0x7f);
+
+	for (i = 1; i < len; i++)
+		signature ^= data[i];
+
+	return signature == 0xff;
+}
+
+static inline int
+get_rq_cqe_type_size(volatile struct jmnd2_rq_cqe_32B *cqe, uint16_t *bd_size)
+{
+	uint16_t bd_type = cqe->bd_type;
+
+	if (bd_type != CQE_TYPE_DATA && bd_type != CQE_TYPE_PADDING &&
+	    bd_type != CQE_TYPE_EVT)
+		return JMND2_CQE_TYPE_INVALID;
+
+	*bd_size = cqe->bd_size;
+	return bd_type;
+}
+
 static inline int
 sq_cqe_is_used(volatile struct jmnd2_sq_cqe *cqe, struct jnet_queue *jq)
 {
@@ -86,6 +197,31 @@ sq_cqe_is_used(volatile struct jmnd2_sq_cqe *cqe, struct jnet_queue *jq)
 	rte_io_rmb();
 	return wrap_cnt == jq->cq_wrap_cnt;
 }
+
+static inline int
+rq_cqe_is_used(volatile struct jmnd2_rq_cqe_32B *cqe, struct jnet_queue *jq)
+{
+	uint16_t wrap_cnt = cqe->wrap_counter;
+	if (wrap_cnt == jq->cq_wrap_cnt) {
+		rte_atomic_thread_fence(rte_memory_order_acquire);
+		return 1;
+	}
+	return 0;
+}
+
+static inline void
+jmnd2_update_cqe_idx(struct jnet_queue *jq, uint16_t step)
+{
+	jq->cq_cons_idx += step;
+	if (jq->cq_cons_idx >= jq->cq_nentries) {
+		jq->cq_cons_idx -= jq->cq_nentries;
+		jq->cq_wrap_cnt ^= 1;
+		jq->rxq.stats.cq_wrap_stats++;
+	}
+	jq->cq_doorbell_idx += (step << 1);
+}
+
+void jmnd2_set_rxtx_funcs(struct rte_eth_dev *eth_dev);
 
 int jmnd2_rx_queue_mbufs_refill(struct jnet_queue *jq, struct rte_mbuf **cookies, uint16_t num);
 void jmnd2_rx_queue_mbufs_release(struct jnet_queue *jq);
@@ -117,5 +253,13 @@ int jmnd2_tx_queue_setup(struct rte_eth_dev *dev, uint16_t tx_queue_id,
 void jmnd2_tx_queue_release(struct rte_eth_dev *dev, uint16_t queue_id);
 
 uint16_t jmnd2_xmit_cleanup(struct jnet_queue *jq, uint16_t num);
+uint16_t jmnd2_xmit_pkts(void *tx_queue, struct rte_mbuf **tx_pkts, uint16_t nb_pkts);
+uint16_t jmnd2_recv_pkts(void *rx_queue, struct rte_mbuf **rx_pkts, uint16_t nb_pkts);
+
+static inline uint16_t
+jmnd2_tx_bds_inflight(struct jnet_queue *jq)
+{
+	return jq->que_avail_idx - jq->cq_cons_buf_idx;
+}
 
 #endif

@@ -23,7 +23,13 @@ extern int jmnd2_logtype_driver;
 #define JMND2_DRV_LOG(level, ...) \
 	RTE_LOG_LINE_PREFIX(level, JMND2_DRIVER, "%s(): ", __func__, __VA_ARGS__)
 
+#define JMND2_RX_LOG(level, ...) \
+	RTE_LOG_DP_LINE_PREFIX(level, JMND2_DRIVER, "%s() rx: ", __func__, __VA_ARGS__)
+
 #define JMND2_TX_LOG(level, ...) \
 	RTE_LOG_DP_LINE_PREFIX(level, JMND2_DRIVER, "%s() tx: ", __func__, __VA_ARGS__)
+
+#define JMND2_EVT_LOG(level, ...) \
+	RTE_LOG_LINE_PREFIX(level, JMND2_DRIVER, "%s() evt: ", __func__, __VA_ARGS__)
 
 #endif /* _JMND2_LOGS_H_ */

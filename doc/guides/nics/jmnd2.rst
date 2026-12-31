@@ -61,7 +61,11 @@ Features of the JMND2 PMD are:
 
 - Multiple Tx and Rx queues
 - Queue start/stop
+- Scattered Rx and multi-segment Tx
 - Speed capabilities
+- CRC keeping
+- Multi-process, with the data path only in secondary processes
+  (see :ref:`jmnd2_limitations`)
 
 
 .. _jmnd2_limitations:
@@ -73,10 +77,18 @@ Limitations
   The PF and VF must be bound to ``vfio-pci``, ``igb_uio`` or ``uio_pci_generic``,
   see :ref:`linux_gsg_binding_kernel`.
 
+- Multi-process:
+
+  - In a secondary process, the device can receive and transmit packets
+    and can be queried,
+    but control operations return ``-E_RTE_SECONDARY``.
+
 - Rx and Tx queues:
 
   - Runtime queue setup is not supported.
     Queues can only be configured while the port is stopped.
+  - ``rx_deferred_start`` and ``tx_deferred_start`` are ignored:
+    starting the port starts every configured queue.
   - The requested number of descriptors is clamped to the firmware limit
     and rounded up to a power of two.
 
@@ -139,3 +151,48 @@ Supported Firmware Versions
 ---------------------------
 
 The PMD requires firmware version 10.1.27 or later.
+
+
+Supported Hardware Offloads
+---------------------------
+
+The advertised Rx offloads are the intersection of the firmware capabilities
+and the offloads implemented by the PMD.
+
+.. table:: Supported offloads
+
+   +-------------------------------------+---------------------------------------+
+   | Offload                             | Notes                                 |
+   +=====================================+=======================================+
+   | ``RTE_ETH_RX_OFFLOAD_SCATTER``      | mapped to the firmware Rx merge       |
+   +-------------------------------------+---------------------------------------+
+   | ``RTE_ETH_RX_OFFLOAD_KEEP_CRC``     |                                       |
+   +-------------------------------------+---------------------------------------+
+   | ``RTE_ETH_TX_OFFLOAD_MULTI_SEGS``   | always advertised                     |
+   +-------------------------------------+---------------------------------------+
+
+
+Usage Example
+-------------
+
+This section demonstrates how to launch testpmd
+with a YunbaoFengchi\ |reg| 2.0 NIC adapter.
+
+#. Bind the device to ``vfio-pci``::
+
+      modprobe vfio-pci
+      dpdk-devbind.py -b vfio-pci 0000:8a:00.1
+
+#. Request huge pages if they are not configured yet::
+
+      dpdk-hugepages.py --setup 2G
+
+#. Start testpmd with the PCI address of the adapter::
+
+      dpdk-testpmd -l 8-12 -a 0000:8a:00.1 -- \
+          -i --rxq=4 --txq=4 --rxd=1024 --txd=1024 --nb-cores=4
+
+#. Run the traffic::
+
+      testpmd> start
+      testpmd> stop

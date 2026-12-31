@@ -214,16 +214,212 @@ jmnd2_unbind_net_templates(struct rte_eth_dev *eth_dev)
 }
 
 static int
+jmnd2_dev_configure(struct rte_eth_dev *dev)
+{
+	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	int ret;
+	uint64_t req_feature = 0;
+	uint64_t neo_feature = 0;
+	uint64_t net_feature = hw->features.netdev;
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return -E_RTE_SECONDARY;
+
+	JMND2_DRV_LOG(DEBUG, "JMND2 DEV configure, (dev-port: 0x%x-%u).",
+		      hw->device_id, dev->data->port_id);
+
+	jmnd2_handle_offload_features(dev, &net_feature, &req_feature);
+	neo_feature = req_feature & hw->fs_cap.offloads;
+
+	if (net_feature != hw->features.netdev) {
+		ret = jmnd2_set_dev_feature(dev, JMND2_F_OP_NETDEV, net_feature);
+		if (ret)
+			return ret;
+
+		hw->features.netdev = net_feature;
+	}
+
+	if (neo_feature != hw->features.offloads) {
+		ret = jmnd2_set_dev_feature(dev, JMND2_F_OP_OFFLOAD, neo_feature);
+		if (ret)
+			return ret;
+
+		hw->features.offloads = neo_feature;
+	}
+	return 0;
+}
+
+static int
+jmnd2_dev_stop_internal(struct rte_eth_dev *dev)
+{
+	int ret = 0, q_ret, i;
+	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+
+	for (i = 0; i < dev->data->nb_rx_queues; i++) {
+		if (dev->data->rx_queue_state[i] != RTE_ETH_QUEUE_STATE_STARTED)
+			continue;
+		q_ret = jmnd2_rx_queue_stop(dev, i);
+		if (q_ret < 0) {
+			JMND2_DRV_LOG(ERR, "port %u failed to stop rxq %d, ret=%d",
+				      dev->data->port_id, i, q_ret);
+			if (ret == 0)
+				ret = q_ret;
+		}
+	}
+
+	for (i = 0; i < dev->data->nb_tx_queues; i++) {
+		if (dev->data->tx_queue_state[i] != RTE_ETH_QUEUE_STATE_STARTED)
+			continue;
+		q_ret = jmnd2_tx_queue_stop(dev, i);
+		if (q_ret < 0) {
+			JMND2_DRV_LOG(ERR, "port %u failed to stop txq %d, ret=%d",
+				      dev->data->port_id, i, q_ret);
+			if (ret == 0)
+				ret = q_ret;
+		}
+	}
+
+	if (ret == 0) {
+		priv->started = 0;
+		dev->data->dev_started = 0;
+	}
+
+	return ret;
+}
+
+static int
+jmnd2_dev_stop(struct rte_eth_dev *dev)
+{
+	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	struct rte_eth_intr_conf *intr_conf = &dev->data->dev_conf.intr_conf;
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return -E_RTE_SECONDARY;
+
+	JMND2_DRV_LOG(DEBUG, "port %u dev stop, intr_conf:(lsc=%u, rxq=%u).",
+		      dev->data->port_id, intr_conf->lsc, intr_conf->rxq);
+	if (priv->started == 0)
+		return 0;
+
+	return jmnd2_dev_stop_internal(dev);
+}
+
+static int
+jmnd2_get_rx_scattered(struct rte_eth_dev *eth_dev)
+{
+	uint16_t buf_size;
+	int i;
+
+	if (eth_dev->data->dev_conf.rxmode.offloads & RTE_ETH_RX_OFFLOAD_SCATTER)
+		return 1;
+
+	for (i = 0; i < eth_dev->data->nb_rx_queues; i++) {
+		struct jnet_queue *jq = eth_dev->data->rx_queues[i];
+
+		buf_size = (uint16_t)(rte_pktmbuf_data_room_size(jq->rxq.mpool) -
+				      RTE_PKTMBUF_HEADROOM);
+		if (eth_dev->data->mtu + JMND2_PKT_OVERHEAD_MAX > buf_size)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * VLAN filtering and stripping are not supported, but they may have been
+ * left enabled in the device by a previous user.
+ */
+static int
+jmnd2_vlan_offload_disable(struct rte_eth_dev *dev)
+{
+	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	struct jmnd_rx_mode rx_mode = {0};
+
+	rx_mode.dvport_id = priv->dev_attr.vnic_id;
+	rx_mode.vlan_filter = 0;
+	rx_mode.vlan_strip = 0;
+
+	return jmnd2_cmd_set_rx_mode(jmnd2_get_cmd_channel(dev), &rx_mode,
+				     JMND_RX_MODE_VLAN_FILTER_EN | JMND_RX_MODE_VLAN_STRIP_EN);
+}
+
+static int
+jmnd2_dev_start(struct rte_eth_dev *dev)
+{
+	int ret;
+	uint16_t i;
+	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(dev->data->dev_private);
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return -E_RTE_SECONDARY;
+
+	JMND2_INIT_LOG(DEBUG, "start port %d,rx queues %u,tx queues %u.", dev->data->port_id,
+		       dev->data->nb_rx_queues, dev->data->nb_tx_queues);
+
+	ret = jmnd2_hwrm_set_dev_status(hw, JMND2_DEV_OK);
+	if (ret) {
+		JMND2_INIT_LOG(ERR, "port_id=%d set dev status %d failed.ret=%d", hw->dev_port,
+			       JMND2_DEV_OK, ret);
+		goto failed;
+	}
+
+	/* Finish the initialization of the queues */
+	for (i = 0; i < dev->data->nb_rx_queues; i++) {
+		ret = jmnd2_rx_queue_start(dev, i);
+		if (ret < 0)
+			goto failed;
+	}
+
+	for (i = 0; i < dev->data->nb_tx_queues; i++) {
+		ret = jmnd2_tx_queue_start(dev, i);
+		if (ret < 0)
+			goto failed;
+	}
+
+	ret = jmnd2_hwrm_set_dev_qp_num(hw, dev->data->nb_rx_queues);
+	if (ret) {
+		JMND2_INIT_LOG(ERR, "port%u set qp num fail, ret=%d", dev->data->port_id, ret);
+		goto failed;
+	}
+
+	dev->data->scattered_rx = jmnd2_get_rx_scattered(dev);
+	jmnd2_set_rxtx_funcs(dev);
+	/*
+	 * The embedded switch mode may be left over from a previous user
+	 * of the device, only the legacy mode is supported.
+	 */
+	jmnd2_set_eswitch_mode(dev, JMND_ESWITCH_LEGACY);
+	hw->started = 1;
+	dev->data->dev_started = 1;
+	ret = jmnd2_vlan_offload_disable(dev);
+	if (ret) {
+		JMND2_DRV_LOG(ERR,
+			      "port %u failed to disable vlan offload",
+			      dev->data->port_id);
+		goto failed;
+	}
+	JMND2_INIT_LOG(DEBUG, "Port %u started successfully.", dev->data->port_id);
+	return 0;
+failed:
+	JMND2_INIT_LOG(ERR, "Port %u start failed", dev->data->port_id);
+	jmnd2_dev_stop_internal(dev);
+	return ret;
+}
+
+static int
 jmnd2_dev_close(struct rte_eth_dev *dev)
 {
 	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
-	int ret = 0;
+	int ret = 0, stop_ret;
 
 	JMND2_DRV_LOG(DEBUG, "port %u dev close, process type %u", dev->data->port_id,
 		      rte_eal_process_type());
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return 0;
+
+	stop_ret = jmnd2_dev_stop(dev);
+	if (stop_ret != 0)
+		JMND2_DRV_LOG(ERR, "jmnd2 stop failed! ret %d", stop_ret);
 
 	ret = jmnd2_unbind_net_templates(dev);
 	if (ret != 0)
@@ -255,6 +451,9 @@ jmnd2_dev_close(struct rte_eth_dev *dev)
 	rte_free(priv->vport_info.mc_addrs);
 	priv->vport_info.mc_addrs = NULL;
 
+	if (ret == 0)
+		ret = stop_ret;
+
 	return ret;
 }
 
@@ -278,6 +477,9 @@ jmnd2_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *info)
 	info->max_mac_addrs = priv->vport_info.uc_num;
 	info->speed_capa = JMND2_SPEED_CAPA;
 
+	jmnd2_get_rte_offloads(dev, &info->rx_offload_capa);
+	info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_MULTI_SEGS;
+
 	info->rx_desc_lim = (struct rte_eth_desc_lim) {
 		.nb_max = JMND2_MAX_QSIZE,
 		.nb_min = JMND2_MIN_QSIZE,
@@ -288,6 +490,8 @@ jmnd2_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *info)
 		.nb_max = JMND2_MAX_QSIZE,
 		.nb_min = JMND2_MIN_QSIZE,
 		.nb_align = JMND2_QSIZE_ALIGN, /*power of 2*/
+		.nb_seg_max = JMND2_TX_MAX_SEGS,
+		.nb_mtu_seg_max = JMND2_TX_MAX_SEGS,
 	};
 
 	info->default_txconf = (struct rte_eth_txconf){
@@ -505,6 +709,9 @@ jmnd2_default_mac_addr_set(struct rte_eth_dev *dev, struct rte_ether_addr *mac_a
 }
 
 static const struct eth_dev_ops jmnd2_eth_ops = {
+	.dev_configure = jmnd2_dev_configure,
+	.dev_start = jmnd2_dev_start,
+	.dev_stop = jmnd2_dev_stop,
 	.dev_close = jmnd2_dev_close,
 	.dev_infos_get = jmnd2_infos_get,
 	.rx_queue_start = jmnd2_rx_queue_start,
@@ -738,8 +945,10 @@ jmnd2_dev_init(struct rte_eth_dev *eth_dev, void *params)
 
 	eth_dev->dev_ops = &jmnd2_eth_ops;
 
-	if (rte_eal_process_type() == RTE_PROC_SECONDARY)
+	if (rte_eal_process_type() == RTE_PROC_SECONDARY) {
+		jmnd2_set_rxtx_funcs(eth_dev);
 		return 0;
+	}
 
 	rte_eth_copy_pci_info(eth_dev, pci_dev);
 

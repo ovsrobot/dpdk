@@ -55,6 +55,40 @@ jmnd2_hwrm_queue_enable(struct jmnd2_priv *hw, uint16_t qid, uint16_t enable)
 	return ret;
 }
 
+int jmnd2_hwrm_set_dev_status(struct jmnd2_priv *priv, uint32_t dev_status)
+{
+	int ret = 0;
+	uint32_t fw_dev_status = (uint32_t)-1;
+
+	ret = jmnd2_cmd_set_dev_data(priv->pub_data->cmd_channel,
+				    priv->cmd_mem.cmd_in_mem, priv->cmd_mem.cmd_out_mem,
+				    JMND_OPC_SET_STATUS, 0x1,
+				    (void *)&dev_status, sizeof(dev_status));
+	if (ret) {
+		JMND2_DRV_LOG(ERR, "port=%u failed set_dev_status.", priv->dev_port);
+		return ret;
+	}
+
+	ret = jmnd2_cmd_get_dev_data(priv->pub_data->cmd_channel,
+				    priv->cmd_mem.cmd_in_mem, priv->cmd_mem.cmd_out_mem,
+				    JMND_OPC_GET_STATUS, 0x1,
+				    sizeof(fw_dev_status), &fw_dev_status);
+	if (ret) {
+		JMND2_DRV_LOG(ERR, "port=%u failed get_dev_type.", priv->dev_port);
+		return ret;
+	}
+
+	if (dev_status != fw_dev_status) {
+		JMND2_DRV_LOG(ERR, "port=%u get_dev_status (in:%u,out:%u).",
+			      priv->dev_port, dev_status, fw_dev_status);
+		return -EIO;
+	}
+
+	JMND2_DRV_LOG(DEBUG, "port=%u set_dev_status success! val=%u.",
+		      priv->dev_port, dev_status);
+	return ret;
+}
+
 int
 jmnd2_hwrm_set_dev_type(struct jmnd2_priv *hw, uint16_t dev_type)
 {
@@ -88,6 +122,13 @@ jmnd2_hwrm_set_dev_type(struct jmnd2_priv *hw, uint16_t dev_type)
 	JMND2_INIT_LOG(DEBUG, "port=%u set_dev_type success! val=%u.",
 		       hw->dev_port, dev_type);
 	return ret;
+}
+
+int jmnd2_hwrm_set_dev_qp_num(struct jmnd2_priv *hw, uint32_t qp_num)
+{
+	return jmnd2_cmd_fw_qp_set(hw->pub_data->cmd_channel,
+				 hw->cmd_mem.cmd_in_mem, hw->cmd_mem.cmd_out_mem,
+				 hw->dev_attr.vnic_id, qp_num);
 }
 
 int

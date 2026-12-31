@@ -68,6 +68,14 @@ union jnet_doorbell {
 	} field;
 };
 
+union jnet_evt_doorbell {
+	uint16_t doorbell;
+	struct {
+		uint8_t credits;
+		uint8_t qid;
+	} field;
+};
+
 struct jnet_stats {
 	uint64_t packets;
 	uint64_t bytes;
@@ -249,7 +257,14 @@ jmnd2_get_jnet_queue(const struct rte_eth_dev *dev, uint16_t queue_idx)
 #define JMND2_MBUF_ADDR(mbuf_addr, jq)   \
 	((uint64_t)(*(uintptr_t *)((uintptr_t)(mbuf_addr) + (jq)->mbuf_addr_offset)))
 
+#define JMND2_MBUF_DATA_DMA_ADDR(_mbuf, vq)  \
+	({                                          \
+		typeof(_mbuf) _tmp_mbuf = (_mbuf);      \
+		JMND2_MBUF_ADDR(_tmp_mbuf, vq) + (_tmp_mbuf)->data_off; \
+	})
+
 #define jnet_rxq_to_que(rxq_p) container_of(rxq_p, struct jnet_queue, rxq)
+#define jnet_txq_to_que(txq_p) container_of(txq_p, struct jnet_queue, txq)
 
 #define JMND_TX_DIR 0
 #define JMND_RX_DIR 1
@@ -268,6 +283,58 @@ jnet_doorbell_rq(struct jnet_queue *jq)
 	db.field.vqn = jq->queue_index;
 
 	rte_write32(db.doorbell, jq->doorbell_addr);
+}
+
+static inline void
+jnet_doorbell_sq(struct jnet_queue *jq)
+{
+	union jnet_doorbell db = {0};
+
+	db.field.type = JMND_DOORBELL_SQ;
+	db.field.index = jq->que_avail_idx;
+	db.field.vqn = jq->queue_index;
+	rte_write32(db.doorbell, jq->doorbell_addr);
+}
+
+static inline void
+jnet_doorbell_evtq(struct jnet_queue *jq, const uint8_t credits)
+{
+	struct jmnd2_priv *hw = jq->hw;
+	union jnet_evt_doorbell db;
+	uint16_t *addr = &hw->cfg.p_common_cfg_space->event_credit_doorbell;
+
+	db.field.qid = jq->queue_index;
+	db.field.credits = credits;
+
+	rte_write16(db.doorbell, addr);
+}
+
+static inline int
+jnet_queue_full(const struct jnet_queue *jq)
+{
+	return jq->que_free_cnt == 0;
+}
+
+static inline void
+jmnd2_stats_updated(struct jnet_stats *stats, struct rte_mbuf *mbuf)
+{
+	uint32_t s = mbuf->pkt_len;
+	const struct rte_ether_addr *const ea =
+		rte_pktmbuf_mtod(mbuf, const struct rte_ether_addr *);
+
+	stats->bytes += s;
+
+	if (s >= 1024)
+		stats->size_bins[6 + (s > 1518)]++;
+	else if (s <= 64)
+		stats->size_bins[s >> 6]++;
+	else
+		stats->size_bins[32UL - rte_clz32(s) - 5]++;
+
+	RTE_BUILD_BUG_ON(offsetof(struct jnet_stats, broadcast) !=
+			 offsetof(struct jnet_stats, multicast) + sizeof(uint64_t));
+	if (unlikely(rte_is_multicast_ether_addr(ea)))
+		(&stats->multicast)[rte_is_broadcast_ether_addr(ea)]++;
 }
 
 #endif

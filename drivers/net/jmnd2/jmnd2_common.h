@@ -11,4 +11,8 @@
 struct jmnd_cmd_channel *
 jmnd2_get_cmd_channel(struct rte_eth_dev *dev);
 
+int
+jmnd2_set_eswitch_mode(struct rte_eth_dev *dev,
+		       uint16_t eswitch_mode);
+
 #endif
