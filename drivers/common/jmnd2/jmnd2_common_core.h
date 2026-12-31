@@ -13,6 +13,8 @@
 #include "jmnd2_common_logs.h"
 #include "jmnd2_common_priv.h"
 
+#define JMND_MAGIC_NUM		0xdeadbeef
+
 bool
 jmnd2_dev_is_pci(const struct rte_device *dev);
 

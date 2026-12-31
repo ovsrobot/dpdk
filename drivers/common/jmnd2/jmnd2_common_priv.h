@@ -13,9 +13,19 @@
 #include <rte_bitops.h>
 #include <rte_pci.h>
 
+#include "jmnd2_cmd_api.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif /* __cplusplus */
+
+#define JMND_CAP_DESC_LEN         8
+#define JMND_DEV_RESET            1
+
+#define JMND_BAR0_FOR_VIRTIO 0
+#define JMND_MSI_NO_VECTOR 0xFFFF
+
+#define JMND_WAIT_DEV_STATUS_TO_INIT_TIMES 1000
 
 #define PCI_MAX_BAR_NUM 6
 
@@ -25,6 +35,61 @@ extern "C" {
 
 enum jmnd_eswitch_mode {
 	JMND_ESWITCH_LEGACY,
+};
+
+enum jmnd_dev_status {
+	JMND_DEV_STATUS_INIT            = (0),
+	JMND_DEV_STATUS_ACK             = (1 << 0),
+	JMND_DEV_STATUS_DRIVER          = (1 << 1),
+	JMND_DEV_STATUS_CAPS_OK         = (1 << 2),
+	JMND_DEV_STATUS_CTRL_PATH_OK    = (1 << 3),
+	JMND_DEV_STATUS_FAIL            = (1 << 7),
+	JMND_DEV_STATUS_INITING         = (0xFF),
+};
+
+enum jmnd_space_type {
+	JMND_COMMON_SPACE_TYPE = 1,
+	JMND_NET_SPACE_TYPE,
+	JMND_RDMA_SPACE_TYPE,
+	JMND_OFFLOAD_SPACE_TYPE,
+	JMND_RESOURCE_SPACE_TYPE,
+};
+
+enum jmnd_ctrl_path_cap {
+	JMND_COMMAND_PATH = 1 << 0,
+	JMND_ADMIN_Q      = 1 << 1,
+	JMND_EVENT_PATH   = 1 << 2,
+	JMND_EVENT_CQ     = 1 << 3,
+};
+
+enum jmnd_ctrl_path_status {
+	JMND_COMMAND_PATH_OK = 1 << 0,
+	JMND_ADMIN_Q_OK      = 1 << 1,
+	JMND_EVENT_PATH_OK   = 1 << 2,
+	JMND_EVENT_CQ_OK     = 1 << 3,
+};
+
+enum jmnd_init_code {
+	INIT_NO_ERR,
+	INIT_NO_NET_CAP_ERR = -2,
+	INIT_RESET_FAIL = -3,
+	INIT_CTRL_PATH_ERR = -4,
+	INIT_DESC_HEADER_ERR = -5,
+};
+
+struct jmnd_desc_header {
+	uint32_t magic_num;
+	uint32_t cap_cnt : 8;
+	uint32_t config_len : 12;
+	uint32_t config_offset : 12;
+};
+
+struct jmnd_desc_body_type {
+	uint32_t cap_type:8;
+	uint32_t ru_size:12;
+	uint32_t ru_max:12;
+	uint32_t length:12;
+	uint32_t offset:20;
 };
 
 enum e_jmnd_evt_entry_type {
@@ -56,12 +121,23 @@ struct jmnd_evt_buff {
 	uint8_t event_entries[JMND_EVT_ENTRY_LEN_MAX * 4];
 };
 
+struct jmnd_net_cfg_space {
+	uint32_t doorbell;
+};
+
+struct jmnd_p_cfg {
+	struct jmnd_common_space *p_common_cfg_space;
+	struct jmnd_net_cfg_space *p_net_cfg_space;
+};
+
 enum jmnd_class {
 	JMND_CLASS_ETH = RTE_BIT32(0),
 };
 
 struct jmnd_public_data {
 	void *bar_addr[PCI_MAX_BAR_NUM];
+	struct jmnd_cmd_channel *cmd_channel;
+	struct jmnd_p_cfg cfg;
 };
 
 struct jmnd_common_device {
