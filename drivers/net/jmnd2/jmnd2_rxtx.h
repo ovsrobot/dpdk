@@ -33,6 +33,41 @@ struct __rte_packed_begin jmnd2_rqe_bd {
 #define JMND2_RX_CQE_BD_SIZE_MASK 0x7
 #define JMND2_RX_CQE_BD_TYPE_MASK (0x3 << 3)
 
+enum jmnd2_rx_cqe_l3_hdr_type {
+	JMND2_L3_HDR_TYPE_NONE = 0,
+	JMND2_L3_HDR_TYPE_IPV6,
+	JMND2_L3_HDR_TYPE_IPV4,
+	JMND2_L3_HDR_TYPE_END
+};
+
+enum jmnd2_rx_cqe_l4_hdr_type {
+	JMND2_L4_HDR_TYPE_NONE = 0,
+	JMND2_L4_HDR_TYPE_TCP,
+	JMND2_L4_HDR_TYPE_UDP,
+	JMND2_L4_HDR_TYPE_TCP_WITHOUT_ACK,
+	JMND2_L4_HDR_TYPE_TCP_WITH_ACK,
+	JMND2_L4_HDR_TYPE_END
+};
+
+enum jmnd2_rx_cqe_tunnel_mode {
+	JMND2_RX_NOT_TUNNEL = 0,
+	JMND2_RX_TUNNEL_ERROR,
+	JMND2_RX_FIRST_FLOOR_TUNNEL,
+	JMND2_RX_SECOND_FLOOR_TUNNEL,
+	JMND2_RX_TUNNEL_MODE_END
+};
+
+#define JMND2_L2_BIT_POS				RTE_BIT32(0)
+#define JMND2_IPV4_BIT_POS				RTE_BIT32(1)
+#define JMND2_IPV6_BIT_POS				RTE_BIT32(2)
+#define JMND2_IP_EXT_BIT_POS			RTE_BIT32(3)
+#define JMND2_IPF_BIT_POS				RTE_BIT32(4)
+#define JMND2_TCP_BIT_POS				RTE_BIT32(5)
+#define JMND2_UDP_BIT_POS				RTE_BIT32(6)
+#define JMND2_TUNNEL_IPV4_BIT_POS		RTE_BIT32(7)
+#define JMND2_TUNNEL_IPV6_BIT_POS		RTE_BIT32(8)
+#define JMND2_TUNNEL_IP_EXT_BIT_POS		RTE_BIT32(9)
+
 struct __rte_packed_begin jmnd2_rq_cqe_32B {
 	/* dw0 */
 	uint16_t bd_size : 3;
@@ -225,6 +260,8 @@ void jmnd2_set_rxtx_funcs(struct rte_eth_dev *eth_dev);
 
 int jmnd2_rx_queue_mbufs_refill(struct jnet_queue *jq, struct rte_mbuf **cookies, uint16_t num);
 void jmnd2_rx_queue_mbufs_release(struct jnet_queue *jq);
+const uint32_t *jmnd2_dev_supported_ptypes_get(struct rte_eth_dev *dev,
+					       size_t *no_of_elements);
 
 void jmnd2_init_jq_ring(struct rte_eth_dev *dev, uint16_t queue_idx);
 int jmnd2_alloc_one_queue(struct rte_eth_dev *dev, uint16_t queue_id, uint16_t queue_nentries,

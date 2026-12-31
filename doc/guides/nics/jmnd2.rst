@@ -71,6 +71,7 @@ Features of the JMND2 PMD are:
 - RSS hash on inner or outer headers, with a 40 bytes key
 - RETA update
 - CRC keeping
+- Packet type parsing
 - Basic statistics per queue
 - Multi-process, with the data path only in secondary processes
   (see :ref:`jmnd2_limitations`)

@@ -2146,6 +2146,7 @@ static const struct eth_dev_ops jmnd2_eth_ops = {
 	.stats_get = jmnd2_stats_get,
 	.stats_reset = jmnd2_stats_reset,
 	.dev_infos_get = jmnd2_infos_get,
+	.dev_supported_ptypes_get = jmnd2_dev_supported_ptypes_get,
 	.mtu_set = jmnd2_mtu_set,
 	.rx_queue_start = jmnd2_rx_queue_start,
 	.rx_queue_stop = jmnd2_rx_queue_stop,
