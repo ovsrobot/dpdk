@@ -6,6 +6,7 @@
 #define _JMND2_H_
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <unistd.h>
 #include <sys/queue.h>
 #include <rte_bitops.h>
@@ -167,16 +168,31 @@ struct jmnd2_cmd_transport_mem {
 	void *cmd_out_mem;
 };
 
+#define JMND2_VPORT_RX_PROMISC			RTE_BIT32(0)
+#define JMND2_VPORT_RX_ALLMULTI			RTE_BIT32(1)
+#define JMND2_VPORT_RX_BCAST			RTE_BIT32(2)
+#define JMND2_VPORT_RX_UCAST			RTE_BIT32(3)
+#define JMND2_VPORT_RX_MCAST			RTE_BIT32(4)
 #define JMND2_VPORT_VF				RTE_BIT32(0)
 #define JMND2_VPORT_TRUSTED_VF_EN		RTE_BIT32(1)
 
 struct jmnd2_vport_info {
+	uint16_t rx_flag;
 	uint16_t attr_flag;
 	uint32_t uc_num;
 	uint32_t mc_num;
 	struct rte_ether_addr *uc_addrs;
 
 	struct rte_ether_addr *mc_addrs;
+};
+
+struct jmnd2_vport_mc_batch_data {
+	uint32_t add_num;
+	uint32_t del_num;
+	uint32_t retain_num;
+	struct rte_ether_addr *mc_retain;
+	struct rte_ether_addr *mc_add;
+	struct rte_ether_addr *mc_del;
 };
 
 struct jmnd2_cmd_chnl {
@@ -217,6 +233,8 @@ struct jmnd2_priv {
 	uint8_t link_status;
 	struct jmnd2_vport_info vport_info;
 
+	bool mtu_inited;
+	uint16_t cur_mtu;
 	bool dev_umb_stats_enable;
 	uint16_t dev_umb_stats_group_id;
 	uint8_t last_event_path_seq;
@@ -235,6 +253,7 @@ struct jmnd2_priv {
 
 #define JMND2_PF(vport)		(!((vport)->attr_flag & JMND2_VPORT_VF))
 #define JMND2_VF(vport)		((vport)->attr_flag & JMND2_VPORT_VF)
+#define JMND2_VF_IS_TRUSTED(vport)	((vport)->attr_flag & JMND2_VPORT_TRUSTED_VF_EN)
 
 enum { JNET_RQ = 0, JNET_TQ = 1 };
 
@@ -324,6 +343,25 @@ static inline int
 jnet_queue_full(const struct jnet_queue *jq)
 {
 	return jq->que_free_cnt == 0;
+}
+
+static inline bool
+jmnd2_mru_is_invalid(struct rte_eth_dev *eth_dev, uint32_t mru)
+{
+	uint16_t i;
+	struct jnet_queue *jq;
+
+	for (i = 0; i < eth_dev->data->nb_rx_queues; i++) {
+		jq = eth_dev->data->rx_queues[i];
+		if (jq == NULL || jq->rxq.mpool == NULL)
+			continue;
+
+		if (mru > (uint32_t)(rte_pktmbuf_data_room_size(jq->rxq.mpool) -
+				     RTE_PKTMBUF_HEADROOM))
+			return true;
+	}
+
+	return false;
 }
 
 static inline void

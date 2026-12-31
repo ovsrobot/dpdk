@@ -62,8 +62,12 @@ Features of the JMND2 PMD are:
 - Multiple Tx and Rx queues
 - Queue start/stop
 - Scattered Rx and multi-segment Tx
+- Jumbo frames up to 10218 bytes of MTU
+- MTU update
 - Speed capabilities and link speed configuration
 - Link state information and link status event
+- Promiscuous and allmulticast mode
+- Unicast and multicast MAC filter
 - CRC keeping
 - Basic statistics per queue
 - Multi-process, with the data path only in secondary processes
@@ -94,6 +98,17 @@ Limitations
   - The requested number of descriptors is clamped to the firmware limit
     and rounded up to a power of two.
 
+- MTU:
+
+  - The maximum MTU is 10218 bytes.
+  - The port must be stopped before updating the MTU,
+    otherwise ``-EBUSY`` is returned.
+  - A MTU larger than the mbuf data room is rejected with ``-ENOTSUP``
+    unless the ``SCATTER`` Rx offload is enabled.
+  - When the firmware does not report MRU fragmentation support,
+    the new MRU is not pushed to the hardware
+    and only the software value is updated.
+
 - Link:
 
   - ``rte_eth_dev_set_link_up()`` and ``rte_eth_dev_set_link_down()``
@@ -109,7 +124,10 @@ Limitations
   - ``max_mac_addrs`` is 8 on a VF.
     On a PF it is the unicast filter count reported by the firmware,
     capped at ``RTE_ETH_NUM_RECEIVE_MAC_ADDR``.
+    The multicast list is sized by the firmware as well.
   - The default MAC address occupies the first entry of the unicast list.
+  - Adding a unicast MAC address returns ``-ENOTSUP`` on a VF that is not trusted.
+  - Duplicate addresses and non unicast addresses are rejected with ``-EINVAL``.
 
 - 32-bit architectures, FreeBSD and Windows are not supported.
 
