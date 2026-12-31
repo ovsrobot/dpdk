@@ -62,7 +62,8 @@ Features of the JMND2 PMD are:
 - Multiple Tx and Rx queues
 - Queue start/stop
 - Scattered Rx and multi-segment Tx
-- Speed capabilities
+- Speed capabilities and link speed configuration
+- Link state information and link status event
 - CRC keeping
 - Multi-process, with the data path only in secondary processes
   (see :ref:`jmnd2_limitations`)
@@ -91,6 +92,16 @@ Limitations
     starting the port starts every configured queue.
   - The requested number of descriptors is clamped to the firmware limit
     and rounded up to a power of two.
+
+- Link:
+
+  - ``rte_eth_dev_set_link_up()`` and ``rte_eth_dev_set_link_down()``
+    configure the hardware on the PF only,
+    and the port must be started first.
+  - The link speed is applied by ``rte_eth_dev_set_link_up()`` only;
+    starting the port does not push ``dev_conf.link_speeds`` to the hardware.
+  - Only a single fixed speed among 25G, 100G and 200G can be requested.
+    Any other value is rejected with ``-EINVAL``.
 
 - MAC addresses:
 
@@ -191,6 +202,13 @@ with a YunbaoFengchi\ |reg| 2.0 NIC adapter.
 
       dpdk-testpmd -l 8-12 -a 0000:8a:00.1 -- \
           -i --rxq=4 --txq=4 --rxd=1024 --txd=1024 --nb-cores=4
+
+#. Check that the port is probed by the JMND2 PMD::
+
+      testpmd> show port summary all
+      Number of available ports: 1
+      Port MAC Address       Name         Driver         Status   Link
+      0    56:48:4D:47:42:AD 0000:8a:00.1 jmnd2_pci      up       200 Gbps
 
 #. Run the traffic::
 

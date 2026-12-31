@@ -217,6 +217,15 @@ struct jmnd2_priv {
 	uint8_t link_status;
 	struct jmnd2_vport_info vport_info;
 
+	uint8_t last_event_path_seq;
+	uint8_t msix_en; /* MSI-X enable bit of the MSI-X capability */
+	/*
+	 * App management thread and jmnd2 interrupt handler thread
+	 * both can change device state, this lock is meant to avoid
+	 * such a contention.
+	 */
+	rte_spinlock_t state_lock;
+	bool lsc_intr_enabled;
 	uint32_t dev_port;			/* Device port number */
 	uint32_t priv_port;			/* priv code for vnet or jmnd*/
 	struct jmnd_dev_attr dev_attr;

@@ -82,6 +82,167 @@ static const struct jmnd_set_cqe_agg_templ jmnd2_cqe_agg_templ[] = {
 	},
 };
 
+static uint16_t
+jmnd2_set_lsc_irq(struct jmnd2_priv *hw, uint16_t vec)
+{
+	struct jmnd_common_space *p_com_space =
+		hw->pub_data->cfg.p_common_cfg_space;
+
+	rte_write16(vec, (void *)(&p_com_space->event_vector));
+	return rte_read16((void *)(&p_com_space->event_vector));
+}
+
+/* Caller must hold hw->state_lock */
+static int
+jmnd2_update_link_info(struct rte_eth_dev *dev)
+{
+	int ret = 0;
+	struct rte_eth_link link = {0};
+	struct rte_eth_conf *dev_conf = &dev->data->dev_conf;
+
+	ret = jmnd2_get_fw_link_info(dev, &link);
+	if (ret != 0) {
+		JMND2_DRV_LOG(ERR, "port%u get link info fail", dev->data->port_id);
+		return ret;
+	}
+
+	link.link_autoneg = !(dev_conf->link_speeds & RTE_ETH_LINK_SPEED_FIXED);
+	rte_eth_linkstatus_set(dev, &link);
+
+	return ret;
+}
+
+static int
+jmnd2_event_path_handler(struct rte_eth_dev *eth_dev,
+			 union jmnd_evt_path_status evt_status,
+			 struct jmnd_common_space *common_space)
+{
+	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(eth_dev->data->dev_private);
+	struct jmnd_evt_entry *evt_entry_base, *evt_entry;
+	struct jmnd_evt_buff evt_buff;
+	uint32_t raw[sizeof(struct jmnd_evt_buff) / sizeof(uint32_t)];
+	struct rte_eth_link prev_link, cur_link;
+	bool lsc_changed = false;
+	uint8_t offset = 0;
+	uint8_t i;
+	int ret = 0;
+
+	/* Lock cross-repo contract: driver struct must match FW
+	 * event_buffer size, otherwise MMIO over-read + stack corrupt.
+	 */
+	RTE_BUILD_BUG_ON(sizeof(struct jmnd_evt_buff) !=
+			 sizeof(((struct jmnd_common_space *)0)->event_buffer));
+
+	rte_spinlock_lock(&hw->state_lock);
+
+	/* Copy event buffer from MMIO using rte_read32() to avoid direct
+	 * dereference which causes SIGBUS on ARM64.  Use an intermediate
+	 * uint32_t buffer to avoid alignment and strict-aliasing issues
+	 * with casting &evt_buff (alignof(struct jmnd_evt_buff) == 1).
+	 */
+	for (i = 0; i < RTE_DIM(raw); i++)
+		raw[i] = rte_read32(&((uint32_t *)common_space->event_buffer)[i]);
+	memcpy(&evt_buff, raw, sizeof(evt_buff));
+
+	if ((evt_buff.event_seq || hw->last_event_path_seq) &&
+	    (hw->last_event_path_seq == evt_buff.event_seq ||
+	     (uint8_t)(evt_buff.event_seq - hw->last_event_path_seq) > 1))
+		JMND2_DRV_LOG(ERR, "check seq fail, seq:[%u-%u]",
+			      evt_buff.event_seq, hw->last_event_path_seq);
+
+	hw->last_event_path_seq = evt_buff.event_seq;
+
+	if (evt_buff.event_entry_length > JMND_EVT_ENTRY_LEN_MAX) {
+		JMND2_DRV_LOG(ERR, "the entry length=%u is out of range.",
+			      evt_buff.event_entry_length);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	if (!jmnd2_check_event_signature(&evt_buff)) {
+		JMND2_DRV_LOG(ERR, "signature = %u check err", evt_buff.event_signature);
+		ret = -EINVAL;
+		goto out;
+	}
+
+	evt_entry_base = (struct jmnd_evt_entry *)evt_buff.event_entries;
+	while (offset < evt_buff.event_entry_length) {
+		evt_entry = (struct jmnd_evt_entry *)((uint32_t *)evt_entry_base + offset);
+
+		if (evt_entry->event_data_length > JMND_EVT_ENTRY_LEN_MAX - 1) {
+			JMND2_DRV_LOG(ERR,
+				      "the data length=%u is out of range",
+				      evt_entry->event_data_length);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		offset = offset + evt_entry->event_data_length + JMND_EVT_ENTRY_HDR_SIZE;
+		if (offset > evt_buff.event_entry_length) {
+			JMND2_DRV_LOG(ERR,
+				      "the data length is out of range, offset:%u entry_length:%u",
+				      offset, evt_buff.event_entry_length);
+			ret = -EINVAL;
+			goto out;
+		}
+
+		switch (evt_entry->event_type) {
+		case E_EVT_ENTRY_LSC:
+			if (!hw->started)
+				break;
+			rte_eth_linkstatus_get(eth_dev, &prev_link);
+			if (jmnd2_update_link_info(eth_dev) != 0) {
+				JMND2_DRV_LOG(ERR, "Failed to update link info");
+			} else {
+				rte_eth_linkstatus_get(eth_dev, &cur_link);
+				if (prev_link.link_status != cur_link.link_status)
+					lsc_changed = true;
+			}
+			break;
+		default:
+			JMND2_DRV_LOG(INFO, "unsupported event entry type=0x%x",
+				      evt_entry->event_type);
+			break;
+		}
+	}
+
+out:
+	evt_status.event_busy = 0;
+	rte_write8(evt_status.event_path_status, &common_space->evt_status.event_path_status);
+	rte_spinlock_unlock(&hw->state_lock);
+
+	if (lsc_changed)
+		rte_eth_dev_callback_process(eth_dev, RTE_ETH_EVENT_INTR_LSC, NULL);
+
+	return ret;
+}
+
+static void
+jmnd2_parse_event_buff(struct rte_eth_dev *eth_dev)
+{
+	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(eth_dev->data->dev_private);
+	struct jmnd_common_space *common_space = hw->pub_data->cfg.p_common_cfg_space;
+	union jmnd_evt_path_status evt_status;
+
+	evt_status.event_path_status = rte_read8(&common_space->evt_status.event_path_status);
+	if (evt_status.event_busy == 0) {
+		JMND2_DRV_LOG(DEBUG, "[%u] none interrupt occurred, status = %u.",
+			      hw->dev_port, evt_status.event_path_status);
+		return;
+	}
+
+	if (!evt_status.event_inline) {
+		JMND2_DRV_LOG(DEBUG, "[%u] not inline, status = %u.",
+			      hw->dev_port, evt_status.event_path_status);
+		return;
+	}
+
+	if (jmnd2_event_path_handler(eth_dev, evt_status, common_space)) {
+		JMND2_DRV_LOG(DEBUG, "[%u] event handle failed", hw->dev_port);
+		return;
+	}
+}
+
 static void
 jmnd2_mac_swap(struct jmnd_mac *jmac)
 {
@@ -90,6 +251,18 @@ jmnd2_mac_swap(struct jmnd_mac *jmac)
 		jmac->mac[idx] = jmac->mac[5 - idx];
 		jmac->mac[5 - idx] = tmp;
 	}
+}
+
+static void
+jmnd2_interrupt_handler(void *param)
+{
+	struct rte_eth_dev *eth_dev = (struct rte_eth_dev *)param;
+
+	jmnd2_parse_event_buff(eth_dev);
+
+	if (rte_intr_ack(eth_dev->intr_handle) < 0)
+		JMND2_DRV_LOG(ERR, "port %u failed to ack interrupt",
+			      eth_dev->data->port_id);
 }
 
 static int
@@ -250,10 +423,282 @@ jmnd2_dev_configure(struct rte_eth_dev *dev)
 }
 
 static int
+check_speed(uint32_t link_speeds)
+{
+	uint32_t one_speed;
+
+	if (!(link_speeds & RTE_ETH_LINK_SPEED_FIXED)) {
+		JMND2_DRV_LOG(ERR, "Jmnd2 link_speeds 0x%x requires fixed speed", link_speeds);
+		return -EINVAL;
+	}
+
+	one_speed = link_speeds & ~RTE_ETH_LINK_SPEED_FIXED;
+	if (one_speed == 0 || (one_speed & (one_speed - 1))) {
+		JMND2_DRV_LOG(ERR, "Jmnd2 link_speeds 0x%x must specify a single speed",
+			      link_speeds);
+		return -EINVAL;
+	}
+	if ((one_speed & JMND2_SPEED_CAPA) != one_speed) {
+		JMND2_DRV_LOG(ERR, "Jmnd2 link_speeds 0x%x unsupported", link_speeds);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static uint16_t
+jmnd2_parse_link_speeds(uint32_t link_speeds)
+{
+	switch (link_speeds & ~RTE_ETH_LINK_SPEED_FIXED) {
+	case RTE_ETH_LINK_SPEED_10G:
+		return JMND2_SPEED_10GBASE;
+	case RTE_ETH_LINK_SPEED_25G:
+		return JMND2_SPEED_25GBASE;
+	case RTE_ETH_LINK_SPEED_40G:
+		return JMND2_SPEED_40GBASE;
+	case RTE_ETH_LINK_SPEED_50G:
+		return JMND2_SPEED_50GBASE;
+	case RTE_ETH_LINK_SPEED_100G:
+		return JMND2_SPEED_100GBASE;
+	case RTE_ETH_LINK_SPEED_200G:
+		return JMND2_SPEED_200GBASE;
+	case RTE_ETH_LINK_SPEED_400G:
+		return JMND2_SPEED_400GBASE;
+	default:
+		return JMND2_SPEED_10GBASE;
+	}
+}
+
+static int
+jmnd2_dev_set_link_up(struct rte_eth_dev *dev)
+{
+	struct rte_eth_link link = {0};
+	struct jmnd2_priv *hw = dev->data->dev_private;
+	struct rte_eth_conf *dev_conf = &dev->data->dev_conf;
+	struct jmnd_cmd_channel *cmd_channel = jmnd2_get_cmd_channel(dev);
+	struct jmnd_cmd_speed_duplex_set_info speed_duplex_info = {0};
+	struct jmnd_cmd_traffic_en_set_info traffic_en_info = {0};
+	int ret = 0;
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return -E_RTE_SECONDARY;
+
+	rte_spinlock_lock(&hw->state_lock);
+
+	if (!hw->started) {
+		JMND2_DRV_LOG(ERR, "Err eth dev not start, port_id=%u", dev->data->port_id);
+		ret = -EIO;
+		goto unlock;
+	}
+
+	rte_eth_linkstatus_get(dev, &link);
+
+	if (link.link_status == RTE_ETH_LINK_UP)
+		goto unlock;
+
+	link.link_status = RTE_ETH_LINK_UP;
+	link.link_speed = RTE_ETH_SPEED_NUM_NONE;
+	link.link_duplex = RTE_ETH_LINK_FULL_DUPLEX;
+	link.link_autoneg = !(dev_conf->link_speeds & RTE_ETH_LINK_SPEED_FIXED);
+
+	if (hw->dev_attr.is_pf) {
+		if (dev_conf->link_speeds) {
+			ret = check_speed(dev_conf->link_speeds);
+			if (ret) {
+				JMND2_DRV_LOG(ERR,
+					      "Jmnd2 set link up with invalid speeds 0x%x, port_id=%u",
+					      dev_conf->link_speeds, dev->data->port_id);
+				goto unlock;
+			}
+			speed_duplex_info.vport_id = hw->dev_attr.vnic_id;
+			speed_duplex_info.auto_neg = 0;
+			speed_duplex_info.duplex_mode = JMND2_FULL_DUPLEX;
+			speed_duplex_info.speed = jmnd2_parse_link_speeds(dev_conf->link_speeds);
+			link.link_speed = jmnd2_link_speed[speed_duplex_info.speed];
+			ret = jmnd2_cmd_set_speed_duplex(cmd_channel, &speed_duplex_info);
+			if (ret) {
+				JMND2_DRV_LOG(ERR,
+					      "Jmnd2 set link up with speeds 0x%x failed, port_id=%u",
+					      dev_conf->link_speeds, dev->data->port_id);
+				goto unlock;
+			}
+		}
+		traffic_en_info.vport_id = hw->dev_attr.vnic_id;
+		traffic_en_info.enable = 1;
+		ret = jmnd2_cmd_set_traffic_en(cmd_channel, &traffic_en_info);
+		if (ret) {
+			JMND2_DRV_LOG(ERR,
+				      "Jmnd2 set link up Failed, port_id=%u", dev->data->port_id);
+			goto unlock;
+		}
+	}
+
+	rte_eth_linkstatus_set(dev, &link);
+
+unlock:
+	rte_spinlock_unlock(&hw->state_lock);
+	return ret;
+}
+
+static int
+jmnd2_dev_set_link_down(struct rte_eth_dev *dev)
+{
+	struct rte_eth_link link = {0};
+	struct jmnd_cmd_traffic_en_set_info traffic_en_info = {0};
+	struct jmnd_cmd_channel *cmd_channel = jmnd2_get_cmd_channel(dev);
+	struct jmnd2_priv *hw = dev->data->dev_private;
+	int ret = 0;
+
+	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+		return -E_RTE_SECONDARY;
+
+	rte_spinlock_lock(&hw->state_lock);
+
+	rte_eth_linkstatus_get(dev, &link);
+
+	if (link.link_status == RTE_ETH_LINK_DOWN)
+		goto unlock;
+
+	if (hw->dev_attr.is_pf) {
+		traffic_en_info.vport_id = hw->dev_attr.vnic_id;
+		traffic_en_info.enable = 0;
+		ret = jmnd2_cmd_set_traffic_en(cmd_channel, &traffic_en_info);
+		if (ret) {
+			JMND2_DRV_LOG(ERR,
+				      "Jmnd2 set link down Failed, port_id=%u", dev->data->port_id);
+			goto unlock;
+		}
+	}
+
+	link.link_status = RTE_ETH_LINK_DOWN;
+	rte_eth_linkstatus_set(dev, &link);
+
+unlock:
+	rte_spinlock_unlock(&hw->state_lock);
+	return ret;
+}
+
+static int
+jmnd2_link_update(struct rte_eth_dev *dev, int wait_to_complete __rte_unused)
+{
+	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	int ret;
+
+	/* lsc has been update link status */
+	if (dev->data->dev_conf.intr_conf.lsc)
+		return 0;
+
+	rte_spinlock_lock(&hw->state_lock);
+	ret = jmnd2_update_link_info(dev);
+	rte_spinlock_unlock(&hw->state_lock);
+
+	return ret;
+}
+
+static int
+jmnd2_intr_enable(struct rte_eth_dev *dev)
+{
+	if (rte_intr_enable(dev->intr_handle) < 0)
+		return -EIO;
+	return 0;
+}
+
+static int
+jmnd2_intr_disable(struct rte_eth_dev *dev)
+{
+	int ret;
+	off_t msix_cap_pos;
+	uint16_t msix_cap_ctrl;
+	struct rte_pci_device *pci_dev = RTE_CLASS_TO_BUS_DEVICE(dev, struct rte_pci_device);
+	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(dev->data->dev_private);
+
+	if (rte_intr_disable(dev->intr_handle) < 0)
+		return -EIO;
+	msix_cap_pos = rte_pci_find_capability(pci_dev, RTE_PCI_CAP_ID_MSIX);
+	if (msix_cap_pos > 0) {
+		ret = rte_pci_read_config(pci_dev,
+					  &msix_cap_ctrl,
+					  sizeof(msix_cap_ctrl),
+					  msix_cap_pos + RTE_PCI_MSIX_FLAGS);
+		if (ret == sizeof(msix_cap_ctrl))
+			hw->msix_en = !!(msix_cap_ctrl & RTE_PCI_MSIX_FLAGS_ENABLE);
+	}
+
+	return 0;
+}
+
+static int
+jmnd2_configure_intr(struct rte_eth_dev *dev)
+{
+	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	int ret;
+
+	if (dev->data->dev_conf.intr_conf.lsc == 0)
+		return 0;
+
+	if (jmnd2_set_lsc_irq(priv, 0) == JMND_MSI_NO_VECTOR) {
+		JMND2_DRV_LOG(ERR, "failed to set lsc intr vector");
+		return -EIO;
+	}
+
+	ret = rte_intr_callback_register(dev->intr_handle,
+					 jmnd2_interrupt_handler,
+					 dev);
+	if (ret < 0) {
+		JMND2_DRV_LOG(ERR, "failed to register lsc intr callback: %d", ret);
+		(void)jmnd2_set_lsc_irq(priv, JMND_MSI_NO_VECTOR);
+		return ret;
+	}
+
+	ret = jmnd2_intr_enable(dev);
+	if (ret < 0) {
+		JMND2_DRV_LOG(ERR, "interrupt enable failed");
+		rte_intr_callback_unregister_sync(dev->intr_handle,
+						  jmnd2_interrupt_handler,
+						  dev);
+		(void)jmnd2_set_lsc_irq(priv, JMND_MSI_NO_VECTOR);
+		return ret;
+	}
+
+	priv->lsc_intr_enabled = true;
+	return 0;
+}
+
+static int
+jmnd2_disable_intr(struct rte_eth_dev *dev)
+{
+	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	int ret, unreg_ret;
+
+	if (!priv->lsc_intr_enabled)
+		return 0;
+
+	ret = jmnd2_intr_disable(dev);
+	if (ret < 0)
+		JMND2_DRV_LOG(ERR, "port %u failed to disable interrupt",
+			      dev->data->port_id);
+
+	(void)jmnd2_set_lsc_irq(priv, JMND_MSI_NO_VECTOR);
+
+	unreg_ret = rte_intr_callback_unregister_sync(dev->intr_handle,
+						      jmnd2_interrupt_handler,
+						      dev);
+	if (unreg_ret < 0) {
+		JMND2_DRV_LOG(ERR, "port %u failed to unregister interrupt callback: %d",
+			      dev->data->port_id, unreg_ret);
+		if (ret == 0)
+			ret = unreg_ret;
+	}
+
+	priv->lsc_intr_enabled = false;
+	return ret;
+}
+
+static int
 jmnd2_dev_stop_internal(struct rte_eth_dev *dev)
 {
-	int ret = 0, q_ret, i;
+	int ret = 0, q_ret, intr_ret, i;
 	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	struct rte_eth_link link;
 
 	for (i = 0; i < dev->data->nb_rx_queues; i++) {
 		if (dev->data->rx_queue_state[i] != RTE_ETH_QUEUE_STATE_STARTED)
@@ -278,6 +723,20 @@ jmnd2_dev_stop_internal(struct rte_eth_dev *dev)
 				ret = q_ret;
 		}
 	}
+
+	/*
+	 * Disable and synchronously unregister the LSC interrupt outside state_lock
+	 * because the interrupt handler acquires state_lock and
+	 * rte_intr_callback_unregister_sync() spins while the handler runs.
+	 */
+	intr_ret = jmnd2_disable_intr(dev);
+	if (intr_ret < 0 && ret == 0)
+		ret = intr_ret;
+
+	rte_spinlock_lock(&priv->state_lock);
+	memset(&link, 0, sizeof(link));
+	rte_eth_linkstatus_set(dev, &link);
+	rte_spinlock_unlock(&priv->state_lock);
 
 	if (ret == 0) {
 		priv->started = 0;
@@ -397,6 +856,14 @@ jmnd2_dev_start(struct rte_eth_dev *dev)
 			      dev->data->port_id);
 		goto failed;
 	}
+	ret = jmnd2_configure_intr(dev);
+	if (ret < 0)
+		goto failed;
+
+	/* Initialize Link state */
+	rte_spinlock_lock(&hw->state_lock);
+	jmnd2_update_link_info(dev);
+	rte_spinlock_unlock(&hw->state_lock);
 	JMND2_INIT_LOG(DEBUG, "Port %u started successfully.", dev->data->port_id);
 	return 0;
 failed:
@@ -420,6 +887,10 @@ jmnd2_dev_close(struct rte_eth_dev *dev)
 	stop_ret = jmnd2_dev_stop(dev);
 	if (stop_ret != 0)
 		JMND2_DRV_LOG(ERR, "jmnd2 stop failed! ret %d", stop_ret);
+
+	/* reset the NIC */
+	if (dev->data->dev_flags & RTE_ETH_DEV_INTR_LSC)
+		(void)jmnd2_set_lsc_irq(priv, JMND_MSI_NO_VECTOR);
 
 	ret = jmnd2_unbind_net_templates(dev);
 	if (ret != 0)
@@ -499,6 +970,40 @@ jmnd2_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *info)
 	};
 
 	return 0;
+}
+
+static void
+jmnd2_dev_probe_set_link_up(struct rte_eth_dev *dev)
+{
+	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(dev->data->dev_private);
+	struct jmnd_cmd_channel *cmd_channel = jmnd2_get_cmd_channel(dev);
+	struct jmnd_dev_common_cap cap = {0};
+	struct jmnd_cmd_traffic_en_set_info link_force_down_info = {0};
+	int ret;
+
+	/* link force down cap is only meaningful for PF */
+	if (!hw->dev_attr.is_pf)
+		return;
+
+	ret = jmnd2_cmd_get_dev_cap(cmd_channel, JMND_DEV_CAP_COMMON,
+				   hw->dev_attr.vnic_id, sizeof(cap),
+				   (uint8_t *)&cap);
+	if (ret) {
+		JMND2_DRV_LOG(DEBUG, "failed to get common dev cap, ret=%d", ret);
+		return;
+	}
+
+	if (!cap.link_force_down_supported)
+		return;
+
+	link_force_down_info.vport_id = hw->dev_attr.vnic_id;
+	/* 0x817 on crete fw means link force down: enable=0 cancels force, link up */
+	link_force_down_info.enable = 0;
+	ret = jmnd2_cmd_set_traffic_en(cmd_channel, &link_force_down_info);
+	if (ret)
+		JMND2_DRV_LOG(ERR,
+			      "Jmnd2 probe set link up Failed, port_id=%u",
+			      dev->data->port_id);
 }
 
 static int
@@ -712,7 +1217,10 @@ static const struct eth_dev_ops jmnd2_eth_ops = {
 	.dev_configure = jmnd2_dev_configure,
 	.dev_start = jmnd2_dev_start,
 	.dev_stop = jmnd2_dev_stop,
+	.dev_set_link_up = jmnd2_dev_set_link_up,
+	.dev_set_link_down = jmnd2_dev_set_link_down,
 	.dev_close = jmnd2_dev_close,
+	.link_update = jmnd2_link_update,
 	.dev_infos_get = jmnd2_infos_get,
 	.rx_queue_start = jmnd2_rx_queue_start,
 	.rx_queue_stop = jmnd2_rx_queue_stop,
@@ -956,6 +1464,7 @@ jmnd2_dev_init(struct rte_eth_dev *eth_dev, void *params)
 
 	memcpy(&priv->cfg, &dev_params->pub_data->cfg, sizeof(struct jmnd_p_cfg));
 	memset(&priv->features, 0, sizeof(priv->features));
+	rte_spinlock_init(&priv->state_lock);
 	priv->dev_port = eth_dev->data->port_id;
 	priv->vendor_id = pci_dev->id.vendor_id;
 	priv->device_id = pci_dev->id.device_id;
@@ -1000,6 +1509,8 @@ jmnd2_dev_init(struct rte_eth_dev *eth_dev, void *params)
 		JMND2_INIT_LOG(ERR, "Fail to get dev attr,sfi=%d ret=%d", sfi, ret);
 		goto err_exit;
 	}
+
+	jmnd2_dev_probe_set_link_up(eth_dev);
 
 	ret = jmnd2_reset_l2_filter(eth_dev);
 	if (ret != 0) {
@@ -1119,6 +1630,7 @@ static struct jmnd_class_driver jmnd2_net_driver = {
 	.id_table = pci_id_jmnd2_map,
 	.probe = jmnd2_pci_probe,
 	.remove = jmnd2_pci_remove,
+	.intr_lsc = 1,
 };
 
 /**

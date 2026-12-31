@@ -62,6 +62,25 @@ struct jmnd2_features {
 	uint32_t net_global_features; /*cqe padding */
 };
 
+enum jmnd2_link_speed_op {
+	JMND2_SPEED_10GBASE = 1,
+	JMND2_SPEED_25GBASE,
+	JMND2_SPEED_40GBASE,
+	JMND2_SPEED_50GBASE,
+	JMND2_SPEED_100GBASE,
+	JMND2_SPEED_200GBASE,
+	JMND2_SPEED_400GBASE,
+	JMND2_SPEED_MAX,
+};
+
+enum jmnd2_link_duplex_op {
+	JMND2_HALF_DUPLEX = 0,
+	JMND2_FULL_DUPLEX,
+	JMND2_DUPLEX_MAX,
+};
+
+extern const uint32_t jmnd2_link_speed[JMND2_SPEED_MAX];
+
 #define JMND2_TX 1
 #define JMND2_RX 0
 #define JMND2_DEFAULT_FRAMES_MAX 20
@@ -83,5 +102,6 @@ int jmnd2_set_dev_intr_templates(struct rte_eth_dev *dev, uint16_t cmd_op,
 int jmnd2_dev_unbind_templates(struct rte_eth_dev *dev, uint16_t cmd_id, uint16_t cmd_op);
 int jmnd2_negotiate_features(struct rte_eth_dev *eth_dev, uint64_t feature_type,
 			     uint64_t req_features, uint64_t *hw_features, uint64_t *neg_feature);
+int jmnd2_get_fw_link_info(struct rte_eth_dev *dev, struct rte_eth_link *link);
 
 #endif
