@@ -1670,6 +1670,10 @@ process_openssl_combined_op(struct openssl_qp *qp, struct rte_crypto_op *op,
 	}
 
 	EVP_CIPHER_CTX *ctx = get_local_cipher_ctx(sess, qp);
+	if (ctx == NULL) {
+		op->status = RTE_CRYPTO_OP_STATUS_ERROR;
+		return;
+	}
 
 	iv = rte_crypto_op_ctod_offset(op, uint8_t *,
 			sess->iv.offset);
@@ -1764,6 +1768,10 @@ process_openssl_cipher_op(struct openssl_qp *qp, struct rte_crypto_op *op,
 			sess->iv.offset);
 
 	EVP_CIPHER_CTX *ctx = get_local_cipher_ctx(sess, qp);
+	if (ctx == NULL) {
+		op->status = RTE_CRYPTO_OP_STATUS_ERROR;
+		return;
+	}
 
 	if (sess->cipher.mode == OPENSSL_CIPHER_LIB)
 		if (sess->cipher.direction == RTE_CRYPTO_CIPHER_OP_ENCRYPT)
