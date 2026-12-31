@@ -178,8 +178,16 @@ dummy_sec_destroy(void *device, struct rte_security_session *sess)
 	return 0;
 }
 
+static unsigned int
+dummy_sec_get_size(void *device)
+{
+	RTE_SET_USED(device);
+	return 0;
+}
+
 static const struct rte_security_ops dummy_sec_ops = {
 	.session_create = dummy_sec_create,
+	.session_get_size = dummy_sec_get_size,
 	.session_destroy = dummy_sec_destroy,
 };
 
