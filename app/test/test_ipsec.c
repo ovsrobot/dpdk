@@ -72,6 +72,7 @@ struct ipsec_testsuite_params {
 
 	uint8_t valid_dev;
 	uint8_t valid_dev_found;
+	uint8_t null_dev_created;
 };
 
 struct ipsec_unitest_params {
@@ -287,6 +288,25 @@ check_cryptodev_capability(const struct ipsec_unitest_params *ut,
 	return rc;
 }
 
+/* Find the first crypto device that supports the algorithms of the tests. */
+static int
+find_valid_dev(struct ipsec_testsuite_params *ts_params,
+	const struct ipsec_unitest_params *ut_params)
+{
+	uint8_t i, nb_devs;
+
+	nb_devs = rte_cryptodev_count();
+	for (i = 0; i < nb_devs; i++) {
+		if (check_cryptodev_capability(ut_params, i) == 0) {
+			ts_params->valid_dev = i;
+			ts_params->valid_dev_found = 1;
+			return 0;
+		}
+	}
+
+	return -ENODEV;
+}
+
 static int
 testsuite_setup(void)
 {
@@ -295,9 +315,8 @@ testsuite_setup(void)
 	const struct supported_auth_algo *auth_algo;
 	const struct supported_cipher_algo *cipher_algo;
 	struct rte_cryptodev_info info;
-	uint32_t i, nb_devs, dev_id;
+	uint32_t dev_id;
 	size_t sess_sz;
-	int rc;
 
 	memset(ts_params, 0, sizeof(*ts_params));
 	memset(ut_params, 0, sizeof(*ut_params));
@@ -313,25 +332,18 @@ testsuite_setup(void)
 	cipher_algo = find_match_cipher_algo(uparams.cipher_algo);
 	fill_crypto_xform(ut_params, auth_algo, cipher_algo);
 
-	nb_devs = rte_cryptodev_count();
-	if (nb_devs < 1) {
-		RTE_LOG(WARNING, USER1, "No crypto devices found?\n");
-		return TEST_SKIPPED;
-	}
-
-	/* Find first valid crypto device */
-	for (i = 0; i < nb_devs; i++) {
-		rc = check_cryptodev_capability(ut_params, i);
-		if (rc == 0) {
-			ts_params->valid_dev = i;
-			ts_params->valid_dev_found = 1;
-			break;
+	/*
+	 * Without a compatible device given on the command line, create a
+	 * NULL crypto device, so that the tests run by default.
+	 */
+	if (find_valid_dev(ts_params, ut_params) != 0) {
+		if (rte_vdev_init(RTE_STR(CRYPTODEV_NAME_NULL_PMD), NULL) == 0)
+			ts_params->null_dev_created = 1;
+		if (find_valid_dev(ts_params, ut_params) != 0) {
+			RTE_LOG(WARNING, USER1,
+				"No compatible crypto device found.\n");
+			return TEST_SKIPPED;
 		}
-	}
-
-	if (ts_params->valid_dev_found == 0) {
-		RTE_LOG(WARNING, USER1, "No compatible crypto device found.\n");
-		return TEST_SKIPPED;
 	}
 
 	ts_params->mbuf_pool = rte_pktmbuf_pool_create(
@@ -425,6 +437,11 @@ testsuite_teardown(void)
 	if (ts_params->qp_conf.mp_session != NULL) {
 		rte_mempool_free(ts_params->qp_conf.mp_session);
 		ts_params->qp_conf.mp_session = NULL;
+	}
+
+	if (ts_params->null_dev_created) {
+		rte_vdev_uninit(RTE_STR(CRYPTODEV_NAME_NULL_PMD));
+		ts_params->null_dev_created = 0;
 	}
 }
 
