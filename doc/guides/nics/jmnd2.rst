@@ -54,6 +54,14 @@ before the DPDK application starts,
 and a given function cannot be shared with the Linux network stack.
 
 
+Features
+--------
+
+Features of the JMND2 PMD are:
+
+- Speed capabilities
+
+
 .. _jmnd2_limitations:
 
 Limitations
@@ -62,6 +70,13 @@ Limitations
 - The PMD is not bifurcated.
   The PF and VF must be bound to ``vfio-pci``, ``igb_uio`` or ``uio_pci_generic``,
   see :ref:`linux_gsg_binding_kernel`.
+
+- MAC addresses:
+
+  - ``max_mac_addrs`` is 8 on a VF.
+    On a PF it is the unicast filter count reported by the firmware,
+    capped at ``RTE_ETH_NUM_RECEIVE_MAC_ADDR``.
+  - The default MAC address occupies the first entry of the unicast list.
 
 - 32-bit architectures, FreeBSD and Windows are not supported.
 

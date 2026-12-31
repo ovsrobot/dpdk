@@ -10,6 +10,9 @@ endif
 
 deps += 'common_jmnd2'
 sources = files(
+        'jmnd2_common.c',
         'jmnd2_ethdev.c',
+        'jmnd2_features.c',
+        'jmnd2_hwrm.c',
         'jmnd2_logs.c',
 )
