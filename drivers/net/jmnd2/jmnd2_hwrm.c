@@ -35,6 +35,27 @@ jmnd2_hwrm_get_dev_sfi(struct rte_eth_dev *dev, uint16_t command_op, uint32_t va
 }
 
 int
+jmnd2_hwrm_queue_enable(struct jmnd2_priv *hw, uint16_t qid, uint16_t enable)
+{
+	int ret;
+	uint64_t cmd_in[RTE_ALIGN_CEIL(sizeof(struct jmnd_cmd_input_header) +
+				       sizeof(struct jmnd_cmd_qid_set_info),
+				       sizeof(uint64_t)) / sizeof(uint64_t)] = {0};
+	uint64_t cmd_out[RTE_ALIGN_CEIL(sizeof(struct jmnd_cmd_output_header) +
+					sizeof(struct jmnd_cmd_io_queue_result),
+					sizeof(uint64_t)) / sizeof(uint64_t)] = {0};
+
+	/* Use per-call buffers to avoid clobbering shared cmd_mem from the LSC thread. */
+	ret = jmnd2_cmd_fw_queue_enable(hw->pub_data->cmd_channel, cmd_in,
+				       cmd_out, hw->dev_attr.vnic_id, qid,
+				       enable);
+	if (ret)
+		JMND2_INIT_LOG(ERR, "Queue %s operation failed: port=%u qid=%u (error=%d)",
+			       (enable == 0) ? "disable" : "enable", hw->dev_port, qid, ret);
+	return ret;
+}
+
+int
 jmnd2_hwrm_set_dev_type(struct jmnd2_priv *hw, uint16_t dev_type)
 {
 	int ret;

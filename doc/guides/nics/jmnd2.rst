@@ -59,6 +59,8 @@ Features
 
 Features of the JMND2 PMD are:
 
+- Multiple Tx and Rx queues
+- Queue start/stop
 - Speed capabilities
 
 
@@ -70,6 +72,13 @@ Limitations
 - The PMD is not bifurcated.
   The PF and VF must be bound to ``vfio-pci``, ``igb_uio`` or ``uio_pci_generic``,
   see :ref:`linux_gsg_binding_kernel`.
+
+- Rx and Tx queues:
+
+  - Runtime queue setup is not supported.
+    Queues can only be configured while the port is stopped.
+  - The requested number of descriptors is clamped to the firmware limit
+    and rounded up to a power of two.
 
 - MAC addresses:
 

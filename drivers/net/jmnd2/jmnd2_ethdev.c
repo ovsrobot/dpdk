@@ -26,6 +26,7 @@
 #include <rte_dev.h>
 
 #include "jmnd2.h"
+#include "jmnd2_rxtx.h"
 #include "jmnd2_logs.h"
 #include "jmnd2_common_core.h"
 #include "jmnd2_features.h"
@@ -227,6 +228,12 @@ jmnd2_dev_close(struct rte_eth_dev *dev)
 	ret = jmnd2_unbind_net_templates(dev);
 	if (ret != 0)
 		JMND2_DRV_LOG(ERR, "jmnd2 unbind templates fail");
+
+	for (int i = 0; i < dev->data->nb_rx_queues; i++)
+		jmnd2_free_one_queue(dev, i * 2);
+
+	for (int i = 0; i < dev->data->nb_tx_queues; i++)
+		jmnd2_free_one_queue(dev, i * 2 + 1);
 
 	if (dev->data->mac_addrs) {
 		rte_free(dev->data->mac_addrs);
@@ -500,6 +507,14 @@ jmnd2_default_mac_addr_set(struct rte_eth_dev *dev, struct rte_ether_addr *mac_a
 static const struct eth_dev_ops jmnd2_eth_ops = {
 	.dev_close = jmnd2_dev_close,
 	.dev_infos_get = jmnd2_infos_get,
+	.rx_queue_start = jmnd2_rx_queue_start,
+	.rx_queue_stop = jmnd2_rx_queue_stop,
+	.tx_queue_start = jmnd2_tx_queue_start,
+	.tx_queue_stop = jmnd2_tx_queue_stop,
+	.rx_queue_setup = jmnd2_rx_queue_setup,
+	.rx_queue_release = jmnd2_rx_queue_release,
+	.tx_queue_setup = jmnd2_tx_queue_setup,
+	.tx_queue_release = jmnd2_tx_queue_release,
 };
 
 static void

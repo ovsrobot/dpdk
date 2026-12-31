@@ -11,6 +11,7 @@
 
 int jmnd2_hwrm_get_dev_sfi(struct rte_eth_dev *dev, uint16_t command_op, uint32_t value,
 			   uint16_t *sfi);
+int jmnd2_hwrm_queue_enable(struct jmnd2_priv *hw, uint16_t qid, uint16_t enable);
 int jmnd2_hwrm_set_dev_type(struct jmnd2_priv *hw, uint16_t dev_type);
 
 int jmnd2_hwrm_set_cacheline_size(struct jmnd2_priv *hw, uint16_t size);

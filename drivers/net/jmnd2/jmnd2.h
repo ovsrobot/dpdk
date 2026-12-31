@@ -58,6 +58,102 @@
 #define JMND2_FEATURE_OK 1
 #define JMND2_DEV_OK 2
 
+union jnet_doorbell {
+	uint32_t doorbell;
+	struct {
+		uint32_t index : 16;
+		uint32_t vqn : 11;
+		uint32_t debug_trace : 1;
+		uint32_t type : 4;
+	} field;
+};
+
+struct jnet_stats {
+	uint64_t packets;
+	uint64_t bytes;
+	uint64_t errors;
+	uint64_t multicast;
+	uint64_t broadcast;
+	uint64_t size_bins[8];
+	uint64_t events;
+	uint64_t err_events;
+	uint64_t err_event_type;
+	uint64_t drop_counter_stats;
+	uint64_t max_drop_counter_stats;
+	uint64_t cq_wrap_stats;
+};
+
+struct jnet_tx {
+	uint8_t tx_deferred_start;
+	uint16_t queue_id; /**< DPDK queue index. */
+	uint16_t port_id; /**< Device port identifier. */
+	uint16_t next_buf_id;
+	uint16_t tx_free_thresh;
+	uint64_t offloads;
+	/* Statistics */
+	struct jnet_stats stats;
+	const struct rte_memzone *mz; /**< mem zone to populate TX ring. */
+	const struct rte_memzone *mz_cq;
+	rte_iova_t txq_ring_mem_iova;
+	rte_iova_t cq_ring_mem_iova;
+	void *txq_ring_addr;
+	void *cq_ring_addr;
+};
+
+struct jnet_rx {
+	struct rte_mempool *mpool; /**< mempool for mbuf allocation */
+	uint8_t rx_deferred_start;
+	uint8_t rx_offset_padding;
+	uint16_t queue_id; /**< DPDK queue index. */
+	uint16_t port_id; /**< Device port identifier. */
+	uint16_t next_buf_id;
+	uint16_t rx_free_thresh;
+	struct rte_mbuf			fake_mbuf;
+	/* reserve num for eq, installed buffer des equal to que_nentries subtract evt_rsv*/
+	uint16_t evt_rsv;
+	/* Statistics */
+	struct jnet_stats stats;
+	const struct rte_memzone *mz; /**< mem zone to populate RX ring. */
+	const struct rte_memzone *mz_cq;
+	rte_iova_t rxq_ring_mem_iova;
+	rte_iova_t cq_ring_mem_iova;
+	void *rxq_ring_addr;
+	void *cq_ring_addr;
+};
+
+struct que_desc_extra {
+	void *cookie;
+};
+
+struct jmnd2_priv;
+
+#define JMND2_CQ_WRAP_CNT 1
+struct __rte_cache_aligned jnet_queue {
+	uint8_t swq_started;/*0: stopped, 1: started*/
+	uint8_t last_evt_seq;
+	uint16_t queue_index;
+	uint16_t que_nentries;
+	uint16_t cq_cons_idx;
+	uint16_t cq_nentries;
+	uint16_t que_free_cnt;
+	uint16_t que_avail_idx;
+	uint16_t que_ring_size;
+	uint16_t cq_wrap_cnt;
+	uint32_t que_ring_mem_size;
+	uint32_t cq_ring_mem_size;
+	uint32_t mbuf_addr_offset;
+	uint16_t cq_doorbell_idx;
+	uint16_t cq_cons_buf_idx;
+	union {
+		struct jnet_rx rxq;
+		struct jnet_tx txq;
+	};
+	rte_iova_t que_ring_mem;
+	uint32_t *doorbell_addr;
+	struct jmnd2_priv *hw;
+	alignas(RTE_CACHE_LINE_SIZE) struct que_desc_extra que_descx[];
+};
+
 struct jmnd2_cmd_transport_mem {
 	void *cmd_in_mem;
 	void *cmd_out_mem;
@@ -120,5 +216,58 @@ struct jmnd2_priv {
 
 #define JMND2_PF(vport)		(!((vport)->attr_flag & JMND2_VPORT_VF))
 #define JMND2_VF(vport)		((vport)->attr_flag & JMND2_VPORT_VF)
+
+enum { JNET_RQ = 0, JNET_TQ = 1 };
+
+static inline int
+jnet_get_queue_type(uint16_t vq_idx)
+{
+	if (vq_idx % 2 == 0)
+		return JNET_RQ;
+	else
+		return JNET_TQ;
+}
+
+static inline struct jnet_queue *
+jmnd2_get_jnet_queue(const struct rte_eth_dev *dev, uint16_t queue_idx)
+{
+	if (queue_idx % 2 == 0)
+		return dev->data->rx_queues[queue_idx / 2];
+	else
+		return dev->data->tx_queues[queue_idx / 2];
+}
+
+#define JNET_QUEUE_MAX_NAME_SZ 64
+#define JNET_SQ_BD_SZ 16
+#define JNET_SCQ_BD_SZ 16
+#define JNET_RQ_BD_SZ 16
+#define JNET_RCQ_BD_SZ 32
+#define JNET_EQ_SIZE 8 /* must be even */
+#define JNET_HW_BD_BASESIZE 16
+#define JNET_QUEUE_ADDR_ALIGN 4096
+
+#define JMND2_MBUF_ADDR(mbuf_addr, jq)   \
+	((uint64_t)(*(uintptr_t *)((uintptr_t)(mbuf_addr) + (jq)->mbuf_addr_offset)))
+
+#define jnet_rxq_to_que(rxq_p) container_of(rxq_p, struct jnet_queue, rxq)
+
+#define JMND_TX_DIR 0
+#define JMND_RX_DIR 1
+#define JMND_DOORBELL_RQ 0
+#define JMND_DOORBELL_SQ 1
+#define JMND_DOORBELL_RX_CQ 2
+#define JMND_DOORBELL_TX_CQ 3
+
+static inline void
+jnet_doorbell_rq(struct jnet_queue *jq)
+{
+	union jnet_doorbell db = {0};
+
+	db.field.type = JMND_DOORBELL_RQ;
+	db.field.index = jq->que_avail_idx;
+	db.field.vqn = jq->queue_index;
+
+	rte_write32(db.doorbell, jq->doorbell_addr);
+}
 
 #endif

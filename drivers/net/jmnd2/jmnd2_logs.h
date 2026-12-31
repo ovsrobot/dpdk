@@ -18,7 +18,12 @@ extern int jmnd2_logtype_driver;
 #define JMND2_INIT_LOG_RAW(level, ...) \
 	RTE_LOG_LINE(level, JMND2_INIT, __VA_ARGS__)
 
+#define JMND2_INIT_FUNC_TRACE() JMND2_INIT_LOG(DEBUG, ">>")
+
 #define JMND2_DRV_LOG(level, ...) \
 	RTE_LOG_LINE_PREFIX(level, JMND2_DRIVER, "%s(): ", __func__, __VA_ARGS__)
+
+#define JMND2_TX_LOG(level, ...) \
+	RTE_LOG_DP_LINE_PREFIX(level, JMND2_DRIVER, "%s() tx: ", __func__, __VA_ARGS__)
 
 #endif /* _JMND2_LOGS_H_ */
