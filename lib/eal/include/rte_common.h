@@ -624,7 +624,9 @@ static void __attribute__((destructor(RTE_PRIO(prio)), used)) func(void)
  *   which is important when doing byte-offset arithmetic
  *   that may cross struct boundaries or result in unaligned pointers.
  */
-#if defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
+#if defined(RTE_CC_GCC) && GCC_VERSION < 120000
+#define RTE_PTR_ADD(ptr, x) ((void *)((uintptr_t)(ptr) + (x)))
+#elif defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
 #define RTE_PTR_ADD(ptr, x) \
 (__extension__ ({ \
 	/* (1) Force array decay and ensure single evaluation */ \
@@ -659,7 +661,9 @@ static void __attribute__((destructor(RTE_PRIO(prio)), used)) func(void)
  *   which is important when doing byte-offset arithmetic
  *   that may cross struct boundaries or result in unaligned pointers.
  */
-#if defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
+#if defined(RTE_CC_GCC) && GCC_VERSION < 120000
+#define RTE_PTR_SUB(ptr, x) ((void *)((uintptr_t)(ptr) - (x)))
+#elif defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
 #define RTE_PTR_SUB(ptr, x) \
 (__extension__ ({ \
 	/* (1) Force array decay and ensure single evaluation */ \
@@ -739,7 +743,10 @@ static void __attribute__((destructor(RTE_PRIO(prio)), used)) func(void)
  *   Since alignment operations guarantee proper alignment,
  *   the return type matches the input type.
  */
-#if defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
+#if defined(RTE_CC_GCC) && GCC_VERSION < 120000
+#define RTE_PTR_ALIGN_FLOOR(ptr, align) \
+	((typeof(ptr))RTE_ALIGN_FLOOR((uintptr_t)(ptr), align))
+#elif defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
 #define RTE_PTR_ALIGN_FLOOR(ptr, align) \
 (__extension__ ({ \
 	/* (1) Force array decay and ensure single evaluation */ \
@@ -785,7 +792,10 @@ static void __attribute__((destructor(RTE_PRIO(prio)), used)) func(void)
  *   Since alignment operations guarantee proper alignment,
  *   the return type matches the input type.
  */
-#if defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
+#if defined(RTE_CC_GCC) && GCC_VERSION < 120000
+#define RTE_PTR_ALIGN_CEIL(ptr, align) \
+	RTE_PTR_ALIGN_FLOOR((typeof(ptr))RTE_PTR_ADD(ptr, (align) - 1), align)
+#elif defined(RTE_CC_GCC) || defined(RTE_CC_CLANG)
 #define RTE_PTR_ALIGN_CEIL(ptr, align) \
 (__extension__ ({ \
 	/* (1) Force array decay and ensure single evaluation */ \
