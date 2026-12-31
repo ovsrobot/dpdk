@@ -10,5 +10,7 @@ endif
 
 deps += ['bus_pci', 'pci']
 sources = files(
+        'jmnd2_common_core.c',
         'jmnd2_common_logs.c',
+        'jmnd2_common_pci.c',
 )
