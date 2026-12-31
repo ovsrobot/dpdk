@@ -65,6 +65,7 @@ Features of the JMND2 PMD are:
 - Speed capabilities and link speed configuration
 - Link state information and link status event
 - CRC keeping
+- Basic statistics per queue
 - Multi-process, with the data path only in secondary processes
   (see :ref:`jmnd2_limitations`)
 
@@ -111,6 +112,23 @@ Limitations
   - The default MAC address occupies the first entry of the unicast list.
 
 - 32-bit architectures, FreeBSD and Windows are not supported.
+
+
+Statistics
+----------
+
+Port statistics are queried with ``rte_eth_stats_get()``.
+Packet and byte counters, as well as the error counters,
+are accumulated per queue in software by the burst functions.
+Byte counters accumulate ``mbuf->pkt_len`` and do not include the CRC.
+
+The ``imissed`` counter is read from the firmware UMB statistics block of the port.
+The block is allocated when the port starts and released when it stops,
+so ``imissed`` restarts from zero after a stop and start cycle.
+If the allocation fails, ``imissed`` is not reported.
+
+``rte_eth_stats_reset()`` clears the per queue counters and,
+in the primary process, the UMB block.
 
 
 Configuration
@@ -210,7 +228,8 @@ with a YunbaoFengchi\ |reg| 2.0 NIC adapter.
       Port MAC Address       Name         Driver         Status   Link
       0    56:48:4D:47:42:AD 0000:8a:00.1 jmnd2_pci      up       200 Gbps
 
-#. Run the traffic::
+#. Run the traffic and read the counters::
 
       testpmd> start
+      testpmd> show port stats 0
       testpmd> stop

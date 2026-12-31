@@ -217,6 +217,8 @@ struct jmnd2_priv {
 	uint8_t link_status;
 	struct jmnd2_vport_info vport_info;
 
+	bool dev_umb_stats_enable;
+	uint16_t dev_umb_stats_group_id;
 	uint8_t last_event_path_seq;
 	uint8_t msix_en; /* MSI-X enable bit of the MSI-X capability */
 	/*

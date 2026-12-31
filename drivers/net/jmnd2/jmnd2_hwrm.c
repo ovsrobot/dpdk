@@ -132,6 +132,132 @@ int jmnd2_hwrm_set_dev_qp_num(struct jmnd2_priv *hw, uint32_t qp_num)
 }
 
 int
+jmnd2_hwrm_enable_dev_umb_stats(struct jmnd2_priv *hw, uint16_t *group_id)
+{
+	uint32_t sfi = (uint32_t)hw->dev_attr.vnic_id;
+	struct jmnd_dev_umb_stats_output_para output_para = {0};
+	uint32_t cmd_in_size = sizeof(struct jmnd_cmd_input_header) + sizeof(sfi);
+	uint32_t expect_out_size = sizeof(struct jmnd_cmd_output_header) + sizeof(output_para);
+	uint32_t out_size = expect_out_size;
+	struct jmnd_cmd_input_header *cmd_in = hw->cmd_mem.cmd_in_mem;
+	struct jmnd_cmd_output_header *cmd_out = hw->cmd_mem.cmd_out_mem;
+	int ret;
+
+	if (cmd_in == NULL || cmd_out == NULL) {
+		JMND2_INIT_LOG(ERR, "invalid cmd buffer (in_null=%d, out_null=%d)",
+			       cmd_in == NULL, cmd_out == NULL);
+		return -EINVAL;
+	}
+
+	cmd_in->command_id = JMND_OPC_DEV_ENABLE_UMB_STATS;
+	cmd_in->command_op = 0;
+	memcpy(jmnd_cmd_in_data(cmd_in), &sfi, sizeof(sfi));
+
+	ret = jmnd2_cmd_send_bcr(hw->pub_data->cmd_channel, cmd_in, cmd_in_size,
+				cmd_out, &out_size);
+	if (ret != 0 || cmd_out->status != 0) {
+		JMND2_INIT_LOG(ERR, "cmd error! [cmd_id=%u,op=%u] ret=%d,status=%d.",
+			cmd_in->command_id, cmd_in->command_op, ret, cmd_out->status);
+		return ret < 0 ? ret : -EIO;
+	}
+
+	if (out_size < expect_out_size) {
+		JMND2_INIT_LOG(ERR, "cmd %u short response: out_size=%u expect=%u",
+			       cmd_in->command_id, out_size, expect_out_size);
+		return -EBADMSG;
+	}
+
+	memcpy(&output_para, jmnd_cmd_out_data(cmd_out), sizeof(output_para));
+
+	*group_id = output_para.group_id;
+
+	return 0;
+}
+
+int
+jmnd2_hwrm_disable_dev_umb_stats(struct jmnd2_priv *hw)
+{
+	int ret;
+	uint32_t sfi = (uint32_t)hw->dev_attr.vnic_id;
+
+	ret = jmnd2_cmd_set_dev_data(hw->pub_data->cmd_channel,
+				    hw->cmd_mem.cmd_in_mem, hw->cmd_mem.cmd_out_mem,
+				    JMND_OPC_DEV_DISABLE_UMB_STATS, 0,
+				    (void *)&sfi, sizeof(sfi));
+	if (ret) {
+		JMND2_INIT_LOG(ERR, "port=%u disable_dev_umb_stats failed!", hw->dev_port);
+		return ret;
+	}
+
+	hw->dev_umb_stats_group_id = 0;
+	hw->dev_umb_stats_enable = false;
+	JMND2_INIT_LOG(DEBUG, "port=%u disable_dev_umb_stats success!", hw->dev_port);
+	return ret;
+}
+
+int
+jmnd2_hwrm_clear_dev_umb_stats(struct jmnd2_priv *hw)
+{
+	int ret;
+	uint32_t sfi = (uint32_t)hw->dev_attr.vnic_id;
+
+	ret = jmnd2_cmd_set_dev_data(hw->pub_data->cmd_channel,
+				    hw->cmd_mem.cmd_in_mem, hw->cmd_mem.cmd_out_mem,
+				    JMND_OPC_CLEAR_DEV_UMB_STATS, 0,
+				    (void *)&sfi, sizeof(sfi));
+	if (ret) {
+		JMND2_INIT_LOG(ERR, "port=%u clear_dev_umb_stats failed", hw->dev_port);
+		return ret;
+	}
+
+	JMND2_INIT_LOG(DEBUG, "port=%u clear_dev_umb_stats success!", hw->dev_port);
+	return ret;
+}
+
+int
+jmnd2_hwrm_get_port_umb_stats(struct jmnd2_priv *hw, struct jmnd_umb_stats *umb_stats)
+{
+	struct jmnd_queue_umb_stats_input_para input_para = {
+		.qp_id = 0,
+		.sfi = hw->dev_attr.vnic_id,
+	};
+	uint32_t cmd_in_size = sizeof(struct jmnd_cmd_input_header) + sizeof(input_para);
+	uint32_t expect_out_size = sizeof(struct jmnd_cmd_output_header) + sizeof(*umb_stats);
+	uint32_t out_size = expect_out_size;
+	struct jmnd_cmd_input_header *cmd_in = hw->cmd_mem.cmd_in_mem;
+	struct jmnd_cmd_output_header *cmd_out = hw->cmd_mem.cmd_out_mem;
+	int ret;
+
+	if (cmd_in == NULL || cmd_out == NULL) {
+		JMND2_INIT_LOG(ERR, "invalid cmd buffer (in_null=%d, out_null=%d)",
+			       cmd_in == NULL, cmd_out == NULL);
+		return -EINVAL;
+	}
+
+	cmd_in->command_id = JMND_OPC_GET_DEV_UMB_STATS;
+	cmd_in->command_op = 0;
+	memcpy(jmnd_cmd_in_data(cmd_in), &input_para, sizeof(input_para));
+
+	ret = jmnd2_cmd_send_bcr(hw->pub_data->cmd_channel, cmd_in, cmd_in_size,
+				cmd_out, &out_size);
+	if (ret != 0 || cmd_out->status != 0) {
+		JMND2_INIT_LOG(ERR, "port=%u get_dev_umb_stats failed, ret=%d, status=%d",
+			       hw->dev_port, ret, cmd_out->status);
+		return ret < 0 ? ret : -EIO;
+	}
+
+	if (out_size < expect_out_size) {
+		JMND2_INIT_LOG(ERR, "port=%u get_dev_umb_stats short response: %u < %u",
+			       hw->dev_port, out_size, expect_out_size);
+		return -EBADMSG;
+	}
+
+	memcpy(umb_stats, jmnd_cmd_out_data(cmd_out), sizeof(*umb_stats));
+
+	return 0;
+}
+
+int
 jmnd2_hwrm_set_cacheline_size(struct jmnd2_priv *hw, uint16_t size)
 {
 	uint32_t cmd_in_size = sizeof(struct jmnd_cmd_input_header) + sizeof(uint32_t);

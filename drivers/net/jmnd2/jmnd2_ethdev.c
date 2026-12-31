@@ -34,6 +34,7 @@
 #include "jmnd2_common.h"
 #include "jmnd2_common_chl.h"
 #include "jmnd2_hwrm.h"
+#include "jmnd2_stats.h"
 
 /* Vector value used to disable MSI for queue. */
 #define JMND2_MSI_NO_VECTOR 0xFFFF
@@ -700,6 +701,11 @@ jmnd2_dev_stop_internal(struct rte_eth_dev *dev)
 	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
 	struct rte_eth_link link;
 
+	if (priv->dev_umb_stats_enable) {
+		(void)jmnd2_hwrm_clear_dev_umb_stats(priv);
+		(void)jmnd2_hwrm_disable_dev_umb_stats(priv);
+	}
+
 	for (i = 0; i < dev->data->nb_rx_queues; i++) {
 		if (dev->data->rx_queue_state[i] != RTE_ETH_QUEUE_STATE_STARTED)
 			continue;
@@ -806,6 +812,7 @@ jmnd2_dev_start(struct rte_eth_dev *dev)
 {
 	int ret;
 	uint16_t i;
+	uint16_t group_id = 0;
 	struct jmnd2_priv *hw = JMND2_DEV_PRIVATE(dev->data->dev_private);
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
@@ -838,6 +845,12 @@ jmnd2_dev_start(struct rte_eth_dev *dev)
 	if (ret) {
 		JMND2_INIT_LOG(ERR, "port%u set qp num fail, ret=%d", dev->data->port_id, ret);
 		goto failed;
+	}
+
+	ret = jmnd2_hwrm_enable_dev_umb_stats(hw, &group_id);
+	if (ret == 0) {
+		hw->dev_umb_stats_group_id = group_id;
+		hw->dev_umb_stats_enable = true;
 	}
 
 	dev->data->scattered_rx = jmnd2_get_rx_scattered(dev);
@@ -1221,6 +1234,8 @@ static const struct eth_dev_ops jmnd2_eth_ops = {
 	.dev_set_link_down = jmnd2_dev_set_link_down,
 	.dev_close = jmnd2_dev_close,
 	.link_update = jmnd2_link_update,
+	.stats_get = jmnd2_stats_get,
+	.stats_reset = jmnd2_stats_reset,
 	.dev_infos_get = jmnd2_infos_get,
 	.rx_queue_start = jmnd2_rx_queue_start,
 	.rx_queue_stop = jmnd2_rx_queue_stop,
