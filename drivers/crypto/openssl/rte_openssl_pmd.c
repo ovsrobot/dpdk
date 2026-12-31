@@ -385,10 +385,12 @@ openssl_set_sess_aead_enc_param(struct openssl_session *sess,
 
 	sess->cipher.mode = OPENSSL_CIPHER_LIB;
 	*ctx = EVP_CIPHER_CTX_new();
+	if (!*ctx)
+		return -ENOMEM;
 
 	if (get_aead_algo(algo, sess->cipher.key.length,
 			&sess->cipher.evp_algo) != 0)
-		return -EINVAL;
+		goto err_aead;
 
 	get_cipher_key(key, sess->cipher.key.length, sess->cipher.key.data);
 
@@ -396,20 +398,24 @@ openssl_set_sess_aead_enc_param(struct openssl_session *sess,
 
 	if (EVP_EncryptInit_ex(*ctx, sess->cipher.evp_algo,
 			NULL, NULL, NULL) <= 0)
-		return -EINVAL;
+		goto err_aead;
 
 	if (EVP_CIPHER_CTX_ctrl(*ctx, iv_type, sess->iv.length,
 			NULL) <= 0)
-		return -EINVAL;
+		goto err_aead;
 
 	if (do_ccm)
 		EVP_CIPHER_CTX_ctrl(*ctx, EVP_CTRL_CCM_SET_TAG,
 				tag_len, NULL);
 
 	if (EVP_EncryptInit_ex(*ctx, NULL, NULL, key, NULL) <= 0)
-		return -EINVAL;
+		goto err_aead;
 
 	return 0;
+err_aead:
+	EVP_CIPHER_CTX_free(*ctx);
+	*ctx = NULL;
+	return -EINVAL;
 }
 
 /* Set session AEAD decryption parameters */
@@ -445,10 +451,12 @@ openssl_set_sess_aead_dec_param(struct openssl_session *sess,
 
 	sess->cipher.mode = OPENSSL_CIPHER_LIB;
 	*ctx = EVP_CIPHER_CTX_new();
+	if (!*ctx)
+		return -ENOMEM;
 
 	if (get_aead_algo(algo, sess->cipher.key.length,
 			&sess->cipher.evp_algo) != 0)
-		return -EINVAL;
+		goto err_aead_dec;
 
 	get_cipher_key(key, sess->cipher.key.length, sess->cipher.key.data);
 
@@ -456,20 +464,24 @@ openssl_set_sess_aead_dec_param(struct openssl_session *sess,
 
 	if (EVP_DecryptInit_ex(*ctx, sess->cipher.evp_algo,
 			NULL, NULL, NULL) <= 0)
-		return -EINVAL;
+		goto err_aead_dec;
 
 	if (EVP_CIPHER_CTX_ctrl(*ctx, iv_type,
 			sess->iv.length, NULL) <= 0)
-		return -EINVAL;
+		goto err_aead_dec;
 
 	if (do_ccm)
 		EVP_CIPHER_CTX_ctrl(*ctx, EVP_CTRL_CCM_SET_TAG,
 				tag_len, NULL);
 
 	if (EVP_DecryptInit_ex(*ctx, NULL, NULL, key, NULL) <= 0)
-		return -EINVAL;
+		goto err_aead_dec;
 
 	return 0;
+err_aead_dec:
+	EVP_CIPHER_CTX_free(*ctx);
+	*ctx = NULL;
+	return -EINVAL;
 }
 
 #if (OPENSSL_VERSION_NUMBER >= 0x30000000L && OPENSSL_VERSION_NUMBER < 0x30200000L)
@@ -499,6 +511,8 @@ static int
 openssl_set_session_cipher_parameters(struct openssl_session *sess,
 		const struct rte_crypto_sym_xform *xform)
 {
+	int ret = -EINVAL;
+
 	/* Select cipher direction */
 	sess->cipher.direction = xform->cipher.op;
 	/* Select cipher key */
@@ -517,10 +531,12 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 		sess->cipher.mode = OPENSSL_CIPHER_LIB;
 		sess->cipher.algo = xform->cipher.algo;
 		sess->cipher.ctx = EVP_CIPHER_CTX_new();
+		if (!sess->cipher.ctx)
+			return -ENOMEM;
 
 		if (get_cipher_algo(sess->cipher.algo, sess->cipher.key.length,
 				&sess->cipher.evp_algo) != 0)
-			return -EINVAL;
+			goto err_free_ctx;
 
 		get_cipher_key(xform->cipher.key.data, sess->cipher.key.length,
 			sess->cipher.key.data);
@@ -529,7 +545,7 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 					sess->cipher.evp_algo,
 					NULL, xform->cipher.key.data,
 					NULL) != 1) {
-				return -EINVAL;
+				goto err_free_ctx;
 			}
 		} else if (sess->cipher.direction ==
 				RTE_CRYPTO_CIPHER_OP_DECRYPT) {
@@ -537,8 +553,10 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 					sess->cipher.evp_algo,
 					NULL, xform->cipher.key.data,
 					NULL) != 1) {
-				return -EINVAL;
+				goto err_free_ctx;
 			}
+		} else {
+			goto err_free_ctx;
 		}
 
 		break;
@@ -546,25 +564,28 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 	case RTE_CRYPTO_CIPHER_3DES_CTR:
 		sess->cipher.mode = OPENSSL_CIPHER_DES3CTR;
 		sess->cipher.ctx = EVP_CIPHER_CTX_new();
+		if (!sess->cipher.ctx)
+			return -ENOMEM;
 
 		if (get_cipher_key_ede(xform->cipher.key.data,
 				sess->cipher.key.length,
 				sess->cipher.key.data) != 0)
-			return -EINVAL;
-
+			goto err_free_ctx;
 
 		/* We use 3DES encryption also for decryption.
 		 * IV is not important for 3DES ECB.
 		 */
 		if (EVP_EncryptInit_ex(sess->cipher.ctx, EVP_des_ede3_ecb(),
 				NULL, sess->cipher.key.data,  NULL) != 1)
-			return -EINVAL;
+			goto err_free_ctx;
 
 		break;
 
 	case RTE_CRYPTO_CIPHER_DES_CBC:
 		sess->cipher.algo = xform->cipher.algo;
 		sess->cipher.ctx = EVP_CIPHER_CTX_new();
+		if (!sess->cipher.ctx)
+			return -ENOMEM;
 		sess->cipher.evp_algo = EVP_des_cbc();
 
 		get_cipher_key(xform->cipher.key.data, sess->cipher.key.length,
@@ -574,7 +595,7 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 					sess->cipher.evp_algo,
 					NULL, xform->cipher.key.data,
 					NULL) != 1) {
-				return -EINVAL;
+				goto err_free_ctx;
 			}
 		} else if (sess->cipher.direction ==
 				RTE_CRYPTO_CIPHER_OP_DECRYPT) {
@@ -582,8 +603,10 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 					sess->cipher.evp_algo,
 					NULL, xform->cipher.key.data,
 					NULL) != 1) {
-				return -EINVAL;
+				goto err_free_ctx;
 			}
+		} else {
+			goto err_free_ctx;
 		}
 
 		break;
@@ -592,13 +615,20 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 		sess->cipher.algo = xform->cipher.algo;
 		sess->chain_order = OPENSSL_CHAIN_CIPHER_BPI;
 		sess->cipher.ctx = EVP_CIPHER_CTX_new();
+		if (!sess->cipher.ctx)
+			return -ENOMEM;
 		sess->cipher.evp_algo = EVP_des_cbc();
 
 		sess->cipher.bpi_ctx = EVP_CIPHER_CTX_new();
+		if (!sess->cipher.bpi_ctx) {
+			ret = -ENOMEM;
+			goto err_free_ctx;
+		}
+
 		/* IV will be ECB encrypted whether direction is encrypt or decrypt */
 		if (EVP_EncryptInit_ex(sess->cipher.bpi_ctx, EVP_des_ecb(),
 				NULL, xform->cipher.key.data, 0) != 1)
-			return -EINVAL;
+			goto err_free_bpi_ctx;
 
 		get_cipher_key(xform->cipher.key.data, sess->cipher.key.length,
 			sess->cipher.key.data);
@@ -607,7 +637,7 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 					sess->cipher.evp_algo,
 					NULL, xform->cipher.key.data,
 					NULL) != 1) {
-				return -EINVAL;
+				goto err_free_bpi_ctx;
 			}
 		} else if (sess->cipher.direction ==
 				RTE_CRYPTO_CIPHER_OP_DECRYPT) {
@@ -615,8 +645,10 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 					sess->cipher.evp_algo,
 					NULL, xform->cipher.key.data,
 					NULL) != 1) {
-				return -EINVAL;
+				goto err_free_bpi_ctx;
 			}
+		} else {
+			goto err_free_bpi_ctx;
 		}
 
 		break;
@@ -628,6 +660,11 @@ openssl_set_session_cipher_parameters(struct openssl_session *sess,
 	EVP_CIPHER_CTX_set_padding(sess->cipher.ctx, 0);
 
 	return 0;
+err_free_bpi_ctx:
+	EVP_CIPHER_CTX_free(sess->cipher.bpi_ctx);
+err_free_ctx:
+	EVP_CIPHER_CTX_free(sess->cipher.ctx);
+	return ret;
 }
 
 /* Set session auth parameters */
@@ -689,6 +726,8 @@ openssl_set_session_auth_parameters(struct openssl_session *sess,
 				&sess->auth.auth.evp_algo) != 0)
 			return -EINVAL;
 		sess->auth.auth.ctx = EVP_MD_CTX_create();
+		if (!sess->auth.auth.ctx)
+			return -ENOMEM;
 		break;
 
 	case RTE_CRYPTO_AUTH_AES_CMAC:
@@ -710,12 +749,16 @@ openssl_set_session_auth_parameters(struct openssl_session *sess,
 		mac = EVP_MAC_fetch(NULL, OSSL_MAC_NAME_CMAC, NULL);
 		sess->auth.cmac.ctx = EVP_MAC_CTX_new(mac);
 		EVP_MAC_free(mac);
+		if (!sess->auth.cmac.ctx)
+			return -ENOMEM;
 
 		if (EVP_MAC_init(sess->auth.cmac.ctx,
 				xform->auth.key.data,
 				xform->auth.key.length,
-				params) != 1)
+				params) != 1) {
+			free_cmac_ctx(sess->auth.cmac.ctx);
 			return -EINVAL;
+		}
 		break;
 
 	case RTE_CRYPTO_AUTH_MD5_HMAC:
@@ -738,9 +781,13 @@ openssl_set_session_auth_parameters(struct openssl_session *sess,
 		mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
 		sess->auth.hmac.ctx = EVP_MAC_CTX_new(mac);
 		EVP_MAC_free(mac);
+		if (!sess->auth.hmac.ctx)
+			return -ENOMEM;
 		if (get_auth_algo(xform->auth.algo,
-				&sess->auth.hmac.evp_algo) != 0)
+				&sess->auth.hmac.evp_algo) != 0) {
+			free_hmac_ctx(sess->auth.hmac.ctx);
 			return -EINVAL;
+		}
 
 		params[0] = OSSL_PARAM_construct_utf8_string("digest",
 					algo_name, 0);
@@ -748,8 +795,10 @@ openssl_set_session_auth_parameters(struct openssl_session *sess,
 		if (EVP_MAC_init(sess->auth.hmac.ctx,
 				xform->auth.key.data,
 				xform->auth.key.length,
-				params) != 1)
+				params) != 1) {
+			free_hmac_ctx(sess->auth.hmac.ctx);
 			return -EINVAL;
+		}
 		break;
 	default:
 		return -ENOTSUP;
@@ -1511,7 +1560,12 @@ get_local_cipher_ctx(struct openssl_session *sess, struct openssl_qp *qp)
 		}
 
 		*lctx = EVP_CIPHER_CTX_new();
-		EVP_CIPHER_CTX_copy(*lctx, sess->cipher.ctx);
+		if (*lctx) {
+			if (EVP_CIPHER_CTX_copy(*lctx, sess->cipher.ctx) != 1) {
+				EVP_CIPHER_CTX_free(*lctx);
+				*lctx = NULL;
+			}
+		}
 #endif
 	}
 
