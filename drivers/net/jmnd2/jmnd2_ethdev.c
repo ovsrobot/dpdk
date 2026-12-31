@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <stdarg.h>
 
@@ -29,6 +30,7 @@
 #include "jmnd2_rxtx.h"
 #include "jmnd2_logs.h"
 #include "jmnd2_common_core.h"
+#include "jmnd2_rss.h"
 #include "jmnd2_features.h"
 #include "jmnd2_ethdev.h"
 #include "jmnd2_common.h"
@@ -404,6 +406,10 @@ jmnd2_dev_configure(struct rte_eth_dev *dev)
 	uint64_t req_feature = 0;
 	uint64_t neo_feature = 0;
 	uint64_t net_feature = hw->features.netdev;
+	const bool use_app_rss_key =
+		dev->data->dev_conf.rx_adv_conf.rss_conf.rss_key != NULL;
+	struct rte_eth_rss_conf rss_conf = {0};
+	uint8_t rss_key[JMND2_RSS_HASH_KEY_LEN] = {0};
 
 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
 		return -E_RTE_SECONDARY;
@@ -411,6 +417,58 @@ jmnd2_dev_configure(struct rte_eth_dev *dev)
 	JMND2_DRV_LOG(DEBUG, "JMND2 DEV configure, (dev-port: 0x%x-%u).",
 		      hw->device_id, dev->data->port_id);
 
+	if ((dev->data->dev_conf.rxmode.mq_mode & ~RTE_ETH_MQ_RX_RSS_FLAG) != 0) {
+		JMND2_DRV_LOG(ERR, "port %u unsupported Rx mq_mode 0x%x",
+			      dev->data->port_id, dev->data->dev_conf.rxmode.mq_mode);
+		return -EINVAL;
+	}
+
+	if (dev->data->dev_conf.rxmode.mq_mode & RTE_ETH_MQ_RX_RSS_FLAG) {
+		if (use_app_rss_key &&
+		    dev->data->dev_conf.rx_adv_conf.rss_conf.rss_key_len !=
+		    JMND2_RSS_HASH_KEY_LEN) {
+			JMND2_DRV_LOG(ERR, "port %u RSS key len must be %s Bytes long",
+				      dev->data->port_id, RTE_STR(JMND2_RSS_HASH_KEY_LEN));
+			return -EINVAL;
+		}
+		memcpy(rss_key,
+		       use_app_rss_key ?
+		       dev->data->dev_conf.rx_adv_conf.rss_conf.rss_key :
+		       jmnd2_rss_hash_default_key,
+		       JMND2_RSS_HASH_KEY_LEN);
+		rss_conf.rss_hf = dev->data->dev_conf.rx_adv_conf.rss_conf.rss_hf;
+		switch (dev->data->dev_conf.rx_adv_conf.rss_conf.algorithm) {
+		case RTE_ETH_HASH_FUNCTION_DEFAULT:
+		case RTE_ETH_HASH_FUNCTION_TOEPLITZ:
+			rss_conf.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+			break;
+		case RTE_ETH_HASH_FUNCTION_SIMPLE_XOR:
+		case RTE_ETH_HASH_FUNCTION_SYMMETRIC_TOEPLITZ:
+			rss_conf.algorithm = dev->data->dev_conf.rx_adv_conf.rss_conf.algorithm;
+			break;
+		default:
+			JMND2_DRV_LOG(WARNING,
+				      "port %u unsupported RSS hash algorithm %u, using Toeplitz",
+				      dev->data->port_id,
+				      dev->data->dev_conf.rx_adv_conf.rss_conf.algorithm);
+			rss_conf.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+			break;
+		}
+	} else {
+		memcpy(rss_key, jmnd2_rss_hash_default_key, JMND2_RSS_HASH_KEY_LEN);
+		rss_conf.rss_hf = 0;
+		rss_conf.algorithm = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
+	}
+	rss_conf.rss_key = rss_key;
+	rss_conf.rss_key_len = JMND2_RSS_HASH_KEY_LEN;
+	ret = jmnd2_rss_hash_update(dev, &rss_conf);
+	if (ret != 0) {
+		JMND2_DRV_LOG(ERR, "JMND2 init rss failed, (dev-port: 0x%x-%u).",
+			      hw->device_id, dev->data->port_id);
+		return ret;
+	}
+	if (dev->data->dev_conf.rxmode.mq_mode & RTE_ETH_MQ_RX_RSS_FLAG)
+		dev->data->dev_conf.rxmode.offloads |= RTE_ETH_RX_OFFLOAD_RSS_HASH;
 	jmnd2_handle_offload_features(dev, &net_feature, &req_feature);
 	neo_feature = req_feature & hw->fs_cap.offloads;
 
@@ -1210,6 +1268,7 @@ jmnd2_allmulticast_disable(struct rte_eth_dev *dev)
 static int
 jmnd2_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *info)
 {
+	uint64_t rss_hash_types = 0;
 	struct jmnd2_priv *priv = JMND2_DEV_PRIVATE(dev->data->dev_private);
 
 	info->min_rx_bufsize = JMND2_MIN_RX_BUFSIZE;
@@ -1225,10 +1284,20 @@ jmnd2_infos_get(struct rte_eth_dev *dev, struct rte_eth_dev_info *info)
 	info->max_rx_queues = priv->max_queue_pairs;
 	info->max_tx_queues = priv->max_queue_pairs;
 	info->max_mac_addrs = priv->vport_info.uc_num;
+	info->hash_key_size = JMND2_RSS_HASH_KEY_LEN;
 	info->speed_capa = JMND2_SPEED_CAPA;
 
 	jmnd2_get_rte_offloads(dev, &info->rx_offload_capa);
 	info->tx_offload_capa |= RTE_ETH_TX_OFFLOAD_MULTI_SEGS;
+
+	jmnd2_get_default_rss_config(&rss_hash_types);
+	info->reta_size = RTE_MIN((uint32_t)priv->dev_attr.rss_max_ind_tbl_len,
+				  (uint32_t)RTE_ETH_RSS_RETA_SIZE_512);
+	info->flow_type_rss_offloads = rss_hash_types;
+	info->rss_algo_capa = RTE_ETH_HASH_ALGO_CAPA_MASK(DEFAULT) |
+			      RTE_ETH_HASH_ALGO_CAPA_MASK(TOEPLITZ) |
+			      RTE_ETH_HASH_ALGO_CAPA_MASK(SIMPLE_XOR) |
+			      RTE_ETH_HASH_ALGO_CAPA_MASK(SYMMETRIC_TOEPLITZ);
 
 	info->rx_desc_lim = (struct rte_eth_desc_lim) {
 		.nb_max = JMND2_MAX_QSIZE,
@@ -2090,6 +2159,10 @@ static const struct eth_dev_ops jmnd2_eth_ops = {
 	.mac_addr_add = jmnd2_mac_addr_add,
 	.mac_addr_remove = jmnd2_mac_addr_remove,
 	.set_mc_addr_list = jmnd2_mc_mac_addr_list_set,
+	.reta_update = jmnd2_rss_reta_update,
+	.reta_query = jmnd2_rss_reta_query,
+	.rss_hash_update = jmnd2_rss_hash_update,
+	.rss_hash_conf_get = jmnd2_rss_hash_conf_get,
 };
 
 static void

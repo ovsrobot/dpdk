@@ -68,6 +68,8 @@ Features of the JMND2 PMD are:
 - Link state information and link status event
 - Promiscuous and allmulticast mode
 - Unicast and multicast MAC filter
+- RSS hash on inner or outer headers, with a 40 bytes key
+- RETA update
 - CRC keeping
 - Basic statistics per queue
 - Multi-process, with the data path only in secondary processes
@@ -215,8 +217,25 @@ and the offloads implemented by the PMD.
    +-------------------------------------+---------------------------------------+
    | ``RTE_ETH_RX_OFFLOAD_KEEP_CRC``     |                                       |
    +-------------------------------------+---------------------------------------+
+   | ``RTE_ETH_RX_OFFLOAD_RSS_HASH``     | Toeplitz, symmetric Toeplitz or       |
+   |                                     | simple XOR                            |
+   +-------------------------------------+---------------------------------------+
    | ``RTE_ETH_TX_OFFLOAD_MULTI_SEGS``   | always advertised                     |
    +-------------------------------------+---------------------------------------+
+
+
+Notes for testpmd
+-----------------
+
+testpmd configures RSS for IPv4 only by default.
+To enable RSS on the other protocols supported by the driver,
+issue the following commands from the testpmd prompt:
+
+.. code-block:: console
+
+   testpmd> port stop all
+   testpmd> port config all rss all
+   testpmd> port start all
 
 
 Usage Example

@@ -25,6 +25,8 @@ jmnd2_handle_offload_features(struct rte_eth_dev *dev, uint64_t *p_net_fs, uint6
 
 	if (rxmode->offloads & RTE_ETH_RX_OFFLOAD_KEEP_CRC)
 		*p_ol_fs |= JMND2_OFFLOAD_F_RX_KEEP_CRC;
+	if (rxmode->offloads & RTE_ETH_RX_OFFLOAD_RSS_HASH)
+		*p_ol_fs |= JMND2_OFFLOAD_F_RX_RSS_HASH;
 }
 
 void
@@ -39,6 +41,9 @@ jmnd2_get_rte_offloads(struct rte_eth_dev *dev, uint64_t *rx_offloads)
 
 	if (ol_fs & JMND2_OFFLOAD_F_RX_KEEP_CRC)
 		*rx_offloads |= RTE_ETH_RX_OFFLOAD_KEEP_CRC;
+
+	/* RSS hash is enabled by firmware by default. */
+	*rx_offloads |= RTE_ETH_RX_OFFLOAD_RSS_HASH;
 }
 
 int

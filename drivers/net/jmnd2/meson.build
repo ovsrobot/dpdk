@@ -15,6 +15,7 @@ sources = files(
         'jmnd2_features.c',
         'jmnd2_hwrm.c',
         'jmnd2_logs.c',
+        'jmnd2_rss.c',
         'jmnd2_rxtx.c',
         'jmnd2_stats.c',
 )

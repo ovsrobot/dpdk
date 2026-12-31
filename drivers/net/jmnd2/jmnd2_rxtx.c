@@ -1077,6 +1077,19 @@ exit:
 }
 
 static inline void
+jmnd2_set_rx_offload(struct rte_mbuf *mbuf, const struct jmnd2_rq_cqe_32B *cqe)
+{
+	uint64_t ol_flags = 0;
+
+	if (cqe->rss_level != 0) {
+		ol_flags |= RTE_MBUF_F_RX_RSS_HASH;
+		mbuf->hash.rss = cqe->rss_hash;
+	}
+
+	mbuf->ol_flags |= ol_flags;
+}
+
+static inline void
 jmnd2_rx_reclaim_bufs(struct jnet_queue *jq, uint16_t start_id, uint16_t end_id)
 {
 	struct rte_mbuf *mbuf;
@@ -1250,6 +1263,7 @@ jmnd2_dequeue_burst_rx(struct jnet_queue *jq, struct rte_mbuf **rx_pkts, uint32_
 
 		rte_prefetch0(mbuf);
 		rte_prefetch1(rte_pktmbuf_mtod(mbuf, void *));
+		jmnd2_set_rx_offload(mbuf, &cqe[used_idx]);
 		rx_pkts[i] = mbuf;
 
 		jq->rxq.next_buf_id = (id + 1) & (jq->que_nentries - 1);

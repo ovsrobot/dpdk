@@ -19,6 +19,7 @@
 #include "jmnd2_common_core.h"
 #include "jmnd2_common_priv.h"
 #include "jmnd2_dev_cmds.h"
+#include "jmnd2_rss.h"
 #include "jmnd2_features.h"
 #include "jmnd2_logs.h"
 #include "jmnd2_common.h"
@@ -231,6 +232,8 @@ struct jmnd2_priv {
 	uint16_t started;
 	/* Device properties. */
 	uint8_t link_status;
+	/* The configuration info of RSS */
+	struct jmnd2_rss_info rss_info;
 	struct jmnd2_vport_info vport_info;
 
 	bool mtu_inited;
